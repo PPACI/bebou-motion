@@ -21,12 +21,12 @@ npx bebou-motion inspect demo.toml --at 0.2,2.0,4.0,6.0 --cols 2 --out sheet.png
 # 3. Read sheet.png, fix any overlap/misalignment, re-inspect, then export final H.264 MP4 (720p / 1080p / 4K)
 npx github:PPACI/bebou-motion render demo.toml --fps 60 --resolution 4k --shader cinema --out clip.mp4
 
-# Built-in 30s 4K flagship reel or combined shaders (`+`)
-npx github:PPACI/bebou-motion render --demo motion-flagship-reel --resolution 4k --out flagship-4k.mp4
+# Built-in 60s 4K flagship reel or combined shaders (`+`)
+npx github:PPACI/bebou-motion render --demo motion-flagship-reel --resolution 4k --out flagship-60s-4k.mp4
 npx github:PPACI/bebou-motion render --demo indie-game-trailer --resolution 4k --shader hd2d+crt16 --out game-combined.mp4
 ```
 
-Note: `fixed = true` layers (HUDs, titles, captions, Boss HP bars, letterboxes) composite natively at full output resolution (`1080p` / `4K`) on top of the WebGPU shader pass so text stays tack-sharp even over `hd2d`, `crt16`, `tiltShift`, or `olympus` worlds.
+Note: `fixed = true` layers (HUDs, titles, captions, Boss HP bars, letterboxes) composite natively at full output resolution (`1080p` / `4K`) on top of the WebGPU shader pass so text stays tack-sharp even over `hd2d`, `crt16`, `tiltShift`, or `olympus` worlds. For pixel-art, HD-2D, and CRT game scenes, set `fontFamily = "pixel"` on `text` layers to render the built-in crisp 7×7 SNES/Arcade RPG bitmap font with drop shadow (zero external font loading).
 
 Live interactive hot-reload studio:
 ```bash
@@ -37,12 +37,32 @@ npx bebou-motion preview demo.toml --port 4410
 
 | What you want to show | Best layer primitive |
 |---|---|
-| Complex UI cards, dashboards, tables, PR code diffs, modals, multi-line typography | `type = "html"` (inline CSS Grid/Flexbox in triple-quoted TOML `"""..."""`, rasterized once at 2× Retina) |
+| Complex UI cards, dashboards, tables, PR code diffs, modals, multi-line typography | `type = "html"` (inline CSS Grid/Flexbox in triple-quoted TOML `"""..."""`, rasterized once at 2×–3× Retina) |
 | Live-changing numbers, graphs, or connectors overlaid on HTML cards | `counter`, `sparkline`, `barChart`, `progressRing`, `path` inside the same `group` |
 | Kinetic headlines, strikethrough replacements | `text` (`stagger = "word" \| "line" \| "char"`, `strikethrough`, `blur`) |
+| Retro RPG / HD-2D / CRT game titles, banners & Boss HP names | `text` with `fontFamily = "pixel"` and `fixed = true` (crisp native-4K pixel bitmap glyphs) |
 | Realistic mouse interaction & clicks | `cursor` (organic cubic-Bézier wrist curves, elevation-coupled shadow, click sparks & ripples) |
 | Moving fire, smoke, embers, aura, snow, lights & shadows | `particles` (`fire`, `smoke`, `embers`, `spores`, `aura`, `snow`, `rain`) + `light` (`torch`, `beam`, `shadow`) so static art/plates stay genuinely alive |
 | App screen capture without cursor jitter | `media` + `wipe` (before/after split) fed from a cursor-less `take/` directory |
+
+## Human Reading-Speed Pacing (WPM)
+
+Never rush scenes so fast that a human viewer cannot finish reading. While adults read static prose at ~220–250 WPM, on-screen reading while simultaneously scanning layouts, code, and motion drops to **130–160 WPM (~2.2–2.6 words/sec)**, and **~100–120 WPM** for code snippets or unified PR diffs.
+
+Always budget each act before placing keyframes:
+
+```text
+act_duration_s >= settle (0.8–1.2s) + (visible_words / 2.3) + visual_scan (1.5–2.5s)
+```
+
+| Scene type | Typical text + visual load | Target duration |
+|---|---|---|
+| Title card / closing lockup | 8–20 words (kicker, title, URL, CLI) | **4.5–6.5s** (≥ 2.5s calm hold after resolve) |
+| Visual / Game-GPU shader beat | Short banner + particles/lighting detail | **6.5–8.5s** (≥ **3.5s** before & after any live shader switch) |
+| Code + HTML UI card / PR diff / Bento dashboard | 30–70 words + code lines or metrics | **9.0–12.0s** (let typing/rings finish, then hold 2–3s) |
+| Cut flashes & hard transitions | Visual punctuation only | **0.25–0.35s** (never stretch flashes when slowing a video) |
+
+When a user asks to slow a video down or extend a 30s reel to 60s, expand the **reading holds, typing cadence, and camera glides** proportionally to each act's word count while keeping impact flashes and micro-spring pops crisp.
 
 ## Combinable WebGPU Shaders & Per-Scene `[[shaderCues]]`
 
@@ -69,7 +89,7 @@ dof = 0.15       # Vogel disk peripheral bokeh
 
 1. **Movement in the first 0.2s**: open with a gentle 3D tilt settle, rack-focus pull, or staggered word reveal — never a static slide.
 2. **Light mode Apple Bento default**: flat `#FFFFFF` cards, `#F5F5F7` canvas, `#18181B` dark anchor card for the main payoff, restrained accents (`#FFD23F`, `#D3336A`, `#17754A`). Zero neon glow, zero rainbow gradient text.
-3. **Budget reading holds**: give every key metric, headline, or diff 1.2–1.8s of calm hold after settling before panning away.
+3. **Respect human WPM reading time**: compute word count per act (`~130–160 WPM`) and keep ≥ 2.0–3.0s of calm readable hold after typing/animations settle before panning or cutting away.
 4. **Always inspect visually**: run `bebou-motion inspect` and read the PNG before delivering the final MP4.
 
 See [references/schema.md](references/schema.md) for the complete TOML/JSON schema and all layer types.

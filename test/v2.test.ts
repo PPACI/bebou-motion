@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { getBuiltInDemos } from '../src/demos/index.js';
 import { parseSceneSource, stringifySceneToml } from '../src/format.js';
 import { htmlLayerCacheKey } from '../src/htmlRaster.js';
+import { measurePixelBitmapText } from '../src/pixelFont.js';
 import { evalCamera } from '../src/timeline.js';
 import type { HtmlLayer } from '../src/types.js';
 import {
@@ -103,7 +104,7 @@ html = """<div style="display:flex">Hello</div>"""
     ]);
   });
 
-  it('exposes all 10 built-in demos including the 30s Flagship Reel and V8 WebGPU shaders', () => {
+  it('exposes all 10 built-in demos including the 60s Flagship Reel, pixel bitmap font, and V8 WebGPU shaders', () => {
     const demos = getBuiltInDemos();
     expect(demos.map((d) => d.id)).toEqual([
       'motion-flagship-reel',
@@ -119,48 +120,59 @@ html = """<div style="display:flex">Hello</div>"""
     ]);
 
     const flagship = demos[0];
-    expect(flagship.duration).toBe(30.0);
+    expect(flagship.duration).toBe(60.0);
     expect(flagship.shaderCues?.length).toBeGreaterThanOrEqual(8);
 
-    // Verify per-act timeline shader resolution on the 30s Flagship Reel (75% clean code/HTML/UI, 25% game GPU)
-    const act1Clean = resolveSceneShaderAtTime(flagship, 1.5);
+    // Verify per-act timeline shader resolution on the 60s Flagship Reel (75% clean code/HTML/UI, 25% game GPU)
+    const act1Clean = resolveSceneShaderAtTime(flagship, 2.0);
     expect(act1Clean.shader.preset).toBe('clean');
     expect(act1Clean.shader.scanlines).toBe(0);
 
-    const act2HtmlCinema = resolveSceneShaderAtTime(flagship, 6.0);
+    const act2HtmlCinema = resolveSceneShaderAtTime(flagship, 12.0);
     expect(act2HtmlCinema.shader.preset).toBe('cinema');
     expect(act2HtmlCinema.shader.scanlines).toBe(0);
     expect(act2HtmlCinema.background).toBe('#F5F5F7');
 
-    const act3PrDiff = resolveSceneShaderAtTime(flagship, 11.5);
+    const act3PrDiff = resolveSceneShaderAtTime(flagship, 23.0);
     expect(act3PrDiff.shader.preset).toBe('cinema');
     expect(act3PrDiff.shader.scanlines).toBe(0);
     expect(act3PrDiff.background).toBe('#F5F5F7');
 
-    const act4Hd2d = resolveSceneShaderAtTime(flagship, 16.0);
+    const act4Hd2d = resolveSceneShaderAtTime(flagship, 32.0);
     expect(act4Hd2d.shader.presets).toEqual(['hd2d']);
     expect(act4Hd2d.shader.godRays).toBeGreaterThan(0.6);
     expect(act4Hd2d.shader.scanlines).toBe(0);
 
-    const act5Combined = resolveSceneShaderAtTime(flagship, 20.4);
+    const act5Crt = resolveSceneShaderAtTime(flagship, 37.5);
+    expect(act5Crt.shader.presets).toEqual(['crt16']);
+    expect(act5Crt.shader.crtMask).toBeGreaterThan(0.6);
+
+    const act5Combined = resolveSceneShaderAtTime(flagship, 41.0);
     expect(act5Combined.shader.presets).toEqual(['hd2d', 'crt16']);
     expect(act5Combined.shader.godRays).toBeGreaterThan(0.6);
     expect(act5Combined.shader.crtMask).toBeGreaterThan(0.6);
 
-    const act6Bento = resolveSceneShaderAtTime(flagship, 24.0);
+    const act6Bento = resolveSceneShaderAtTime(flagship, 48.0);
     expect(act6Bento.shader.preset).toBe('cinema');
     expect(act6Bento.shader.scanlines).toBe(0);
     expect(act6Bento.background).toBe('#F5F5F7');
 
     // Explicit override replaces cue presets cleanly
-    const forced = resolveSceneShaderAtTime(flagship, 6.0, { presets: ['cel90s', 'retro'] });
+    const forced = resolveSceneShaderAtTime(flagship, 12.0, { presets: ['cel90s', 'retro'] });
     expect(forced.shader.presets).toEqual(['cel90s', 'retro']);
 
-    // Flagship reel round-trips through TOML cleanly
+    // Flagship reel round-trips through TOML cleanly (preserving fontFamily = "pixel")
     const flagshipToml = stringifySceneToml(flagship);
+    expect(flagshipToml).toContain('fontFamily = "pixel"');
     const reparsedFlagship = parseSceneSource(flagshipToml, 'toml');
-    expect(reparsedFlagship.duration).toBe(30.0);
+    expect(reparsedFlagship.duration).toBe(60.0);
     expect(reparsedFlagship.shaderCues?.length).toBe(flagship.shaderCues?.length);
+
+    // Built-in proportional 7x7 pixel bitmap font measures deterministically
+    const wShort = measurePixelBitmapText('HD-2D', 24, 1);
+    const wLong = measurePixelBitmapText('HD-2D DIORAMA & GOD RAYS', 24, 1);
+    expect(wShort).toBeGreaterThan(80);
+    expect(wLong).toBeGreaterThan(wShort * 3);
 
     const game = demos[1];
     expect(game.duration).toBe(14.0);

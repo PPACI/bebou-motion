@@ -27,8 +27,8 @@ npx github:PPACI/bebou-motion preview demo.toml --port 4410
 npx github:PPACI/bebou-motion render demo.toml --fps 60 --shader cinema --out clip.mp4
 
 # Built-in showcases
-npx github:PPACI/bebou-motion render --demo motion-flagship-reel --out flagship-30s.mp4
-npx github:PPACI/bebou-motion render --demo indie-game-trailer --shader hd2d+crt16 --out ashen-crown-combined.mp4
+npx github:PPACI/bebou-motion render --demo motion-flagship-reel --resolution 4k --out flagship-60s-4k.mp4
+npx github:PPACI/bebou-motion render --demo indie-game-trailer --resolution 4k --shader hd2d+crt16 --out ashen-crown-combined.mp4
 npx github:PPACI/bebou-motion render --demo indie-game-trailer --shader hd2d --out ashen-crown-hd2d.mp4
 npx github:PPACI/bebou-motion render --demo anime-pv-trailer --shader manhwa+anamorphic --out eclipse-manhwa.mp4
 npx github:PPACI/bebou-motion render --demo anime-pv-trailer --shader cel90s+tiltShift --out eclipse-90s-cel.mp4

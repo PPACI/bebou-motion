@@ -576,7 +576,7 @@ Usage:
 
   if (cmd === 'demos') {
     console.log(`Built-in demos:
-  motion-flagship-reel Bebou Motion — 30s 7-Act Flagship Reel (Code + HTML/CSS, HD-2D, CRT stack, Manhwa, Apple-Bento, 30.0s)
+  motion-flagship-reel Bebou Motion — 60s 4K 7-Act Flagship Reel (Code + HTML/CSS, PR diff, HD-2D, CRT stack, Apple-Bento, 60.0s)
   indie-game-trailer  Ashen Crown — Steam Indie Game Promo Trailer (try --shader hd2d|hd2d+crt16|gothic16|indiePixel, 14.0s)
   anime-pv-trailer    Eclipse Protocol — Anime & Manhwa Action PV (try --shader manhwa+anamorphic|cel90s|olympus, 13.5s)
   webgpu-cinema       3D perspective tilt, analytical floor shadows, rack-focus DoF, 25-tap IGN blur (11.5s)

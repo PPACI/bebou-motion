@@ -62,7 +62,7 @@ Easings: `linear`, `easeOutCubic`, `easeInOutCubic`, `easeOutExpo`, `easeInOutEx
 - **`stack`**: `{ id, type = "stack", direction = "row" | "column", gap?, padding?, staggerDelay?, children: Layer[] }` — auto-layout container.
 - **`grid`**: `{ id, type = "grid", spacing, color, variant = "dots" | "lines" }`
 - **`card` / `rect` / `circle`**: geometric primitives with 3-tier layered shadows (`shadow = { color, blur, offsetY }`).
-- **`text`**: `{ text, fontSize, fontWeight?, fontFamily = "sans" | "mono" | "rounded", color, align?, letterSpacing?, stagger = "none" | "word" | "line" | "char", blur?, strikethrough?, strikethroughColor? }`
+- **`text`**: `{ text, fontSize, fontWeight?, fontFamily = "sans" | "mono" | "rounded" | "pixel", color, align?, letterSpacing?, stagger = "none" | "word" | "line" | "char", blur?, strikethrough?, strikethroughColor? }`
 - **`counter`**: `{ value, prefix?, suffix?, decimals?, fontSize, color }`
 - **`badge` / `callout` / `keycap`**: UI chips, dark/light floating callouts with directional `pointer`, tactile depressing keyboard keys.
 - **`path`**: `{ points: [[x,y], ...], cornerRadius?, stroke, strokeWidth?, draw?, pulse?, pulseColor?, arrowEnd? }` (90° SmoothStep orthogonal routing or SVG `d`).

@@ -1,5 +1,6 @@
 import { htmlLayerCacheKey } from './htmlRaster.js';
 import { applyEasing, clamp, lerp, samplePolyline } from './math.js';
+import { drawPixelBitmapText } from './pixelFont.js';
 import { evalAnimatable, evalCamera, evalCursor } from './timeline.js';
 import type {
   BadgeLayer,
@@ -103,9 +104,10 @@ function drawLayeredRoundedShadow(
 function fontString(
   size: number,
   weight: number | string = 500,
-  family: 'sans' | 'mono' | 'rounded' = 'sans'
+  family: 'sans' | 'mono' | 'rounded' | 'pixel' = 'sans'
 ): string {
-  return `${weight} ${size}px ${FONT_STACKS[family]}`;
+  const key = family === 'pixel' ? 'mono' : family;
+  return `${weight} ${size}px ${FONT_STACKS[key]}`;
 }
 
 function drawTrackedText(
@@ -247,6 +249,35 @@ function drawText(ctx: CanvasRenderingContext2D, layer: TextLayer, t: number): v
   const staggerDelay = layer.staggerDelay ?? 0.065;
   const staggerDur = layer.staggerDuration ?? 0.48;
   const staggerOffsetY = layer.staggerOffsetY ?? layer.fontSize * 0.42;
+
+  if (family === 'pixel') {
+    for (let li = 0; li < rawLines.length; li++) {
+      const y = li * lineH;
+      const w = drawPixelBitmapText(
+        ctx,
+        rawLines[li],
+        0,
+        y,
+        layer.fontSize,
+        layer.color,
+        align,
+        baseline,
+        ls
+      );
+      if (strike > 0.01) {
+        const sx = align === 'center' ? -w * 0.5 : align === 'right' ? -w : 0;
+        const sy = baseline === 'middle' ? y : y + layer.fontSize * 0.5;
+        ctx.strokeStyle = layer.strikethroughColor ?? layer.color;
+        ctx.lineWidth = Math.max(2, layer.fontSize * 0.08);
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(sx + w * clamp(strike, 0, 1), sy);
+        ctx.stroke();
+      }
+    }
+    ctx.filter = 'none';
+    return;
+  }
 
   if (stagger === 'none') {
     for (let li = 0; li < rawLines.length; li++) {

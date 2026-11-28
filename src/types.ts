@@ -245,7 +245,7 @@ export interface TextLayer extends BaseLayer {
   text: string;
   fontSize: number;
   fontWeight?: number | string;
-  fontFamily?: 'sans' | 'mono' | 'rounded';
+  fontFamily?: 'sans' | 'mono' | 'rounded' | 'pixel';
   color: string;
   align?: 'left' | 'center' | 'right';
   baseline?: 'top' | 'middle' | 'alphabetic';
@@ -272,7 +272,7 @@ export interface CounterLayer extends BaseLayer {
   decimals?: number;
   fontSize: number;
   fontWeight?: number | string;
-  fontFamily?: 'sans' | 'mono' | 'rounded';
+  fontFamily?: 'sans' | 'mono' | 'rounded' | 'pixel';
   color: string;
   align?: 'left' | 'center' | 'right';
   letterSpacing?: number;
