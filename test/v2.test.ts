@@ -123,23 +123,34 @@ html = """<div style="display:flex">Hello</div>"""
     expect(flagship.shaderCues?.length).toBeGreaterThanOrEqual(8);
 
     // Verify per-act timeline shader resolution on the 30s Flagship Reel
-    const act2 = resolveSceneShaderAtTime(flagship, 6.0);
-    expect(act2.shader.presets).toEqual(['hd2d']);
-    expect(act2.shader.godRays).toBeGreaterThan(0.6);
+    const act1Clean = resolveSceneShaderAtTime(flagship, 1.5);
+    expect(act1Clean.shader.preset).toBe('clean');
+    expect(act1Clean.shader.scanlines).toBe(0);
 
-    const act3Combined = resolveSceneShaderAtTime(flagship, 13.0);
-    expect(act3Combined.shader.presets).toEqual(['hd2d', 'crt16']);
-    expect(act3Combined.shader.godRays).toBeGreaterThan(0.6);
-    expect(act3Combined.shader.crtMask).toBeGreaterThan(0.6);
+    const act2HtmlCinema = resolveSceneShaderAtTime(flagship, 6.0);
+    expect(act2HtmlCinema.shader.preset).toBe('cinema');
+    expect(act2HtmlCinema.shader.scanlines).toBe(0);
+    expect(act2HtmlCinema.background).toBe('#F5F5F7');
 
-    const act4Manhwa = resolveSceneShaderAtTime(flagship, 16.5);
-    expect(act4Manhwa.shader.presets).toEqual(['manhwa', 'anamorphic']);
-    expect(act4Manhwa.shader.bokehShape).toBe('anamorphic');
-    expect(act4Manhwa.shader.halationTint).toBe('cyan');
+    const act3Hd2d = resolveSceneShaderAtTime(flagship, 11.0);
+    expect(act3Hd2d.shader.presets).toEqual(['hd2d']);
+    expect(act3Hd2d.shader.godRays).toBeGreaterThan(0.6);
+    expect(act3Hd2d.shader.scanlines).toBe(0);
 
-    const act5Bento = resolveSceneShaderAtTime(flagship, 22.0);
-    expect(act5Bento.shader.preset).toBe('cinema');
-    expect(act5Bento.background).toBe('#F5F5F7');
+    const act4Combined = resolveSceneShaderAtTime(flagship, 16.0);
+    expect(act4Combined.shader.presets).toEqual(['hd2d', 'crt16']);
+    expect(act4Combined.shader.godRays).toBeGreaterThan(0.6);
+    expect(act4Combined.shader.crtMask).toBeGreaterThan(0.6);
+
+    const act5Manhwa = resolveSceneShaderAtTime(flagship, 19.0);
+    expect(act5Manhwa.shader.presets).toEqual(['manhwa', 'anamorphic']);
+    expect(act5Manhwa.shader.bokehShape).toBe('anamorphic');
+    expect(act5Manhwa.shader.halationTint).toBe('cyan');
+
+    const act6Bento = resolveSceneShaderAtTime(flagship, 24.0);
+    expect(act6Bento.shader.preset).toBe('cinema');
+    expect(act6Bento.shader.scanlines).toBe(0);
+    expect(act6Bento.background).toBe('#F5F5F7');
 
     // Explicit override replaces cue presets cleanly
     const forced = resolveSceneShaderAtTime(flagship, 6.0, { presets: ['cel90s', 'retro'] });

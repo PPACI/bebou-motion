@@ -1,6 +1,6 @@
 {
   "name": "bebou-motion",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "80/20 agent-first programmatic video engine: TOML/JSON + inline HTML/CSS + WebGPU 3D/optical shaders + WebCodecs MP4 export.",
   "license": "MIT",
   "type": "module",

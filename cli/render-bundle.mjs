@@ -39917,8 +39917,8 @@ function shaderTagPill(id, from, to, kicker, spec, accent) {
     y: 70,
     opacity: [
       { t: from, value: 0 },
-      { t: Math.min(to, from + 0.25), value: 1, easing: "easeOutCubic" },
-      { t: Math.max(from, to - 0.2), value: 1 },
+      { t: Math.min(to, from + 0.22), value: 1, easing: "easeOutCubic" },
+      { t: Math.max(from, to - 0.18), value: 1 },
       { t: to, value: 0 }
     ],
     children: [
@@ -39974,14 +39974,90 @@ function shaderTagPill(id, from, to, kicker, spec, accent) {
 }
 function createFlagshipReelScene(assetOverrides) {
   const assets = { ...DEFAULT_FLAGSHIP_REEL_ASSETS, ...assetOverrides };
-  const act2LivingFx = [
-    // Sweeping diagonal stained-glass sunbeams
+  const htmlPreviewMarkup = `
+    <div class="card">
+      <div class="top">
+        <div class="brand">
+          <span class="dot"></span>
+          <span>Live HTML / CSS Layer</span>
+        </div>
+        <span class="pill">2\xD7\u20134\xD7 HiDPI Texture</span>
+      </div>
+      <div class="title">Ship interactive product UI right from TOML.</div>
+      <div class="sub">Real Flexbox, CSS Grid, crisp typography &amp; inline SVG \u2014 rasterized once onto WebGPU with zero React bundler.</div>
+      <div class="grid">
+        <div class="stat">
+          <div class="k">LAYOUT ENGINE</div>
+          <div class="v">CSS Grid</div>
+          <div class="d">Flexbox + border-radius</div>
+        </div>
+        <div class="stat dark">
+          <div class="k">SHADER PASS</div>
+          <div class="v gold">3D Cinema</div>
+          <div class="d">Hex bokeh + shadows</div>
+        </div>
+      </div>
+      <div class="rows">
+        <div class="r"><span>src/scene.toml</span><span class="ok">Parsed \xB7 0.4 ms</span></div>
+        <div class="r"><span>Inline HTML &amp; CSS</span><span class="ok">Cached \xB7 4\xD7 Retina</span></div>
+        <div class="r"><span>WebGPU Pipeline</span><span class="accent">Clean 120 Hz VSync</span></div>
+      </div>
+      <div class="foot">
+        <span class="meta">Zero video files \xB7 Deterministic</span>
+        <span class="cta">Export 4K MP4</span>
+      </div>
+    </div>
+  `;
+  const htmlPreviewCss = `
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif; }
+    body { margin: 0; background: transparent; }
+    .card {
+      width: 560px; height: 468px; background: #FFFFFF; border: 1px solid #E4E4E7;
+      border-radius: 20px; padding: 24px 26px; display: flex; flex-direction: column; gap: 15px;
+      color: #18181B;
+    }
+    .top { display: flex; align-items: center; justify-content: space-between; }
+    .brand { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; color: #52525B; }
+    .dot { width: 9px; height: 9px; border-radius: 99px; background: #17754A; display: inline-block; }
+    .pill {
+      font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; font-weight: 700;
+      padding: 4px 10px; border-radius: 99px; background: #F5F5F7; color: #18181B; border: 1px solid #E4E4E7;
+    }
+    .title { font-size: 23px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.18; color: #18181B; }
+    .sub { font-size: 13.5px; line-height: 1.45; color: #71717A; margin-top: -6px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .stat {
+      background: #F5F5F7; border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 3px;
+    }
+    .stat.dark { background: #1D1D1F; color: #FFFFFF; }
+    .k { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; font-weight: 700; letter-spacing: 0.08em; color: #71717A; }
+    .stat.dark .k { color: #A1A1AA; }
+    .v { font-size: 22px; font-weight: 800; letter-spacing: -0.03em; }
+    .v.gold { color: #FFD23F; }
+    .d { font-size: 12px; color: #71717A; }
+    .stat.dark .d { color: #D4D4D8; }
+    .rows { display: flex; flex-direction: column; border: 1px solid #E4E4E7; border-radius: 12px; overflow: hidden; }
+    .r {
+      display: flex; justify-content: space-between; align-items: center; padding: 9px 13px;
+      font-size: 12.5px; font-weight: 600; border-bottom: 1px solid #E4E4E7; background: #FFFFFF;
+    }
+    .r:last-child { border-bottom: 0; }
+    .ok { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11.5px; color: #17754A; font-weight: 700; }
+    .accent { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11.5px; color: #C42C61; font-weight: 700; }
+    .foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; }
+    .meta { font-size: 12px; color: #71717A; font-weight: 500; }
+    .cta {
+      background: #FFD23F; color: #2B1A10; font-size: 12.5px; font-weight: 800;
+      padding: 8px 16px; border-radius: 10px;
+    }
+  `;
+  const act3CathedralFx = [
     {
-      id: "reel-a2-beam-1",
+      id: "reel-a3-beam-1",
       type: "light",
       kind: "beam",
-      from: 4.8,
-      to: 9.8,
+      from: 9.2,
+      to: 13.4,
       x: 690,
       y: 88,
       angle: 127,
@@ -39994,11 +40070,11 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 1
     },
     {
-      id: "reel-a2-beam-2",
+      id: "reel-a3-beam-2",
       type: "light",
       kind: "beam",
-      from: 4.8,
-      to: 9.8,
+      from: 9.2,
+      to: 13.4,
       x: 745,
       y: 112,
       angle: 118,
@@ -40010,13 +40086,12 @@ function createFlagshipReelScene(assetOverrides) {
       color: "#FFD23F",
       seed: 3
     },
-    // Moving atmospheric cloud shadow drifting across the stone floor & arches
     {
-      id: "reel-a2-shadow",
+      id: "reel-a3-shadow",
       type: "light",
       kind: "shadow",
-      from: 4.8,
-      to: 9.8,
+      from: 9.2,
+      to: 13.4,
       x: 640,
       y: 370,
       radius: 440,
@@ -40025,13 +40100,12 @@ function createFlagshipReelScene(assetOverrides) {
       intensity: 0.42,
       seed: 2
     },
-    // Flickering torch firelight pools anchored on the 4 visible stone braziers
     {
-      id: "reel-a2-torch-l",
+      id: "reel-a3-torch-l",
       type: "light",
       kind: "torch",
-      from: 4.8,
-      to: 9.8,
+      from: 9.2,
+      to: 13.4,
       x: 202,
       y: 492,
       radius: 215,
@@ -40040,11 +40114,11 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 1
     },
     {
-      id: "reel-a2-torch-r",
+      id: "reel-a3-torch-r",
       type: "light",
       kind: "torch",
-      from: 4.8,
-      to: 9.8,
+      from: 9.2,
+      to: 13.4,
       x: 1086,
       y: 496,
       radius: 215,
@@ -40052,13 +40126,12 @@ function createFlagshipReelScene(assetOverrides) {
       speed: 1.05,
       seed: 4
     },
-    // Rising smoke plumes above foreground braziers
     {
-      id: "reel-a2-smoke-l",
+      id: "reel-a3-smoke-l",
       type: "particles",
       preset: "smoke",
-      from: 4.8,
-      to: 9.8,
+      from: 9.2,
+      to: 13.4,
       x: 202,
       y: 452,
       spreadX: 32,
@@ -40071,11 +40144,11 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 11
     },
     {
-      id: "reel-a2-smoke-r",
+      id: "reel-a3-smoke-r",
       type: "particles",
       preset: "smoke",
-      from: 4.8,
-      to: 9.8,
+      from: 9.2,
+      to: 13.4,
       x: 1086,
       y: 456,
       spreadX: 32,
@@ -40087,13 +40160,12 @@ function createFlagshipReelScene(assetOverrides) {
       color: "#2B222C",
       seed: 12
     },
-    // Billowing flames anchored directly inside all 4 stone brazier bowls
     {
-      id: "reel-a2-fire-l",
+      id: "reel-a3-fire-l",
       type: "particles",
       preset: "fire",
-      from: 4.8,
-      to: 9.8,
+      from: 9.2,
+      to: 13.4,
       x: 202,
       y: 488,
       spreadX: 30,
@@ -40105,11 +40177,11 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 21
     },
     {
-      id: "reel-a2-fire-ml",
+      id: "reel-a3-fire-ml",
       type: "particles",
       preset: "fire",
-      from: 4.8,
-      to: 9.8,
+      from: 9.2,
+      to: 13.4,
       x: 342,
       y: 472,
       spreadX: 20,
@@ -40121,11 +40193,11 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 23
     },
     {
-      id: "reel-a2-fire-mr",
+      id: "reel-a3-fire-mr",
       type: "particles",
       preset: "fire",
-      from: 4.8,
-      to: 9.8,
+      from: 9.2,
+      to: 13.4,
       x: 940,
       y: 472,
       spreadX: 20,
@@ -40137,11 +40209,11 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 24
     },
     {
-      id: "reel-a2-fire-r",
+      id: "reel-a3-fire-r",
       type: "particles",
       preset: "fire",
-      from: 4.8,
-      to: 9.8,
+      from: 9.2,
+      to: 13.4,
       x: 1086,
       y: 492,
       spreadX: 30,
@@ -40152,13 +40224,12 @@ function createFlagshipReelScene(assetOverrides) {
       size: 12,
       seed: 22
     },
-    // Drifting golden dust spores + torch sparks across the cathedral sunbeams
     {
-      id: "reel-a2-spores",
+      id: "reel-a3-spores",
       type: "particles",
       preset: "spores",
-      from: 4.8,
-      to: 9.8,
+      from: 9.2,
+      to: 13.4,
       x: 610,
       y: 470,
       spreadX: 980,
@@ -40172,13 +40243,13 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 31
     }
   ];
-  const act3LivingFx = [
+  const act4BossFx = [
     {
-      id: "reel-a3-shadow",
+      id: "reel-a4-shadow",
       type: "light",
       kind: "shadow",
-      from: 9.8,
-      to: 15.2,
+      from: 13.4,
+      to: 17.6,
       x: 640,
       y: 260,
       radius: 480,
@@ -40188,11 +40259,11 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 5
     },
     {
-      id: "reel-a3-lava-glow",
+      id: "reel-a4-lava-glow",
       type: "light",
       kind: "torch",
-      from: 9.8,
-      to: 15.2,
+      from: 13.4,
+      to: 17.6,
       x: 650,
       y: 590,
       radius: 440,
@@ -40202,11 +40273,11 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 6
     },
     {
-      id: "reel-a3-sword-glow",
+      id: "reel-a4-sword-glow",
       type: "light",
       kind: "torch",
-      from: 9.8,
-      to: 15.2,
+      from: 13.4,
+      to: 17.6,
       x: 990,
       y: 96,
       radius: 260,
@@ -40216,11 +40287,11 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 7
     },
     {
-      id: "reel-a3-smoke",
+      id: "reel-a4-smoke",
       type: "particles",
       preset: "smoke",
-      from: 9.8,
-      to: 15.2,
+      from: 13.4,
+      to: 17.6,
       x: 640,
       y: 590,
       spreadX: 960,
@@ -40233,11 +40304,11 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 41
     },
     {
-      id: "reel-a3-fire-l",
+      id: "reel-a4-fire-l",
       type: "particles",
       preset: "fire",
-      from: 9.8,
-      to: 15.2,
+      from: 13.4,
+      to: 17.6,
       x: 68,
       y: 215,
       spreadX: 46,
@@ -40249,11 +40320,11 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 42
     },
     {
-      id: "reel-a3-fire-r",
+      id: "reel-a4-fire-r",
       type: "particles",
       preset: "fire",
-      from: 9.8,
-      to: 15.2,
+      from: 13.4,
+      to: 17.6,
       x: 1212,
       y: 214,
       spreadX: 46,
@@ -40265,11 +40336,11 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 43
     },
     {
-      id: "reel-a3-fire-sword",
+      id: "reel-a4-fire-sword",
       type: "particles",
       preset: "fire",
-      from: 9.8,
-      to: 15.2,
+      from: 13.4,
+      to: 17.6,
       x: 1020,
       y: 78,
       spreadX: 180,
@@ -40281,11 +40352,11 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 44
     },
     {
-      id: "reel-a3-embers",
+      id: "reel-a4-embers",
       type: "particles",
       preset: "embers",
-      from: 9.8,
-      to: 15.2,
+      from: 13.4,
+      to: 17.6,
       x: 640,
       y: 620,
       spreadX: 1180,
@@ -40299,13 +40370,13 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 45
     }
   ];
-  const act4LivingFx = [
+  const act5AnimeFx = [
     {
-      id: "reel-a4-glow",
+      id: "reel-a5-glow",
       type: "light",
       kind: "torch",
-      from: 15.74,
-      to: 18.4,
+      from: 18.02,
+      to: 20.2,
       x: 640,
       y: 340,
       radius: 360,
@@ -40315,11 +40386,11 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 51
     },
     {
-      id: "reel-a4-mist",
+      id: "reel-a5-mist",
       type: "particles",
       preset: "smoke",
-      from: 15.74,
-      to: 18.4,
+      from: 18.02,
+      to: 20.2,
       x: 640,
       y: 650,
       spreadX: 1120,
@@ -40332,11 +40403,11 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 52
     },
     {
-      id: "reel-a4-aura",
+      id: "reel-a5-aura",
       type: "particles",
       preset: "aura",
-      from: 15.74,
-      to: 18.4,
+      from: 18.02,
+      to: 20.2,
       x: 640,
       y: 590,
       spreadX: 460,
@@ -40349,178 +40420,164 @@ function createFlagshipReelScene(assetOverrides) {
       seed: 53
     },
     {
-      id: "reel-a4-sparks",
+      id: "reel-a5-sparks",
       type: "particles",
       preset: "embers",
-      from: 18.4,
-      to: 20.8,
+      from: 20.2,
+      to: 21.8,
       x: 640,
-      y: 540,
+      y: 520,
       spreadX: 1080,
       spreadY: 220,
-      count: 72,
-      speed: 220,
-      windX: -95,
-      size: 3.8,
-      color: "#FFE49E",
-      colorEnd: "#FB7185",
+      count: 84,
+      speed: 240,
+      windX: -115,
+      size: 4,
+      color: "#FFD23F",
+      colorEnd: "#FF5A36",
       seed: 54
-    }
-  ];
-  const act6CitadelFx = [
-    {
-      id: "reel-a6-snow",
-      type: "particles",
-      preset: "snow",
-      from: 26.2,
-      to: 26.92,
-      x: 640,
-      y: 120,
-      spreadX: 1360,
-      spreadY: 360,
-      count: 95,
-      speed: 170,
-      windX: -120,
-      size: 3.6,
-      seed: 61
     }
   ];
   return {
     id: "motion-flagship-reel",
     title: "Bebou Motion \u2014 30s Multi-Scene Flagship Reel",
-    description: "30s flagship showcase spanning 6 acts: declarative TOML, HD-2D diorama, 16-bit PVM CRT, live combined shaders (hd2d+crt16, manhwa+anamorphic, cel90s+tiltShift), light-mode Apple-Bento web UI with 180 fps telemetry, and closing lockup.",
+    description: "30s flagship showcase: clean cinematographic Code + live inline HTML/CSS, HD-2D cathedral with burning fire & moving sunbeams, 16-bit CRT -> live stacked hd2d+crt16, Korean Manhwa + Anamorphic PV, clean 3D Apple-Bento performance UI, and theatrical closing lockup.",
     width: 1280,
     height: 720,
     fps: 60,
     duration: 30,
     background: "#09090D",
     shutterAngle: 170,
-    shader: { preset: "studio" },
+    shader: { preset: "clean" },
     shaderCues: [
-      { start: 0, preset: "studio", background: "#09090D", label: "Act 1 \xB7 Declarative TOML (studio)" },
+      { start: 0, preset: "clean", background: "#09090D", label: "Act 1 \xB7 Clean Cold Open (clean)" },
       {
-        start: 4.8,
+        start: 4,
+        preset: "cinema",
+        dof: 0.24,
+        bloom: 0.1,
+        grain: 0,
+        scanlines: 0,
+        background: "#F5F5F7",
+        label: "Act 2 \xB7 Clean Code + Inline HTML/CSS (cinema 3D)"
+      },
+      {
+        start: 9.2,
         preset: "hd2d",
         godRays: 0.78,
         dof: 0.68,
         bloom: 0.6,
+        scanlines: 0,
         background: "#08070C",
-        label: "Act 2 \xB7 Indie Game (hd2d)"
+        label: "Act 3 \xB7 Indie Game Diorama (hd2d)"
       },
       {
-        start: 9.8,
+        start: 13.4,
         preset: "crt16",
         crtMask: 0.8,
         scanlines: 0.76,
         background: "#08070C",
-        label: "Act 3a \xB7 16-Bit PVM (crt16)"
+        label: "Act 4a \xB7 16-Bit PVM (crt16)"
       },
       {
-        start: 12.2,
+        start: 15.4,
         presets: ["hd2d", "crt16"],
         godRays: 0.72,
         crtMask: 0.74,
         scanlines: 0.64,
         background: "#08070C",
-        label: "Act 3b \xB7 Combined (hd2d + crt16)"
+        label: "Act 4b \xB7 Live Combined (hd2d + crt16)"
       },
       {
-        start: 15.2,
+        start: 17.6,
         presets: ["manhwa", "anamorphic"],
+        scanlines: 0,
         background: "#050508",
-        label: "Act 4a \xB7 Korean PV (manhwa + anamorphic)"
+        label: "Act 5a \xB7 Korean Manhwa PV (manhwa + anamorphic)"
       },
       {
-        start: 18.4,
-        presets: ["cel90s", "tiltShift"],
+        start: 20.2,
+        preset: "olympus",
+        scanlines: 0,
         background: "#050508",
-        label: "Act 4b \xB7 90s Cel OVA (cel90s + tiltShift)"
+        label: "Act 5b \xB7 Graphic Novel Ink (olympus)"
       },
       {
-        start: 20.8,
-        preset: "cinema",
-        dof: 0.26,
-        bloom: 0.14,
-        grain: 0.04,
-        background: "#F5F5F7",
-        label: "Act 5 \xB7 Web Bento UI & Benchmarks (cinema 3D)"
-      },
-      {
-        start: 26.2,
-        presets: ["hd2d", "retro"],
-        background: "#08070C",
-        label: "Act 6a \xB7 Montage (hd2d + retro)"
-      },
-      {
-        start: 26.9,
-        presets: ["manhwa", "olympus"],
-        background: "#050508",
-        label: "Act 6b \xB7 Montage (manhwa + olympus)"
-      },
-      {
-        start: 27.6,
+        start: 21.8,
         preset: "cinema",
         dof: 0.22,
-        bloom: 0.24,
+        bloom: 0.1,
+        grain: 0,
+        scanlines: 0,
+        background: "#F5F5F7",
+        label: "Act 6 \xB7 Clean Apple-Bento UI & Benchmarks (cinema 3D)"
+      },
+      {
+        start: 27,
+        preset: "cinema",
+        dof: 0.18,
+        bloom: 0.18,
+        grain: 0,
+        scanlines: 0,
         background: "#09090D",
-        label: "Act 6c \xB7 motion.bebou.app Lockup (cinema)"
+        label: "Act 7 \xB7 Clean Cinematographic Lockup (cinema)"
       }
     ],
     assets,
     camera: [
-      // Act 1: Crisp studio opening push-in toward TOML card
-      { t: 0, x: 640, y: 360, zoom: 1.06, focusBlur: 0.35 },
-      { t: 0.9, x: 640, y: 360, zoom: 1, focusBlur: 0, easing: "easeOutCubic" },
-      { t: 3.6, x: 640, y: 360, zoom: 1 },
-      { t: 4.75, x: 890, y: 345, zoom: 1.38, easing: "easeInOutCubic" },
-      // Act 2: HD-2D Cathedral rack-focus dolly
-      { t: 4.82, x: 590, y: 376, zoom: 1.24, focusBlur: 0.65, focusX: 0.48, focusY: 0.62, easing: "linear" },
-      { t: 6.1, x: 635, y: 360, zoom: 1.06, focusBlur: 0, focusX: 0.52, focusY: 0.6, easing: "easeOutCubic" },
-      { t: 9.75, x: 662, y: 348, zoom: 1.18, focusBlur: 0, focusX: 0.56, focusY: 0.55, easing: "easeInOutCubic" },
-      // Act 3: Boss Arena (CRT -> impact jolt into HD-2D + CRT combined)
-      { t: 9.82, x: 650, y: 362, zoom: 1.18, easing: "linear" },
-      { t: 10.4, x: 640, y: 360, zoom: 1.05, easing: "springSnappy" },
-      { t: 12.15, x: 660, y: 356, zoom: 1.12, easing: "easeInOutCubic" },
-      { t: 12.26, x: 682, y: 346, zoom: 1.24, easing: "easeOutExpo" },
-      { t: 12.75, x: 648, y: 356, zoom: 1.08, easing: "springSnappy" },
-      { t: 15.15, x: 668, y: 348, zoom: 1.17, easing: "easeInOutCubic" },
-      // Act 4: OVA beat card -> explosive Manhwa whip-zoom -> 90s Cel Mecha & Underworld
-      { t: 15.2, x: 640, y: 360, zoom: 1, easing: "linear" },
-      { t: 15.72, x: 640, y: 360, zoom: 1, easing: "linear" },
-      { t: 15.76, x: 640, y: 215, zoom: 1.68, easing: "linear" },
-      { t: 16.5, x: 640, y: 354, zoom: 1.04, easing: "springSnappy" },
-      { t: 18.35, x: 640, y: 332, zoom: 1.15, easing: "easeInOutCubic" },
-      // 90s Mecha low-angle pan + Underworld spear strike
-      { t: 18.42, x: 640, y: 405, zoom: 1.16, easing: "linear" },
-      { t: 19.58, x: 640, y: 325, zoom: 1.04, easing: "easeOutCubic" },
-      { t: 19.62, x: 575, y: 366, zoom: 1.22, easing: "linear" },
-      { t: 20.75, x: 675, y: 346, zoom: 1.08, easing: "springSnappy" },
-      // Act 5: Light-mode Apple-Bento Web UI with 3D WebGPU perspective banking!
-      { t: 20.82, x: 640, y: 360, zoom: 1.08, tiltY: -9, tiltX: 4, focusBlur: 0.4, easing: "linear" },
-      { t: 21.85, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, easing: "springGentle" },
-      { t: 22.9, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0 },
-      // Subtle 3D bank right toward the interactive 4K selector & benchmark bars
-      { t: 23.75, x: 830, y: 270, zoom: 1.24, tiltY: 7, tiltX: -2.5, easing: "spring" },
-      { t: 25, x: 780, y: 325, zoom: 1.18, tiltY: 5, tiltX: -1.5, easing: "easeInOutCubic" },
-      { t: 26.12, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, easing: "springGentle" },
-      // Act 6: High-impact montage + clean lockup
-      { t: 26.22, x: 660, y: 350, zoom: 1.18, tiltY: 0, tiltX: 0, easing: "linear" },
-      { t: 26.88, x: 635, y: 360, zoom: 1.06, easing: "easeOutCubic" },
-      { t: 26.92, x: 585, y: 362, zoom: 1.22, easing: "linear" },
-      { t: 27.58, x: 660, y: 350, zoom: 1.08, easing: "easeOutCubic" },
-      { t: 27.64, x: 640, y: 360, zoom: 1.08, focusBlur: 0.4, easing: "linear" },
-      { t: 28.5, x: 640, y: 360, zoom: 1, focusBlur: 0, easing: "easeOutCubic" },
+      // Act 1: Razor-clean cold open
+      { t: 0, x: 640, y: 360, zoom: 1.06, focusBlur: 0.3 },
+      { t: 0.85, x: 640, y: 360, zoom: 1, focusBlur: 0, easing: "easeOutCubic" },
+      { t: 3.1, x: 640, y: 360, zoom: 1 },
+      { t: 3.96, x: 890, y: 350, zoom: 1.32, easing: "easeInOutCubic" },
+      // Act 2: Clean cinematographic 3D Code + Live HTML/CSS integration
+      { t: 4.02, x: 640, y: 360, zoom: 1.08, tiltY: -9, tiltX: 4, focusBlur: 0.45, easing: "linear" },
+      { t: 5, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, easing: "springGentle" },
+      { t: 6.1, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0 },
+      // Cinematographic 3D push toward the live inline HTML card
+      { t: 7, x: 840, y: 365, zoom: 1.24, tiltY: 7.5, tiltX: -2.2, easing: "spring" },
+      { t: 8.4, x: 820, y: 375, zoom: 1.2, tiltY: 6, tiltX: -1.8, easing: "easeInOutCubic" },
+      { t: 9.15, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, easing: "springGentle" },
+      // Act 3: HD-2D Cathedral rack-focus dolly
+      { t: 9.22, x: 590, y: 376, zoom: 1.24, tiltY: 0, tiltX: 0, focusBlur: 0.65, focusX: 0.48, focusY: 0.62, easing: "linear" },
+      { t: 10.4, x: 635, y: 360, zoom: 1.06, focusBlur: 0, focusX: 0.52, focusY: 0.6, easing: "easeOutCubic" },
+      { t: 13.35, x: 662, y: 348, zoom: 1.18, focusBlur: 0, focusX: 0.56, focusY: 0.55, easing: "easeInOutCubic" },
+      // Act 4: Boss Arena (CRT -> impact jolt into HD-2D + CRT combined)
+      { t: 13.42, x: 650, y: 362, zoom: 1.18, easing: "linear" },
+      { t: 14, x: 640, y: 360, zoom: 1.05, easing: "springSnappy" },
+      { t: 15.35, x: 660, y: 356, zoom: 1.12, easing: "easeInOutCubic" },
+      { t: 15.46, x: 682, y: 346, zoom: 1.24, easing: "easeOutExpo" },
+      { t: 15.95, x: 648, y: 356, zoom: 1.08, easing: "springSnappy" },
+      { t: 17.55, x: 668, y: 348, zoom: 1.16, easing: "easeInOutCubic" },
+      // Act 5: OVA beat card -> explosive Manhwa whip-zoom -> Underworld Ink strike
+      { t: 17.6, x: 640, y: 360, zoom: 1, easing: "linear" },
+      { t: 18.02, x: 640, y: 360, zoom: 1, easing: "linear" },
+      { t: 18.06, x: 640, y: 215, zoom: 1.68, easing: "linear" },
+      { t: 18.75, x: 640, y: 354, zoom: 1.04, easing: "springSnappy" },
+      { t: 20.16, x: 640, y: 332, zoom: 1.15, easing: "easeInOutCubic" },
+      { t: 20.22, x: 575, y: 366, zoom: 1.22, easing: "linear" },
+      { t: 21.75, x: 675, y: 346, zoom: 1.08, easing: "springSnappy" },
+      // Act 6: Clean cinematographic Apple-Bento Web UI & 200 fps / 4K VSync telemetry
+      { t: 21.82, x: 640, y: 360, zoom: 1.08, tiltY: -9, tiltX: 4, focusBlur: 0.35, easing: "linear" },
+      { t: 22.8, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, easing: "springGentle" },
+      { t: 23.8, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0 },
+      { t: 24.65, x: 830, y: 270, zoom: 1.24, tiltY: 7, tiltX: -2.5, easing: "spring" },
+      { t: 25.9, x: 780, y: 325, zoom: 1.18, tiltY: 5, tiltX: -1.5, easing: "easeInOutCubic" },
+      { t: 26.94, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, easing: "springGentle" },
+      // Act 7: Clean cinematographic lockup
+      { t: 27.02, x: 640, y: 360, zoom: 1.08, tiltY: 0, tiltX: 0, focusBlur: 0.4, easing: "linear" },
+      { t: 27.95, x: 640, y: 360, zoom: 1, focusBlur: 0, easing: "easeOutCubic" },
       { t: 30, x: 640, y: 360, zoom: 1, focusBlur: 0 }
     ],
     layers: [
       // =========================================================================
-      // ACT 1 (0.0s – 4.8s): COLD OPEN — ONE TOML FILE, ANY SHADER STACK
+      // ACT 1 (0.0s – 4.0s): CLEAN COLD OPEN — ONE TOML FILE, CLEAN TO GAME GPU
       // =========================================================================
       {
         id: "act1-bg",
         type: "rect",
         from: 0,
-        to: 4.82,
+        to: 4.02,
         x: 0,
         y: 0,
         width: 1280,
@@ -40531,7 +40588,7 @@ function createFlagshipReelScene(assetOverrides) {
         id: "act1-grid",
         type: "grid",
         from: 0,
-        to: 4.82,
+        to: 4.02,
         spacing: 48,
         color: "#171722",
         variant: "lines",
@@ -40540,8 +40597,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "act1-badge",
         type: "badge",
-        from: 0.15,
-        to: 4.8,
+        from: 0.12,
+        to: 4,
         x: 74,
         y: 132,
         text: "BEBOU MOTION \xB7 WEBGPU ENGINE",
@@ -40550,13 +40607,13 @@ function createFlagshipReelScene(assetOverrides) {
         dotColor: "#C42C61",
         fontSize: 13,
         fontWeight: 800,
-        opacity: springTo(0.15, 0, 1, { duration: 0.35 })
+        opacity: springTo(0.12, 0, 1, { duration: 0.35 })
       },
       {
         id: "act1-h1-a",
         type: "text",
-        from: 0.35,
-        to: 4.8,
+        from: 0.3,
+        to: 4,
         x: 74,
         y: 204,
         text: "ONE TOML FILE.",
@@ -40565,107 +40622,107 @@ function createFlagshipReelScene(assetOverrides) {
         letterSpacing: -1.6,
         color: "#FFFFFF",
         stagger: "word",
-        staggerDelay: 0.08
+        staggerDelay: 0.07
       },
       {
         id: "act1-h1-b",
         type: "text",
-        from: 0.72,
-        to: 4.8,
+        from: 0.65,
+        to: 4,
         x: 74,
         y: 270,
-        text: "ANY SHADER STACK.",
-        fontSize: 54,
+        text: "CLEAN TO GAME GPU.",
+        fontSize: 52,
         fontWeight: 900,
         letterSpacing: -1.6,
         color: "#FFD23F",
         stagger: "word",
-        staggerDelay: 0.08
+        staggerDelay: 0.07
       },
       {
         id: "act1-sub",
         type: "text",
-        from: 1.15,
-        to: 4.8,
+        from: 1.05,
+        to: 4,
         x: 74,
         y: 356,
-        text: "Indie game trailers, anime PVs & bento web UIs \u2014",
+        text: "Clean HTML/CSS product reels, Bento dashboards,",
         fontSize: 20,
         fontWeight: 600,
         color: "#CBD5E1",
-        opacity: springTo(1.15, 0, 1, { duration: 0.4 })
+        opacity: springTo(1.05, 0, 1, { duration: 0.35 })
       },
       {
         id: "act1-sub2",
         type: "text",
-        from: 1.35,
-        to: 4.8,
+        from: 1.22,
+        to: 4,
         x: 74,
         y: 386,
-        text: "rendered live on WebGPU or exported at 180 fps.",
+        text: "and game/anime trailers \u2014 live on WebGPU at 200 fps.",
         fontSize: 20,
         fontWeight: 600,
         color: "#94A3B8",
-        opacity: springTo(1.35, 0, 1, { duration: 0.4 })
+        opacity: springTo(1.22, 0, 1, { duration: 0.35 })
       },
       {
         id: "act1-stat-1",
         type: "badge",
-        from: 1.75,
-        to: 4.8,
+        from: 1.55,
+        to: 4,
         x: 74,
         y: 462,
-        text: "0 KB video files",
+        text: "Inline HTML/CSS",
         fill: "#181822",
         color: "#F8FAFC",
         stroke: "#2E2E3E",
         dotColor: "#5CCB93",
         fontSize: 14,
-        opacity: springTo(1.75, 0, 1, { duration: 0.35 })
+        opacity: springTo(1.55, 0, 1, { duration: 0.32 })
       },
       {
         id: "act1-stat-2",
         type: "badge",
-        from: 1.95,
-        to: 4.8,
-        x: 244,
+        from: 1.72,
+        to: 4,
+        x: 248,
         y: 462,
-        text: "60\u2013340 Hz VSync",
+        text: "Clean 3D Optics",
         fill: "#181822",
         color: "#F8FAFC",
         stroke: "#2E2E3E",
         dotColor: "#FFD23F",
         fontSize: 14,
-        opacity: springTo(1.95, 0, 1, { duration: 0.35 })
+        opacity: springTo(1.72, 0, 1, { duration: 0.32 })
       },
       {
         id: "act1-stat-3",
         type: "badge",
-        from: 2.15,
-        to: 4.8,
-        x: 428,
+        from: 1.89,
+        to: 4,
+        x: 422,
         y: 462,
-        text: "720p / 1080p / 4K",
+        text: "Stackable Shaders",
         fill: "#181822",
         color: "#F8FAFC",
         stroke: "#2E2E3E",
         dotColor: "#FF7EA7",
         fontSize: 14,
-        opacity: springTo(2.15, 0, 1, { duration: 0.35 })
+        opacity: springTo(1.89, 0, 1, { duration: 0.32 })
       },
       {
         id: "act1-code",
         type: "code",
-        from: 0.55,
-        to: 4.82,
+        from: 0.45,
+        to: 4.02,
         x: 654,
-        y: springTo(0.55, 194, 152, { easing: "springSnappy" }),
+        y: springTo(0.45, 194, 152, { easing: "springSnappy" }),
         width: 554,
         height: 410,
         radius: 16,
         theme: "dark",
         fontSize: 15,
-        title: "flagship.toml \u2014 6 acts, combined shaders",
+        title: "flagship.toml \u2014 7 acts, clean to stylized",
         showDots: true,
         shadow: { color: "rgba(0, 0, 0, 0.45)", blur: 36, offsetY: 16 },
         lines: [
@@ -40673,35 +40730,204 @@ function createFlagshipReelScene(assetOverrides) {
           "duration = 30.0",
           "",
           "[[shaderCues]]",
-          "start = 4.8",
-          'preset = "hd2d"         # Game diorama',
+          "start = 4.0",
+          'preset = "cinema"       # Clean HTML + Code',
           "",
           "[[shaderCues]]",
-          "start = 12.2",
-          'presets = ["hd2d", "crt16"]  # Stack!',
+          "start = 9.2",
+          'preset = "hd2d"         # Living fire + rays',
           "",
           "[[shaderCues]]",
-          "start = 15.2",
-          'presets = ["manhwa", "anamorphic"]'
+          "start = 15.4",
+          'presets = ["hd2d", "crt16"]  # Combine!'
         ],
         visibleChars: [
-          { t: 0.65, value: 0 },
-          { t: 3.1, value: 360, easing: "easeOutCubic" }
+          { t: 0.55, value: 0 },
+          { t: 2.65, value: 370, easing: "easeOutCubic" }
         ],
         highlightLine: [
-          { t: 1.2, value: 6 },
-          { t: 2.4, value: 10 },
-          { t: 3.4, value: 14 }
+          { t: 1, value: 6 },
+          { t: 2.1, value: 10 },
+          { t: 3, value: 14 }
         ]
       },
       // =========================================================================
-      // ACT 2 (4.8s – 9.8s): INDIE GAME TRAILER — HD-2D DIORAMA
+      // ACT 2 (4.0s – 9.2s): CLEAN CINEMATOGRAPHIC CODE + INLINE HTML/CSS
       // =========================================================================
       {
-        id: "act2-cathedral",
+        id: "act2-bg",
+        type: "rect",
+        from: 4,
+        to: 9.22,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fill: "#F5F5F7"
+      },
+      {
+        id: "act2-grid",
+        type: "grid",
+        from: 4,
+        to: 9.22,
+        spacing: 40,
+        color: "#E6E6EC",
+        variant: "lines",
+        lineWidth: 1
+      },
+      {
+        id: "act2-hdr",
+        type: "text",
+        from: 4.12,
+        to: 9.2,
+        x: 68,
+        y: 46,
+        text: "Code + Native HTML/CSS \u2014 Clean Cinematographic 3D",
+        fontSize: 30,
+        fontWeight: 800,
+        letterSpacing: -0.9,
+        color: "#18181B",
+        stagger: "word",
+        staggerDelay: 0.04
+      },
+      {
+        id: "act2-pill",
+        type: "badge",
+        from: 4.25,
+        to: 9.2,
+        x: 970,
+        y: 50,
+        text: 'preset = "cinema" \xB7 Clean 3D',
+        fill: "#18181B",
+        color: "#FFFFFF",
+        dotColor: "#5CCB93",
+        fontSize: 13
+      },
+      // Left: Live-typing dark CodeLayer authoring an inline HTML/CSS layer in TOML
+      {
+        id: "act2-code",
+        type: "code",
+        from: 4.2,
+        to: 9.2,
+        x: 68,
+        y: springTo(4.2, 160, 124, { easing: "springSnappy" }),
+        width: 536,
+        height: 468,
+        radius: 18,
+        theme: "dark",
+        fontSize: 14.5,
+        title: "release-card.toml \u2014 inline HTML & CSS",
+        showDots: true,
+        shadow: { color: "rgba(15, 23, 42, 0.16)", blur: 32, offsetY: 14 },
+        lines: [
+          "[shader]",
+          'preset = "cinema"   # Clean 3D + hex bokeh',
+          "grain = 0",
+          "",
+          "[[layers]]",
+          'id = "release-ui"',
+          'type = "html"',
+          "width = 560",
+          "height = 468",
+          'html = """',
+          '  <div class="card">',
+          '    <div class="grid">CSS Grid + 3D</div>',
+          '    <span class="cta">Export 4K MP4</span>',
+          "  </div>",
+          '"""',
+          'css = ".grid { display: grid; gap: 12px }"'
+        ],
+        visibleChars: [
+          { t: 4.3, value: 0 },
+          { t: 6.2, value: 440, easing: "easeOutCubic" }
+        ],
+        highlightLine: [
+          { t: 4.6, value: 2 },
+          { t: 5.5, value: 7 },
+          { t: 6.5, value: 12 },
+          { t: 7.4, value: 16 }
+        ]
+      },
+      // Crisp 90-degree SmoothStep seam bridge from Code -> Live HTML card
+      {
+        id: "act2-bridge",
+        type: "path",
+        from: 5,
+        to: 9.2,
+        points: [
+          [606, 358],
+          [650, 358]
+        ],
+        stroke: "#27272A",
+        strokeWidth: 2.5,
+        arrowEnd: true,
+        draw: [
+          { t: 5, value: 0 },
+          { t: 5.45, value: 1, easing: "easeOutCubic" }
+        ],
+        pulse: [
+          { t: 5.5, value: 0 },
+          { t: 6.8, value: 1, easing: "linear" },
+          { t: 6.81, value: 0 },
+          { t: 8.2, value: 1, easing: "linear" }
+        ],
+        pulseColor: "#C42C61",
+        pulseRadius: 5
+      },
+      // Right: REAL inline HTML/CSS layer rasterized at 2x-4x HiDPI!
+      {
+        id: "act2-html-card",
+        type: "html",
+        from: 4.5,
+        to: 9.2,
+        x: 652,
+        y: springTo(4.5, 166, 124, { easing: "springSnappy" }),
+        width: 560,
+        height: 468,
+        radius: 20,
+        dpr: 2,
+        shadow: { color: "rgba(15, 23, 42, 0.12)", blur: 32, offsetY: 14 },
+        html: htmlPreviewMarkup,
+        css: htmlPreviewCss
+      },
+      // Clean status footer under both cards
+      {
+        id: "act2-foot-note",
+        type: "text",
+        from: 5.1,
+        to: 9.2,
+        x: 68,
+        y: 638,
+        text: "No React scaffold \xB7 No headless DOM loop \xB7 Inline HTML/CSS updates live on WebGPU",
+        fontSize: 15,
+        fontWeight: 600,
+        color: "#52525B"
+      },
+      // Synthetic cursor gliding smoothly to click the HTML card's "Export 4K MP4" button
+      {
+        id: "act2-cursor",
+        type: "cursor",
+        from: 5.8,
+        to: 9.1,
+        size: 26,
+        fill: "#18181B",
+        stroke: "#FFFFFF",
+        rippleColor: "#C42C61",
+        waypoints: [
+          { t: 5.8, x: 420, y: 420 },
+          { t: 6.85, x: 960, y: 375, arc: -40 },
+          { t: 7.7, x: 1126, y: 552, click: true, arc: 24 },
+          { t: 8.9, x: 1126, y: 552 }
+        ]
+      },
+      // =========================================================================
+      // ACT 3 (9.2s – 13.4s): INDIE GAME TRAILER — HD-2D DIORAMA (NO CRT)
+      // =========================================================================
+      {
+        id: "act3-cathedral",
         type: "media",
-        from: 4.8,
-        to: 9.82,
+        from: 9.2,
+        to: 13.42,
         assetId: "game-cathedral",
         x: 0,
         y: 0,
@@ -40710,24 +40936,24 @@ function createFlagshipReelScene(assetOverrides) {
         fit: "cover",
         radius: 0
       },
-      ...act2LivingFx,
+      ...act3CathedralFx,
       {
-        id: "act2-caption",
+        id: "act3-caption",
         type: "group",
         fixed: true,
-        from: 5.25,
-        to: 9.35,
+        from: 9.6,
+        to: 13,
         x: 640,
         y: 238,
         opacity: [
-          { t: 5.25, value: 0 },
-          { t: 5.75, value: 1, easing: "easeOutCubic" },
-          { t: 8.9, value: 1 },
-          { t: 9.35, value: 0, easing: "easeInOutCubic" }
+          { t: 9.6, value: 0 },
+          { t: 10.05, value: 1, easing: "easeOutCubic" },
+          { t: 12.6, value: 1 },
+          { t: 13, value: 0, easing: "easeInOutCubic" }
         ],
         children: [
           {
-            id: "act2-scrim",
+            id: "act3-scrim",
             type: "card",
             x: -380,
             y: -46,
@@ -40737,20 +40963,20 @@ function createFlagshipReelScene(assetOverrides) {
             fill: "rgba(8, 7, 14, 0.68)"
           },
           {
-            id: "act2-kicker",
+            id: "act3-kicker",
             type: "text",
             x: 0,
             y: -20,
-            text: "INDIE GAME TRAILERS \xB7 STEAM READY",
-            fontSize: 15,
+            text: "INDIE GAME TRAILERS \xB7 LIVING PARTICLES & LIGHTS",
+            fontSize: 14.5,
             fontWeight: 800,
-            letterSpacing: 4,
+            letterSpacing: 3.6,
             color: "#FFD23F",
             align: "center",
             baseline: "middle"
           },
           {
-            id: "act2-title",
+            id: "act3-title",
             type: "text",
             x: 0,
             y: 18,
@@ -40764,15 +40990,15 @@ function createFlagshipReelScene(assetOverrides) {
           }
         ]
       },
-      shaderTagPill("tag-act2", 5, 9.75, "SHADER", 'preset = "hd2d"  (tiltShift + godRays)', "#FFD23F"),
+      shaderTagPill("tag-act3", 9.35, 13.35, "SHADER", 'preset = "hd2d"  (fire + sunbeams)', "#FFD23F"),
       // =========================================================================
-      // ACT 3 (9.8s – 15.2s): 16-BIT CRT -> LIVE COMBINED `["hd2d", "crt16"]`
+      // ACT 4 (13.4s – 17.6s): 16-BIT CRT -> LIVE COMBINED `["hd2d", "crt16"]`
       // =========================================================================
       {
-        id: "act3-boss",
+        id: "act4-boss",
         type: "media",
-        from: 9.8,
-        to: 15.22,
+        from: 13.4,
+        to: 17.62,
         assetId: "game-boss",
         x: 0,
         y: 0,
@@ -40782,31 +41008,30 @@ function createFlagshipReelScene(assetOverrides) {
         radius: 0
       },
       {
-        id: "act3-slash",
+        id: "act4-slash",
         type: "path",
-        from: 12,
-        to: 12.7,
+        from: 15.2,
+        to: 15.9,
         d: "M 490 248 Q 775 210 810 448 Q 720 512 555 496",
         stroke: "#FFF6B8",
         strokeWidth: 8,
         draw: [
-          { t: 12, value: 0 },
-          { t: 12.26, value: 1, easing: "easeOutExpo" }
+          { t: 15.2, value: 0 },
+          { t: 15.46, value: 1, easing: "easeOutExpo" }
         ],
         opacity: [
-          { t: 12, value: 0 },
-          { t: 12.16, value: 1 },
-          { t: 12.7, value: 0, easing: "easeOutCubic" }
+          { t: 15.2, value: 0 },
+          { t: 15.36, value: 1 },
+          { t: 15.9, value: 0, easing: "easeOutCubic" }
         ]
       },
-      ...act3LivingFx,
-      // Top-right banner flipping when presets stack live at t=12.2s (leaves top-left clear for shader pill)
+      ...act4BossFx,
       {
-        id: "act3-banner-a",
+        id: "act4-banner-a",
         type: "text",
         fixed: true,
-        from: 10,
-        to: 12.18,
+        from: 13.55,
+        to: 15.38,
         x: 1236,
         y: 89,
         text: "CALIBRATED 16-BIT SONY PVM CRT",
@@ -40818,22 +41043,22 @@ function createFlagshipReelScene(assetOverrides) {
         baseline: "middle"
       },
       {
-        id: "act3-banner-b",
+        id: "act4-banner-b",
         type: "group",
         fixed: true,
-        from: 12.2,
-        to: 15.1,
+        from: 15.4,
+        to: 17.55,
         x: 966,
         y: 89,
         opacity: [
-          { t: 12.2, value: 0 },
-          { t: 12.42, value: 1, easing: "springSnappy" },
-          { t: 14.9, value: 1 },
-          { t: 15.1, value: 0 }
+          { t: 15.4, value: 0 },
+          { t: 15.62, value: 1, easing: "springSnappy" },
+          { t: 17.35, value: 1 },
+          { t: 17.55, value: 0 }
         ],
         children: [
           {
-            id: "act3-b-bg",
+            id: "act4-b-bg",
             type: "card",
             x: -270,
             y: -19,
@@ -40845,7 +41070,7 @@ function createFlagshipReelScene(assetOverrides) {
             strokeWidth: 1.5
           },
           {
-            id: "act3-b-txt",
+            id: "act4-b-txt",
             type: "text",
             x: 0,
             y: 1,
@@ -40859,18 +41084,17 @@ function createFlagshipReelScene(assetOverrides) {
           }
         ]
       },
-      // Boss HP HUD centered cleanly along the bottom above letterbox (zero overlap)
       {
-        id: "act3-hp",
+        id: "act4-hp",
         type: "group",
         fixed: true,
-        from: 10,
-        to: 15.15,
+        from: 13.55,
+        to: 17.55,
         x: 640,
         y: 626,
         children: [
           {
-            id: "act3-hp-name",
+            id: "act4-hp-name",
             type: "text",
             x: -290,
             y: -18,
@@ -40883,7 +41107,7 @@ function createFlagshipReelScene(assetOverrides) {
             baseline: "middle"
           },
           {
-            id: "act3-hp-bg",
+            id: "act4-hp-bg",
             type: "rect",
             x: -290,
             y: -4,
@@ -40895,28 +41119,28 @@ function createFlagshipReelScene(assetOverrides) {
             strokeWidth: 1.5
           },
           {
-            id: "act3-hp-trail",
+            id: "act4-hp-trail",
             type: "rect",
             x: -288,
             y: -2,
             width: [
-              { t: 10, value: 496 },
-              { t: 12.55, value: 496 },
-              { t: 13.5, value: 265, easing: "easeOutCubic" }
+              { t: 13.55, value: 496 },
+              { t: 15.75, value: 496 },
+              { t: 16.65, value: 265, easing: "easeOutCubic" }
             ],
             height: 10,
             radius: 2,
             fill: "#FFD23F"
           },
           {
-            id: "act3-hp-fill",
+            id: "act4-hp-fill",
             type: "rect",
             x: -288,
             y: -2,
             width: [
-              { t: 10, value: 496 },
-              { t: 12.22, value: 496 },
-              { t: 12.48, value: 265, easing: "easeOutExpo" }
+              { t: 13.55, value: 496 },
+              { t: 15.42, value: 496 },
+              { t: 15.68, value: 265, easing: "easeOutExpo" }
             ],
             height: 10,
             radius: 2,
@@ -40924,23 +41148,23 @@ function createFlagshipReelScene(assetOverrides) {
           }
         ]
       },
-      shaderTagPill("tag-act3a", 9.85, 12.18, "SHADER", 'preset = "crt16"  (PVM + 240p)', "#FF7EA7"),
-      shaderTagPill("tag-act3b", 12.2, 15.18, "COMBINED", 'presets = ["hd2d", "crt16"]', "#FFD23F"),
+      shaderTagPill("tag-act4a", 13.45, 15.38, "SHADER", 'preset = "crt16"  (PVM + 240p)', "#FF7EA7"),
+      shaderTagPill("tag-act4b", 15.4, 17.56, "COMBINED", 'presets = ["hd2d", "crt16"]', "#FFD23F"),
       // =========================================================================
-      // ACT 4 (15.2s – 20.8s): KOREAN MANHWA + 90S ANIME PV (COMBINED PRESETS)
+      // ACT 5 (17.6s – 21.8s): KOREAN MANHWA + ANAMORPHIC & UNDERWORLD INK (NO CRT)
       // =========================================================================
       {
-        id: "act4-beat",
+        id: "act5-beat",
         type: "group",
         fixed: true,
-        from: 15.2,
-        to: 15.74,
+        from: 17.6,
+        to: 18.04,
         x: 0,
         y: 0,
         children: [
-          { id: "a4b-bg", type: "rect", x: 0, y: 0, width: 1280, height: 720, fill: "#050508" },
+          { id: "a5b-bg", type: "rect", x: 0, y: 0, width: 1280, height: 720, fill: "#050508" },
           {
-            id: "a4b-k",
+            id: "a5b-k",
             type: "text",
             x: 132,
             y: 264,
@@ -40953,7 +41177,7 @@ function createFlagshipReelScene(assetOverrides) {
             baseline: "middle"
           },
           {
-            id: "a4b-t",
+            id: "a5b-t",
             type: "text",
             x: 130,
             y: 350,
@@ -40965,14 +41189,14 @@ function createFlagshipReelScene(assetOverrides) {
             align: "left",
             baseline: "middle"
           },
-          { id: "a4b-r", type: "rect", x: 132, y: 416, width: 320, height: 4, fill: "#38BDF8" }
+          { id: "a5b-r", type: "rect", x: 132, y: 416, width: 320, height: 4, fill: "#38BDF8" }
         ]
       },
       {
-        id: "act4-awakening",
+        id: "act5-awakening",
         type: "media",
-        from: 15.74,
-        to: 18.42,
+        from: 18.04,
+        to: 20.22,
         assetId: "anime-awakening",
         x: 0,
         y: 0,
@@ -40981,26 +41205,13 @@ function createFlagshipReelScene(assetOverrides) {
         fit: "cover",
         radius: 0
       },
-      ...act4LivingFx,
-      shaderTagPill("tag-act4a", 15.78, 18.38, "COMBINED", 'presets = ["manhwa", "anamorphic"]', "#38BDF8"),
+      ...act5AnimeFx,
+      shaderTagPill("tag-act5a", 18.08, 20.18, "COMBINED", 'presets = ["manhwa", "anamorphic"]', "#38BDF8"),
       {
-        id: "act4-mecha",
+        id: "act5-underworld",
         type: "media",
-        from: 18.4,
-        to: 19.62,
-        assetId: "anime-mecha",
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fit: "cover",
-        radius: 0
-      },
-      {
-        id: "act4-underworld",
-        type: "media",
-        from: 19.6,
-        to: 20.82,
+        from: 20.2,
+        to: 21.82,
         assetId: "anime-underworld",
         x: 0,
         y: 0,
@@ -41010,31 +41221,31 @@ function createFlagshipReelScene(assetOverrides) {
         radius: 0
       },
       {
-        id: "act4-speedline",
+        id: "act5-speedline",
         type: "path",
         fixed: true,
-        from: 19.6,
-        to: 20.1,
+        from: 20.2,
+        to: 20.7,
         d: "M 1180 140 L 220 510",
         stroke: "#FFF7C4",
         strokeWidth: 5,
         draw: [
-          { t: 19.6, value: 0 },
-          { t: 19.86, value: 1, easing: "easeOutExpo" }
+          { t: 20.2, value: 0 },
+          { t: 20.46, value: 1, easing: "easeOutExpo" }
         ],
         opacity: [
-          { t: 19.6, value: 0.92 },
-          { t: 20.1, value: 0, easing: "easeOutCubic" }
+          { t: 20.2, value: 0.92 },
+          { t: 20.7, value: 0, easing: "easeOutCubic" }
         ]
       },
-      shaderTagPill("tag-act4b", 18.44, 20.76, "COMBINED", 'presets = ["cel90s", "tiltShift"]', "#FB7185"),
-      // Cinematic 2.39:1 letterbox bars strictly during Game & Anime Acts (4.8s..20.8s)
+      shaderTagPill("tag-act5b", 20.24, 21.76, "SHADER", 'preset = "olympus"  (graphic ink)', "#FB7185"),
+      // Cinematic 2.39:1 letterbox bars strictly during Game & Anime Acts (9.2s..21.8s)
       {
         id: "reel-bar-top",
         type: "rect",
         fixed: true,
-        from: 4.8,
-        to: 20.8,
+        from: 9.2,
+        to: 21.8,
         x: 0,
         y: 0,
         width: 1280,
@@ -41045,8 +41256,8 @@ function createFlagshipReelScene(assetOverrides) {
         id: "reel-bar-bottom",
         type: "rect",
         fixed: true,
-        from: 4.8,
-        to: 20.8,
+        from: 9.2,
+        to: 21.8,
         x: 0,
         y: 666,
         width: 1280,
@@ -41054,13 +41265,13 @@ function createFlagshipReelScene(assetOverrides) {
         fill: "#050508"
       },
       // =========================================================================
-      // ACT 5 (20.8s – 26.2s): TRADITIONAL WEB DEV APPLE-BENTO UI & PERFORMANCE
+      // ACT 6 (21.8s – 27.0s): CLEAN CINEMATOGRAPHIC APPLE-BENTO UI & PERFORMANCE
       // =========================================================================
       {
-        id: "act5-bg",
+        id: "act6-bg",
         type: "rect",
-        from: 20.8,
-        to: 26.22,
+        from: 21.8,
+        to: 27.02,
         x: 0,
         y: 0,
         width: 1280,
@@ -41068,20 +41279,20 @@ function createFlagshipReelScene(assetOverrides) {
         fill: "#F5F5F7"
       },
       {
-        id: "act5-grid",
+        id: "act6-grid",
         type: "grid",
-        from: 20.8,
-        to: 26.22,
+        from: 21.8,
+        to: 27.02,
         spacing: 40,
         color: "#E6E6EC",
         variant: "lines",
         lineWidth: 1
       },
       {
-        id: "act5-hdr-title",
+        id: "act6-hdr-title",
         type: "text",
-        from: 20.92,
-        to: 26.2,
+        from: 21.92,
+        to: 27,
         x: 68,
         y: 44,
         text: "Web Dev Bento UI & Real-Time GPU Performance",
@@ -41093,10 +41304,10 @@ function createFlagshipReelScene(assetOverrides) {
         staggerDelay: 0.04
       },
       {
-        id: "act5-hdr-badge",
+        id: "act6-hdr-badge",
         type: "badge",
-        from: 21.1,
-        to: 26.2,
+        from: 22.1,
+        to: 27,
         x: 966,
         y: 48,
         text: "60\u2013340 Hz VSync \xB7 0 KB Video",
@@ -41105,14 +41316,14 @@ function createFlagshipReelScene(assetOverrides) {
         dotColor: "#FFD23F",
         fontSize: 13
       },
-      // BENTO ROW 1, CARD 1: Solid near-black payoff anchor (#1D1D1F) — 180 fps MP4 export
+      // BENTO ROW 1, CARD 1: Solid near-black payoff anchor (#1D1D1F) — 200 fps MP4 export
       {
         id: "bento-c1",
         type: "card",
-        from: 21,
-        to: 26.2,
+        from: 22,
+        to: 27,
         x: 68,
-        y: springTo(21, 144, 108, { easing: "springSnappy" }),
+        y: springTo(22, 144, 108, { easing: "springSnappy" }),
         width: 370,
         height: 206,
         radius: 20,
@@ -41122,8 +41333,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-c1-k",
         type: "text",
-        from: 21.15,
-        to: 26.2,
+        from: 22.15,
+        to: 27,
         x: 96,
         y: 136,
         text: "HARDWARE H.264 EXPORT",
@@ -41136,13 +41347,13 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-c1-num",
         type: "counter",
-        from: 21.2,
-        to: 26.2,
+        from: 22.2,
+        to: 27,
         x: 96,
         y: 170,
         value: [
-          { t: 21.2, value: 0 },
-          { t: 22.35, value: 180, easing: "easeOutExpo" }
+          { t: 22.2, value: 0 },
+          { t: 23.35, value: 200, easing: "easeOutExpo" }
         ],
         suffix: " fps",
         decimals: 0,
@@ -41154,11 +41365,11 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-c1-sub",
         type: "text",
-        from: 21.35,
-        to: 26.2,
+        from: 22.35,
+        to: 27,
         x: 96,
         y: 254,
-        text: "WebGPU + WebCodecs \xB7 14s trailer in 4.6s",
+        text: "WebGPU + WebCodecs \xB7 30s reel in 8.7s",
         fontSize: 14,
         fontWeight: 500,
         color: "#D4D4D8"
@@ -41166,11 +41377,11 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-c1-tag",
         type: "text",
-        from: 21.45,
-        to: 26.2,
+        from: 22.45,
+        to: 27,
         x: 96,
         y: 280,
-        text: "12\xD7 faster than headless browser renderers",
+        text: "14\xD7 faster than headless browser renderers",
         fontSize: 13,
         fontWeight: 600,
         color: "#5CCB93"
@@ -41179,10 +41390,10 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-c2",
         type: "card",
-        from: 21.12,
-        to: 26.2,
+        from: 22.12,
+        to: 27,
         x: 454,
-        y: springTo(21.12, 144, 108, { easing: "springSnappy" }),
+        y: springTo(22.12, 144, 108, { easing: "springSnappy" }),
         width: 370,
         height: 206,
         radius: 20,
@@ -41193,8 +41404,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-c2-k",
         type: "text",
-        from: 21.25,
-        to: 26.2,
+        from: 22.25,
+        to: 27,
         x: 482,
         y: 136,
         text: "LIVE GPU FRAME SUBMIT",
@@ -41207,8 +41418,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-c2-num",
         type: "text",
-        from: 21.3,
-        to: 26.2,
+        from: 22.3,
+        to: 27,
         x: 482,
         y: 168,
         text: "0.3 ms",
@@ -41220,8 +41431,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-c2-pill",
         type: "badge",
-        from: 21.4,
-        to: 26.2,
+        from: 22.4,
+        to: 27,
         x: 668,
         y: 176,
         text: "0 KB video",
@@ -41233,8 +41444,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-c2-spark",
         type: "sparkline",
-        from: 21.45,
-        to: 26.2,
+        from: 22.45,
+        to: 27,
         x: 482,
         y: 234,
         width: 314,
@@ -41246,18 +41457,18 @@ function createFlagshipReelScene(assetOverrides) {
         fillBottom: "rgba(23, 117, 74, 0.0)",
         showEndDot: true,
         draw: [
-          { t: 21.45, value: 0 },
-          { t: 22.8, value: 1, easing: "easeOutCubic" }
+          { t: 22.45, value: 0 },
+          { t: 23.8, value: 1, easing: "easeOutCubic" }
         ]
       },
       // BENTO ROW 1, CARD 3: Pure white (#FFFFFF) — Selectable Resolution (720p / 1080p / 4K) + VSync
       {
         id: "bento-c3",
         type: "card",
-        from: 21.24,
-        to: 26.2,
+        from: 22.24,
+        to: 27,
         x: 840,
-        y: springTo(21.24, 144, 108, { easing: "springSnappy" }),
+        y: springTo(22.24, 144, 108, { easing: "springSnappy" }),
         width: 372,
         height: 206,
         radius: 20,
@@ -41268,8 +41479,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-c3-k",
         type: "text",
-        from: 21.35,
-        to: 26.2,
+        from: 22.35,
+        to: 27,
         x: 868,
         y: 136,
         text: "LIVE QUALITY & VSYNC",
@@ -41279,12 +41490,11 @@ function createFlagshipReelScene(assetOverrides) {
         letterSpacing: 1.5,
         color: "#71717A"
       },
-      // Segmented resolution buttons (720p | 1080p | 4K — cursor clicks 4K at t=23.6s!)
       {
         id: "bento-res-track",
         type: "rect",
-        from: 21.4,
-        to: 26.2,
+        from: 22.4,
+        to: 27,
         x: 868,
         y: 168,
         width: 316,
@@ -41292,16 +41502,15 @@ function createFlagshipReelScene(assetOverrides) {
         radius: 12,
         fill: "#F5F5F7"
       },
-      // Active pill slides from 1080p -> 4K right when cursor clicks at t=23.6s!
       {
         id: "bento-res-active",
         type: "rect",
-        from: 21.4,
-        to: 26.2,
+        from: 22.4,
+        to: 27,
         x: [
-          { t: 21.4, value: 974 },
-          { t: 23.58, value: 974 },
-          { t: 23.85, value: 1080, easing: "springSnappy" }
+          { t: 22.4, value: 974 },
+          { t: 24.48, value: 974 },
+          { t: 24.75, value: 1080, easing: "springSnappy" }
         ],
         y: 172,
         width: 100,
@@ -41312,8 +41521,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-res-720",
         type: "text",
-        from: 21.4,
-        to: 26.2,
+        from: 22.4,
+        to: 27,
         x: 922,
         y: 190,
         text: "720p",
@@ -41326,8 +41535,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-res-1080",
         type: "text",
-        from: 21.4,
-        to: 26.2,
+        from: 22.4,
+        to: 27,
         x: 1024,
         y: 190,
         text: "1080p",
@@ -41340,8 +41549,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-res-4k",
         type: "text",
-        from: 21.4,
-        to: 26.2,
+        from: 22.4,
+        to: 27,
         x: 1130,
         y: 190,
         text: "4K",
@@ -41354,8 +41563,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-c3-stat1",
         type: "text",
-        from: 21.5,
-        to: 23.62,
+        from: 22.5,
+        to: 24.52,
         x: 868,
         y: 242,
         text: "1920\xD71080 \xB7 120 fps VSync locked",
@@ -41367,8 +41576,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-c3-stat2",
         type: "text",
-        from: 23.62,
-        to: 26.2,
+        from: 24.52,
+        to: 27,
         x: 868,
         y: 242,
         text: "3840\xD72160 4K \xB7 120 fps VSync locked",
@@ -41380,8 +41589,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-c3-sub",
         type: "text",
-        from: 21.55,
-        to: 26.2,
+        from: 22.55,
+        to: 27,
         x: 868,
         y: 274,
         text: "Auto-fits inline cards \xB7 native 4K fullscreen",
@@ -41393,10 +41602,10 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-c4",
         type: "card",
-        from: 21.35,
-        to: 26.2,
+        from: 22.35,
+        to: 27,
         x: 68,
-        y: springTo(21.35, 366, 330, { easing: "springSnappy" }),
+        y: springTo(22.35, 366, 330, { easing: "springSnappy" }),
         width: 636,
         height: 322,
         radius: 20,
@@ -41407,8 +41616,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-c4-k",
         type: "text",
-        from: 21.48,
-        to: 26.2,
+        from: 22.48,
+        to: 27,
         x: 96,
         y: 360,
         text: "RENDER THROUGHPUT \xB7 60 FPS H.264 MP4",
@@ -41421,8 +41630,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-bars",
         type: "barChart",
-        from: 21.6,
-        to: 26.2,
+        from: 22.6,
+        to: 27,
         x: 96,
         y: 400,
         width: 580,
@@ -41433,23 +41642,23 @@ function createFlagshipReelScene(assetOverrides) {
         trackColor: "#F1F1F5",
         stagger: 0.14,
         progress: [
-          { t: 21.6, value: 0 },
-          { t: 23, value: 1, easing: "easeOutExpo" }
+          { t: 22.6, value: 0 },
+          { t: 24, value: 1, easing: "easeOutExpo" }
         ],
         bars: [
-          { label: "bebou-motion (1080p WebGPU)", value: 180, max: 190, color: "#C42C61", valueLabel: "180 fps" },
-          { label: "bebou-motion (4K WebGPU)", value: 96, max: 190, color: "#1D1D1F", valueLabel: "96 fps" },
-          { label: "Headless DOM + CPU FFmpeg", value: 14, max: 190, color: "#A1A1AA", valueLabel: "14 fps" }
+          { label: "bebou-motion (WebGPU + WebCodecs)", value: 200, max: 210, color: "#C42C61", valueLabel: "200 fps" },
+          { label: "bebou-motion (4K WebGPU)", value: 96, max: 210, color: "#1D1D1F", valueLabel: "96 fps" },
+          { label: "Headless DOM + CPU FFmpeg", value: 14, max: 210, color: "#A1A1AA", valueLabel: "14 fps" }
         ]
       },
       // BENTO ROW 2, RIGHT CARD: Combinable Shader Pipeline Architecture
       {
         id: "bento-c5",
         type: "card",
-        from: 21.45,
-        to: 26.2,
+        from: 22.45,
+        to: 27,
         x: 720,
-        y: springTo(21.45, 366, 330, { easing: "springSnappy" }),
+        y: springTo(22.45, 366, 330, { easing: "springSnappy" }),
         width: 492,
         height: 322,
         radius: 20,
@@ -41460,8 +41669,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "bento-c5-k",
         type: "text",
-        from: 21.58,
-        to: 26.2,
+        from: 22.58,
+        to: 27,
         x: 748,
         y: 360,
         text: "SINGLE-PASS COMPOSABLE PIPELINE",
@@ -41471,12 +41680,11 @@ function createFlagshipReelScene(assetOverrides) {
         letterSpacing: 1.5,
         color: "#71717A"
       },
-      // 3 crisp aligned architecture nodes + 90-degree SmoothStep connectors
       {
         id: "pipe-n1",
         type: "card",
-        from: 21.7,
-        to: 26.2,
+        from: 22.7,
+        to: 27,
         x: 748,
         y: 404,
         width: 122,
@@ -41488,12 +41696,12 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "pipe-n1-t",
         type: "text",
-        from: 21.7,
-        to: 26.2,
+        from: 22.7,
+        to: 27,
         x: 809,
         y: 434,
-        text: "TOML",
-        fontSize: 15,
+        text: "TOML + HTML",
+        fontSize: 13.5,
         fontWeight: 800,
         color: "#18181B",
         align: "center",
@@ -41502,8 +41710,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "pipe-n1-s",
         type: "text",
-        from: 21.7,
-        to: 26.2,
+        from: 22.7,
+        to: 27,
         x: 809,
         y: 456,
         text: "Scenes & Cues",
@@ -41515,8 +41723,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "pipe-e1",
         type: "path",
-        from: 21.85,
-        to: 26.2,
+        from: 22.85,
+        to: 27,
         points: [
           [870, 442],
           [904, 442]
@@ -41525,14 +41733,14 @@ function createFlagshipReelScene(assetOverrides) {
         strokeWidth: 2.2,
         arrowEnd: true,
         draw: [
-          { t: 21.85, value: 0 },
-          { t: 22.3, value: 1, easing: "easeOutCubic" }
+          { t: 22.85, value: 0 },
+          { t: 23.3, value: 1, easing: "easeOutCubic" }
         ],
         pulse: [
-          { t: 22.3, value: 0 },
-          { t: 23.6, value: 1, easing: "linear" },
-          { t: 23.61, value: 0 },
-          { t: 25, value: 1, easing: "linear" }
+          { t: 23.3, value: 0 },
+          { t: 24.6, value: 1, easing: "linear" },
+          { t: 24.61, value: 0 },
+          { t: 26, value: 1, easing: "linear" }
         ],
         pulseColor: "#C42C61",
         pulseRadius: 4.5
@@ -41540,8 +41748,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "pipe-n2",
         type: "card",
-        from: 21.8,
-        to: 26.2,
+        from: 22.8,
+        to: 27,
         x: 906,
         y: 404,
         width: 128,
@@ -41552,8 +41760,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "pipe-n2-t",
         type: "text",
-        from: 21.8,
-        to: 26.2,
+        from: 22.8,
+        to: 27,
         x: 970,
         y: 434,
         text: "WGSL",
@@ -41566,8 +41774,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "pipe-n2-s",
         type: "text",
-        from: 21.8,
-        to: 26.2,
+        from: 22.8,
+        to: 27,
         x: 970,
         y: 456,
         text: "Shader Stack",
@@ -41579,8 +41787,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "pipe-e2",
         type: "path",
-        from: 21.95,
-        to: 26.2,
+        from: 22.95,
+        to: 27,
         points: [
           [1034, 442],
           [1066, 442]
@@ -41589,14 +41797,14 @@ function createFlagshipReelScene(assetOverrides) {
         strokeWidth: 2.2,
         arrowEnd: true,
         draw: [
-          { t: 21.95, value: 0 },
-          { t: 22.4, value: 1, easing: "easeOutCubic" }
+          { t: 22.95, value: 0 },
+          { t: 23.4, value: 1, easing: "easeOutCubic" }
         ],
         pulse: [
-          { t: 22.5, value: 0 },
-          { t: 23.8, value: 1, easing: "linear" },
-          { t: 23.81, value: 0 },
-          { t: 25.2, value: 1, easing: "linear" }
+          { t: 23.5, value: 0 },
+          { t: 24.8, value: 1, easing: "linear" },
+          { t: 24.81, value: 0 },
+          { t: 26.2, value: 1, easing: "linear" }
         ],
         pulseColor: "#C42C61",
         pulseRadius: 4.5
@@ -41604,8 +41812,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "pipe-n3",
         type: "card",
-        from: 21.9,
-        to: 26.2,
+        from: 22.9,
+        to: 27,
         x: 1068,
         y: 404,
         width: 116,
@@ -41617,8 +41825,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "pipe-n3-t",
         type: "text",
-        from: 21.9,
-        to: 26.2,
+        from: 22.9,
+        to: 27,
         x: 1126,
         y: 434,
         text: "GPU / MP4",
@@ -41631,8 +41839,8 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "pipe-n3-s",
         type: "text",
-        from: 21.9,
-        to: 26.2,
+        from: 22.9,
+        to: 27,
         x: 1126,
         y: 456,
         text: "Live & CLI",
@@ -41641,15 +41849,14 @@ function createFlagshipReelScene(assetOverrides) {
         align: "center",
         baseline: "middle"
       },
-      // Stack examples chips inside Card 5 (aligned cleanly inside x: 748..1184)
       {
         id: "pipe-combo-lbl",
         type: "text",
-        from: 22.2,
-        to: 26.2,
+        from: 23.15,
+        to: 27,
         x: 748,
         y: 512,
-        text: "Mix any presets in one line:",
+        text: "Clean cinema or stacked shaders:",
         fontSize: 13.5,
         fontWeight: 600,
         color: "#52525B"
@@ -41657,9 +41864,24 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "pipe-combo-1",
         type: "badge",
-        from: 22.35,
-        to: 26.2,
+        from: 23.3,
+        to: 27,
         x: 748,
+        y: 544,
+        text: "clean / cinema 3D",
+        fill: "#F5F5F7",
+        color: "#18181B",
+        stroke: "#D4D4D8",
+        dotColor: "#17754A",
+        fontSize: 12,
+        paddingX: 11
+      },
+      {
+        id: "pipe-combo-2",
+        type: "badge",
+        from: 23.45,
+        to: 27,
+        x: 912,
         y: 544,
         text: "hd2d + crt16",
         fill: "#F5F5F7",
@@ -41670,12 +41892,12 @@ function createFlagshipReelScene(assetOverrides) {
         paddingX: 11
       },
       {
-        id: "pipe-combo-2",
+        id: "pipe-combo-3",
         type: "badge",
-        from: 22.5,
-        to: 26.2,
-        x: 882,
-        y: 544,
+        from: 23.6,
+        to: 27,
+        x: 748,
+        y: 586,
         text: "manhwa + anamorphic",
         fill: "#F5F5F7",
         color: "#18181B",
@@ -41685,11 +41907,11 @@ function createFlagshipReelScene(assetOverrides) {
         paddingX: 11
       },
       {
-        id: "pipe-combo-3",
+        id: "pipe-combo-4",
         type: "badge",
-        from: 22.65,
-        to: 26.2,
-        x: 748,
+        from: 23.75,
+        to: 27,
+        x: 942,
         y: 586,
         text: "cel90s + tiltShift",
         fill: "#F5F5F7",
@@ -41700,104 +41922,30 @@ function createFlagshipReelScene(assetOverrides) {
         paddingX: 11
       },
       {
-        id: "pipe-combo-4",
-        type: "badge",
-        from: 22.8,
-        to: 26.2,
-        x: 912,
-        y: 586,
-        text: "gothic16 + retro",
-        fill: "#F5F5F7",
-        color: "#18181B",
-        stroke: "#D4D4D8",
-        dotColor: "#17754A",
-        fontSize: 12,
-        paddingX: 11
-      },
-      // Live Cursor clicking `4K` inside the Bento Card 3!
-      {
-        id: "act5-cursor",
+        id: "act6-cursor",
         type: "cursor",
-        from: 22.4,
-        to: 26,
+        from: 23.3,
+        to: 26.85,
         size: 26,
         fill: "#18181B",
         stroke: "#FFFFFF",
         rippleColor: "#C42C61",
         waypoints: [
-          { t: 22.4, x: 640, y: 420 },
-          { t: 23.35, x: 1130, y: 192, arc: -45 },
-          { t: 23.6, x: 1130, y: 192, click: true },
-          { t: 24.8, x: 970, y: 442, arc: 30 },
-          { t: 25.8, x: 970, y: 442 }
+          { t: 23.3, x: 640, y: 420 },
+          { t: 24.25, x: 1130, y: 192, arc: -45 },
+          { t: 24.5, x: 1130, y: 192, click: true },
+          { t: 25.6, x: 970, y: 442, arc: 30 },
+          { t: 26.7, x: 970, y: 442 }
         ]
       },
       // =========================================================================
-      // ACT 6 (26.2s – 30.0s): RAPID FINALE MONTAGE + `motion.bebou.app` LOCKUP
+      // ACT 7 (27.0s – 30.0s): CLEAN CINEMATOGRAPHIC `motion.bebou.app` LOCKUP
       // =========================================================================
       {
-        id: "act6-m1",
-        type: "media",
-        from: 26.2,
-        to: 26.92,
-        assetId: "game-citadel",
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fit: "cover"
-      },
-      ...act6CitadelFx,
-      {
-        id: "act6-m1-txt",
-        type: "text",
-        fixed: true,
-        from: 26.22,
-        to: 26.9,
-        x: 640,
-        y: 360,
-        text: "HD-2D + RETRO",
-        fontSize: 78,
-        fontWeight: 900,
-        letterSpacing: 10,
-        color: "#FFFFFF",
-        align: "center",
-        baseline: "middle"
-      },
-      {
-        id: "act6-m2",
-        type: "media",
-        from: 26.9,
-        to: 27.62,
-        assetId: "anime-underworld",
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fit: "cover"
-      },
-      {
-        id: "act6-m2-txt",
-        type: "text",
-        fixed: true,
-        from: 26.92,
-        to: 27.6,
-        x: 640,
-        y: 360,
-        text: "MANHWA + INK",
-        fontSize: 78,
-        fontWeight: 900,
-        letterSpacing: 10,
-        color: "#FFD23F",
-        align: "center",
-        baseline: "middle"
-      },
-      // Closing theatrical lockup (27.6s..30.0s)
-      {
-        id: "act6-bg",
+        id: "act7-bg",
         type: "rect",
         fixed: true,
-        from: 27.6,
+        from: 27,
         to: 30,
         x: 0,
         y: 0,
@@ -41806,9 +41954,9 @@ function createFlagshipReelScene(assetOverrides) {
         fill: "#09090D"
       },
       {
-        id: "act6-grid",
+        id: "act7-grid",
         type: "grid",
-        from: 27.6,
+        from: 27,
         to: 30,
         spacing: 48,
         color: "#171722",
@@ -41816,24 +41964,24 @@ function createFlagshipReelScene(assetOverrides) {
         lineWidth: 1
       },
       {
-        id: "act6-lockup",
+        id: "act7-lockup",
         type: "group",
         fixed: true,
-        from: 27.65,
+        from: 27.08,
         to: 30,
         x: 640,
-        y: 348,
+        y: 344,
         opacity: [
-          { t: 27.65, value: 0 },
-          { t: 28.05, value: 1, easing: "easeOutCubic" },
+          { t: 27.08, value: 0 },
+          { t: 27.55, value: 1, easing: "easeOutCubic" },
           { t: 30, value: 1 }
         ],
         children: [
           {
-            id: "a6-kicker",
+            id: "a7-kicker",
             type: "text",
             x: 0,
-            y: -86,
+            y: -92,
             text: "OPEN-SOURCE WEBGPU MOTION ENGINE",
             fontSize: 15,
             fontWeight: 800,
@@ -41843,11 +41991,11 @@ function createFlagshipReelScene(assetOverrides) {
             baseline: "middle"
           },
           {
-            id: "a6-title",
+            id: "a7-title",
             type: "text",
-            from: 27.65,
+            from: 27.08,
             x: 0,
-            y: -22,
+            y: -26,
             text: "BEBOU MOTION",
             fontSize: 80,
             fontWeight: 900,
@@ -41856,42 +42004,42 @@ function createFlagshipReelScene(assetOverrides) {
             align: "center",
             baseline: "middle",
             blur: [
-              { t: 27.65, value: 14 },
-              { t: 28.2, value: 0, easing: "easeOutCubic" }
+              { t: 27.08, value: 14 },
+              { t: 27.68, value: 0, easing: "easeOutCubic" }
             ]
           },
           {
-            id: "a6-rule",
+            id: "a7-rule",
             type: "rect",
             x: -180,
-            y: 30,
+            y: 26,
             width: 360,
             height: 3,
             fill: "#FFD23F",
             scaleX: [
-              { t: 27.85, value: 0 },
-              { t: 28.45, value: 1, easing: "easeOutExpo" }
+              { t: 27.3, value: 0 },
+              { t: 27.95, value: 1, easing: "easeOutExpo" }
             ]
           },
           {
-            id: "a6-pill-bg",
+            id: "a7-pill-bg",
             type: "card",
             x: -175,
-            y: 54,
+            y: 50,
             width: 350,
             height: 48,
             radius: 12,
             fill: "#FFD23F",
             opacity: [
-              { t: 28.05, value: 0 },
-              { t: 28.4, value: 1, easing: "springSnappy" }
+              { t: 27.5, value: 0 },
+              { t: 27.85, value: 1, easing: "springSnappy" }
             ]
           },
           {
-            id: "a6-pill-txt",
+            id: "a7-pill-txt",
             type: "text",
             x: 0,
-            y: 78,
+            y: 74,
             text: "motion.bebou.app",
             fontSize: 22,
             fontWeight: 900,
@@ -41900,132 +42048,166 @@ function createFlagshipReelScene(assetOverrides) {
             align: "center",
             baseline: "middle",
             opacity: [
-              { t: 28.05, value: 0 },
-              { t: 28.4, value: 1, easing: "springSnappy" }
+              { t: 27.5, value: 0 },
+              { t: 27.85, value: 1, easing: "springSnappy" }
             ]
           },
           {
-            id: "a6-cli",
+            id: "a7-sub",
             type: "text",
             x: 0,
-            y: 134,
+            y: 128,
+            text: "CODE + INLINE HTML/CSS  \xB7  CLEAN 3D CINEMA  \xB7  COMBINABLE SHADERS",
+            fontSize: 13.5,
+            fontWeight: 700,
+            letterSpacing: 2.2,
+            color: "#CBD5E1",
+            align: "center",
+            baseline: "middle",
+            opacity: [
+              { t: 27.7, value: 0 },
+              { t: 28.1, value: 1, easing: "easeOutCubic" }
+            ]
+          },
+          {
+            id: "a7-cli",
+            type: "text",
+            x: 0,
+            y: 162,
             text: "npx github:PPACI/bebou-motion render --demo motion-flagship-reel",
-            fontSize: 14,
+            fontSize: 13.5,
             fontWeight: 600,
             fontFamily: "mono",
             color: "#94A3B8",
             align: "center",
             baseline: "middle",
             opacity: [
-              { t: 28.35, value: 0 },
-              { t: 28.75, value: 1, easing: "easeOutCubic" }
+              { t: 27.9, value: 0 },
+              { t: 28.3, value: 1, easing: "easeOutCubic" }
             ]
           }
         ]
       },
       // =========================================================================
-      // IMPACT CUT FLASHES BETWEEN ACTS
+      // CRISP CUT FLASHES BETWEEN ACTS
       // =========================================================================
       {
         id: "flash-1",
         type: "rect",
         fixed: true,
-        from: 4.7,
-        to: 5.02,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#FFF4D6",
-        opacity: [
-          { t: 4.7, value: 0 },
-          { t: 4.82, value: 0.85 },
-          { t: 5.02, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      {
-        id: "flash-2",
-        type: "rect",
-        fixed: true,
-        from: 9.72,
-        to: 10.02,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#FFE4E6",
-        opacity: [
-          { t: 9.72, value: 0 },
-          { t: 9.82, value: 0.78 },
-          { t: 10.02, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      {
-        id: "flash-3",
-        type: "rect",
-        fixed: true,
-        from: 12.12,
-        to: 12.46,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#FEF08A",
-        opacity: [
-          { t: 12.12, value: 0 },
-          { t: 12.22, value: 0.88 },
-          { t: 12.46, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      {
-        id: "flash-4",
-        type: "rect",
-        fixed: true,
-        from: 15.68,
-        to: 15.96,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#BAE6FD",
-        opacity: [
-          { t: 15.68, value: 0 },
-          { t: 15.75, value: 0.85 },
-          { t: 15.96, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      {
-        id: "flash-5",
-        type: "rect",
-        fixed: true,
-        from: 20.72,
-        to: 21.04,
+        from: 3.92,
+        to: 4.2,
         x: 0,
         y: 0,
         width: 1280,
         height: 720,
         fill: "#FFFFFF",
         opacity: [
-          { t: 20.72, value: 0 },
-          { t: 20.82, value: 0.92 },
-          { t: 21.04, value: 0, easing: "easeOutCubic" }
+          { t: 3.92, value: 0 },
+          { t: 4.02, value: 0.85 },
+          { t: 4.2, value: 0, easing: "easeOutCubic" }
         ]
       },
       {
-        id: "flash-6",
+        id: "flash-2",
         type: "rect",
         fixed: true,
-        from: 27.54,
-        to: 27.88,
+        from: 9.12,
+        to: 9.42,
         x: 0,
         y: 0,
         width: 1280,
         height: 720,
         fill: "#FFF4D6",
         opacity: [
-          { t: 27.54, value: 0 },
-          { t: 27.62, value: 0.8 },
-          { t: 27.88, value: 0, easing: "easeOutCubic" }
+          { t: 9.12, value: 0 },
+          { t: 9.22, value: 0.82 },
+          { t: 9.42, value: 0, easing: "easeOutCubic" }
+        ]
+      },
+      {
+        id: "flash-3",
+        type: "rect",
+        fixed: true,
+        from: 13.32,
+        to: 13.62,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fill: "#FFE4E6",
+        opacity: [
+          { t: 13.32, value: 0 },
+          { t: 13.42, value: 0.78 },
+          { t: 13.62, value: 0, easing: "easeOutCubic" }
+        ]
+      },
+      {
+        id: "flash-4",
+        type: "rect",
+        fixed: true,
+        from: 15.32,
+        to: 15.66,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fill: "#FEF08A",
+        opacity: [
+          { t: 15.32, value: 0 },
+          { t: 15.42, value: 0.88 },
+          { t: 15.66, value: 0, easing: "easeOutCubic" }
+        ]
+      },
+      {
+        id: "flash-5",
+        type: "rect",
+        fixed: true,
+        from: 17.98,
+        to: 18.26,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fill: "#BAE6FD",
+        opacity: [
+          { t: 17.98, value: 0 },
+          { t: 18.05, value: 0.84 },
+          { t: 18.26, value: 0, easing: "easeOutCubic" }
+        ]
+      },
+      {
+        id: "flash-6",
+        type: "rect",
+        fixed: true,
+        from: 21.72,
+        to: 22.02,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fill: "#FFFFFF",
+        opacity: [
+          { t: 21.72, value: 0 },
+          { t: 21.82, value: 0.9 },
+          { t: 22.02, value: 0, easing: "easeOutCubic" }
+        ]
+      },
+      {
+        id: "flash-7",
+        type: "rect",
+        fixed: true,
+        from: 26.92,
+        to: 27.24,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fill: "#FFF4D6",
+        opacity: [
+          { t: 26.92, value: 0 },
+          { t: 27.02, value: 0.76 },
+          { t: 27.24, value: 0, easing: "easeOutCubic" }
         ]
       }
     ]
