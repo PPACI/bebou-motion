@@ -35,15 +35,16 @@ npx bebou-motion preview demo.toml --port 4410
 | Live-changing numbers, graphs, or connectors overlaid on HTML cards | `counter`, `sparkline`, `barChart`, `progressRing`, `path` inside the same `group` |
 | Kinetic headlines, strikethrough replacements | `text` (`stagger = "word" \| "line" \| "char"`, `strikethrough`, `blur`) |
 | Realistic mouse interaction & clicks | `cursor` (organic cubic-Bézier wrist curves, elevation-coupled shadow, click sparks & ripples) |
+| Moving fire, smoke, embers, aura, snow, lights & shadows | `particles` (`fire`, `smoke`, `embers`, `spores`, `aura`, `snow`, `rain`) + `light` (`torch`, `beam`, `shadow`) so static art/plates stay genuinely alive |
 | App screen capture without cursor jitter | `media` + `wipe` (before/after split) fed from a cursor-less `take/` directory |
 
-## WebGPU Optical Shader Presets
+## Combinable WebGPU Shaders & Per-Scene `[[shaderCues]]`
 
-Set `[shader]` at scene root or pass `--shader cinema|studio|clean`:
+Set `[shader]` with a single `preset`, combine multiple presets with `presets = ["hd2d", "crt16"]` (or CLI `--shader hd2d+crt16`), or switch shaders per act using `[[shaderCues]]`:
 
-- **`cinema`**: 25-tap IGN shutter blur + 3D inertial camera banking + peripheral zoom DoF + subtle whip-pan chromatic dispersion + micro-clarity + soft studio vignette.
-- **`studio`** *(default)*: 25-tap IGN blur + mild inertial bank + crisp micro-clarity + anti-banding dither.
-- **`clean`**: 25-tap IGN blur + anti-banding dither only.
+- **Game-GPU**: `hd2d` (hi-bit pixels + tilt-shift diorama + animated god rays), `crt16` (Sony PVM RGB phosphor grille + 240p scanlines), `gothic16` (crushed obsidian + ember shafts), `indiePixel`.
+- **Anime & Stylized**: `manhwa` (crushed ink + cyan-violet aura), `cel90s` (1995 35mm red-halation film), `olympus` (heavy ink shadows + vermilion rim).
+- **Optical cinema**: `cinema`, `anamorphic`, `tiltShift`, `editorial`, `retro`, `studio` *(default)*, `clean`.
 
 Camera keyframes support **3D perspective & rack-focus pulls**:
 ```toml

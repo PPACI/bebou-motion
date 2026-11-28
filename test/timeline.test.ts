@@ -16,7 +16,7 @@ describe('timeline & scenes', () => {
     expect(v).toBeCloseTo(50, 4);
 
     const demos = getBuiltInDemos();
-    expect(demos).toHaveLength(9);
+    expect(demos).toHaveLength(10);
     const launch = demos.find((d) => d.id === 'launch-reel')!;
     // At t=4.25 the camera is mid-zoom toward the Encode Speed card
     const camMoving = evalCamera(launch, 4.25);

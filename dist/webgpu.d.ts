@@ -19,7 +19,7 @@
  *
  * Strictly uses `textureSampleLevel(..., 0.0)` everywhere for WGSL uniformity compliance.
  */
-import type { BokehShape, ColorGrade, HalationTint, PixelPalette, ShaderConfig } from './types.js';
+import type { BokehShape, ColorGrade, HalationTint, MotionScene, PixelPalette, ShaderConfig, ShaderPreset } from './types.js';
 export interface OpticalUniforms {
     blurX: number;
     blurY: number;
@@ -66,7 +66,24 @@ export declare const BOKEH_SHAPE_INDEX: Record<BokehShape, number>;
 export declare const COLOR_GRADE_INDEX: Record<ColorGrade, number>;
 export declare const PIXEL_PALETTE_INDEX: Record<PixelPalette, number>;
 export declare const HALATION_TINT_INDEX: Record<HalationTint, number>;
-export declare function resolveShaderPreset(cfg?: ShaderConfig): Required<ShaderConfig>;
+export type ResolvedShaderConfig = Required<Omit<ShaderConfig, 'presets'>> & {
+    presets: ShaderPreset[];
+};
+export declare const ALL_SHADER_PRESETS: ShaderPreset[];
+/**
+ * Parses a CLI or shorthand shader spec like `"hd2d"`, `"hd2d+crt16"`, or `"hd2d,tiltShift,retro"`.
+ */
+export declare function parseShaderPresetSpec(spec: string): ShaderConfig;
+export declare function resolveShaderPreset(cfg?: ShaderConfig): ResolvedShaderConfig;
+/**
+ * Resolves the active WebGPU shader and backdrop for a scene at timestamp `tSec`,
+ * honoring `shaderCues` (with optional smooth `fade` crossfades) and explicit runtime overrides.
+ */
+export declare function resolveSceneShaderAtTime(scene: MotionScene, tSec: number, override?: ShaderConfig): {
+    shader: ResolvedShaderConfig;
+    background: string;
+    cueLabel?: string;
+};
 export declare function parseHexRgb01(hex: string): [number, number, number];
 export declare class WebGPUPostProcessor {
     private device;

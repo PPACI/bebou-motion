@@ -59,391 +59,466 @@ const ZERO_STYLE = {
     shadowInk: 0,
     halationTint: 'warm',
 };
-export function resolveShaderPreset(cfg) {
-    const preset = cfg?.preset ?? 'studio';
-    const base = {
-        clean: {
-            ...ZERO_STYLE,
-            preset: 'clean',
-            bokehShape: 'circle',
-            chromatic: 0,
-            dof: 0,
-            bloom: 0,
-            grain: 0,
-            lensDistortion: 0,
-            scanlines: 0,
-            grade: 'neutral',
-            vignette: 0,
-            clarity: 0.12,
-            inertialTilt: 0,
-            specular: 0,
-        },
-        studio: {
-            ...ZERO_STYLE,
-            preset: 'studio',
-            bokehShape: 'circle',
-            chromatic: 0.16,
-            dof: 0.14,
-            bloom: 0.08,
-            grain: 0,
-            lensDistortion: 0,
-            scanlines: 0,
-            grade: 'neutral',
-            vignette: 0.05,
-            clarity: 0.2,
-            inertialTilt: 0.9,
-            specular: 0.55,
-        },
-        cinema: {
-            ...ZERO_STYLE,
-            preset: 'cinema',
-            bokehShape: 'hex',
-            chromatic: 0.34,
-            dof: 0.38,
-            bloom: 0.28,
-            grain: 0.12,
-            lensDistortion: 0.025,
-            scanlines: 0,
-            grade: 'neutral',
-            vignette: 0.11,
-            clarity: 0.24,
-            inertialTilt: 1.65,
-            specular: 0.9,
-        },
-        anamorphic: {
-            ...ZERO_STYLE,
-            preset: 'anamorphic',
-            bokehShape: 'anamorphic',
-            chromatic: 0.45,
-            dof: 0.52,
-            bloom: 0.55,
-            grain: 0.18,
-            lensDistortion: 0.055,
-            scanlines: 0,
-            grade: 'cool',
-            vignette: 0.16,
-            clarity: 0.2,
-            inertialTilt: 1.4,
-            specular: 0.95,
-        },
-        tiltShift: {
-            ...ZERO_STYLE,
-            preset: 'tiltShift',
-            bokehShape: 'tiltShift',
-            chromatic: 0.12,
-            dof: 0.72,
-            bloom: 0.15,
-            grain: 0.06,
-            lensDistortion: 0,
-            scanlines: 0,
-            grade: 'warm',
-            vignette: 0.08,
-            clarity: 0.28,
-            inertialTilt: 0.8,
-            specular: 0.6,
-        },
-        editorial: {
-            ...ZERO_STYLE,
-            preset: 'editorial',
-            bokehShape: 'circle',
-            chromatic: 0.1,
-            dof: 0.28,
-            bloom: 0.32,
-            grain: 0.42,
-            lensDistortion: 0.02,
-            scanlines: 0,
-            grade: 'warm',
-            vignette: 0.14,
-            clarity: 0.16,
-            inertialTilt: 0.7,
-            specular: 0.45,
-        },
-        retro: {
-            ...ZERO_STYLE,
-            preset: 'retro',
-            bokehShape: 'circle',
-            chromatic: 0.38,
-            dof: 0.18,
-            bloom: 0.42,
-            grain: 0.25,
-            lensDistortion: 0.085,
-            scanlines: 0.55,
-            grade: 'cool',
-            vignette: 0.2,
-            clarity: 0.22,
-            inertialTilt: 0.5,
-            specular: 0.7,
-            crtMask: 0.32,
-        },
-        // --- Game-GPU Shaders (V7) ---
-        hd2d: {
-            ...ZERO_STYLE,
-            preset: 'hd2d',
-            bokehShape: 'tiltShift',
-            chromatic: 0.14,
-            dof: 0.66,
-            bloom: 0.58,
-            grain: 0.08,
-            lensDistortion: 0.015,
-            scanlines: 0,
-            grade: 'warm',
-            vignette: 0.22,
-            clarity: 0.18,
-            inertialTilt: 0.85,
-            specular: 0.45,
-            pixelSize: 2.5,
-            pixelColors: 14,
-            pixelDither: 0.42,
-            pixelPalette: 'snes',
-            pixelOutline: 0.22,
-            godRays: 0.72,
-            shadowInk: 0.18,
-            halationTint: 'warm',
-        },
-        crt16: {
-            ...ZERO_STYLE,
-            preset: 'crt16',
-            bokehShape: 'circle',
-            chromatic: 0.26,
-            dof: 0,
-            bloom: 0.46,
-            grain: 0.1,
-            lensDistortion: 0.08,
-            scanlines: 0.74,
-            grade: 'warm',
-            vignette: 0.24,
-            clarity: 0.1,
-            inertialTilt: 0,
-            specular: 0.25,
-            pixelSize: 3,
-            pixelColors: 10,
-            pixelDither: 0.58,
-            pixelPalette: 'snes',
-            pixelOutline: 0.24,
-            crtMask: 0.78,
-        },
-        gothic16: {
-            ...ZERO_STYLE,
-            preset: 'gothic16',
-            bokehShape: 'circle',
-            chromatic: 0.2,
-            dof: 0.18,
-            bloom: 0.52,
-            grain: 0.18,
-            lensDistortion: 0.025,
-            scanlines: 0.14,
-            grade: 'cool',
-            vignette: 0.3,
-            clarity: 0.2,
-            inertialTilt: 0.5,
-            specular: 0.2,
-            pixelSize: 3,
-            pixelColors: 9,
-            pixelDither: 0.64,
-            pixelPalette: 'none',
-            pixelOutline: 0.58,
-            godRays: 0.44,
-            shadowInk: 0.56,
-            halationTint: 'vermilion',
-        },
-        indiePixel: {
-            ...ZERO_STYLE,
-            preset: 'indiePixel',
-            bokehShape: 'circle',
-            chromatic: 0.12,
-            dof: 0,
-            bloom: 0.44,
-            grain: 0,
-            lensDistortion: 0,
-            scanlines: 0,
-            grade: 'neutral',
-            vignette: 0.1,
-            clarity: 0.18,
-            inertialTilt: 0.4,
-            specular: 0,
-            pixelSize: 2.5,
-            pixelColors: 13,
-            pixelDither: 0.48,
-            pixelPalette: 'snes',
-            pixelOutline: 0.44,
-        },
-        // --- Anime & Stylized Game Shaders (V7) ---
-        cel90s: {
-            ...ZERO_STYLE,
-            preset: 'cel90s',
-            bokehShape: 'circle',
-            chromatic: 0.22,
-            dof: 0.16,
-            bloom: 0.26,
-            grain: 0.42,
-            lensDistortion: 0.03,
-            scanlines: 0.16,
-            grade: 'warm',
-            vignette: 0.22,
-            clarity: 0.06,
-            inertialTilt: 0.65,
-            specular: 0.25,
-            animeInk: 0.68,
-            animeBands: 5,
-            animeHalation: 0.88,
-            animeVibrance: 0.24,
-            shadowInk: 0.22,
-            halationTint: 'crimson',
-        },
-        manhwa: {
-            ...ZERO_STYLE,
-            preset: 'manhwa',
-            bokehShape: 'hex',
-            chromatic: 0.48,
-            dof: 0.28,
-            bloom: 0.58,
-            grain: 0.1,
-            lensDistortion: 0.02,
-            scanlines: 0,
-            grade: 'cool',
-            vignette: 0.22,
-            clarity: 0.28,
-            inertialTilt: 1.25,
-            specular: 0.5,
-            animeInk: 0.8,
-            animeBands: 5,
-            animeHalation: 0.9,
-            animeVibrance: 0.56,
-            shadowInk: 0.6,
-            halationTint: 'cyan',
-        },
-        olympus: {
-            ...ZERO_STYLE,
-            preset: 'olympus',
-            bokehShape: 'hex',
-            chromatic: 0.24,
-            dof: 0.22,
-            bloom: 0.54,
-            grain: 0.14,
-            lensDistortion: 0.015,
-            scanlines: 0,
-            grade: 'warm',
-            vignette: 0.26,
-            clarity: 0.24,
-            inertialTilt: 0.95,
-            specular: 0.45,
-            animeInk: 0.92,
-            animeBands: 4,
-            animeHalation: 0.72,
-            animeVibrance: 0.7,
-            shadowInk: 0.82,
-            halationTint: 'vermilion',
-        },
-        // --- Classic Retro Palettes ---
-        pixel16: {
-            ...ZERO_STYLE,
-            preset: 'pixel16',
-            bokehShape: 'circle',
-            chromatic: 0.08,
-            dof: 0,
-            bloom: 0.24,
-            grain: 0,
-            lensDistortion: 0.02,
-            scanlines: 0.2,
-            grade: 'warm',
-            vignette: 0.12,
-            clarity: 0,
-            inertialTilt: 0,
-            specular: 0,
-            pixelSize: 4,
-            pixelColors: 9,
-            pixelDither: 0.68,
-            pixelPalette: 'snes',
-            pixelOutline: 0.52,
-        },
-        pico8: {
-            ...ZERO_STYLE,
-            preset: 'pico8',
-            bokehShape: 'circle',
-            chromatic: 0,
-            dof: 0,
-            bloom: 0.14,
-            grain: 0,
-            lensDistortion: 0.025,
-            scanlines: 0.22,
-            grade: 'neutral',
-            vignette: 0.14,
-            clarity: 0,
-            inertialTilt: 0,
-            specular: 0,
-            pixelSize: 5,
-            pixelColors: 6,
-            pixelDither: 0.78,
-            pixelPalette: 'pico8',
-            pixelOutline: 0.42,
-        },
-        gameboy: {
-            ...ZERO_STYLE,
-            preset: 'gameboy',
-            bokehShape: 'circle',
-            chromatic: 0,
-            dof: 0,
-            bloom: 0,
-            grain: 0.08,
-            lensDistortion: 0.02,
-            scanlines: 0.32,
-            grade: 'neutral',
-            vignette: 0.16,
-            clarity: 0,
-            inertialTilt: 0,
-            specular: 0,
-            pixelSize: 4,
-            pixelColors: 4,
-            pixelDither: 0.88,
-            pixelPalette: 'gameboy',
-            pixelOutline: 0.35,
-        },
-        anime: {
-            ...ZERO_STYLE,
-            preset: 'anime',
-            bokehShape: 'hex',
-            chromatic: 0.18,
-            dof: 0.24,
-            bloom: 0.38,
-            grain: 0.15,
-            lensDistortion: 0.015,
-            scanlines: 0,
-            grade: 'neutral',
-            vignette: 0.13,
-            clarity: 0.14,
-            inertialTilt: 0.75,
-            specular: 0.4,
-            animeInk: 0.72,
-            animeBands: 5,
-            animeHalation: 0.62,
-            animeVibrance: 0.42,
-            halationTint: 'warm',
-        },
-        animeNoir: {
-            ...ZERO_STYLE,
-            preset: 'animeNoir',
-            bokehShape: 'circle',
-            chromatic: 0,
-            dof: 0.18,
-            bloom: 0.2,
-            grain: 0.3,
-            lensDistortion: 0.02,
-            scanlines: 0,
-            grade: 'mono',
-            vignette: 0.2,
-            clarity: 0.22,
-            inertialTilt: 0.6,
-            specular: 0.3,
-            animeInk: 0.92,
-            animeBands: 4,
-            animeHalation: 0.25,
-            animeVibrance: 0.1,
-            shadowInk: 0.65,
-        },
-    };
-    const b = base[preset] ?? base.studio;
+const SHADER_PRESET_BASE = {
+    clean: {
+        ...ZERO_STYLE,
+        preset: 'clean',
+        bokehShape: 'circle',
+        chromatic: 0,
+        dof: 0,
+        bloom: 0,
+        grain: 0,
+        lensDistortion: 0,
+        scanlines: 0,
+        grade: 'neutral',
+        vignette: 0,
+        clarity: 0.12,
+        inertialTilt: 0,
+        specular: 0,
+    },
+    studio: {
+        ...ZERO_STYLE,
+        preset: 'studio',
+        bokehShape: 'circle',
+        chromatic: 0.16,
+        dof: 0.14,
+        bloom: 0.08,
+        grain: 0,
+        lensDistortion: 0,
+        scanlines: 0,
+        grade: 'neutral',
+        vignette: 0.05,
+        clarity: 0.2,
+        inertialTilt: 0.9,
+        specular: 0.55,
+    },
+    cinema: {
+        ...ZERO_STYLE,
+        preset: 'cinema',
+        bokehShape: 'hex',
+        chromatic: 0.34,
+        dof: 0.38,
+        bloom: 0.28,
+        grain: 0.12,
+        lensDistortion: 0.025,
+        scanlines: 0,
+        grade: 'neutral',
+        vignette: 0.11,
+        clarity: 0.24,
+        inertialTilt: 1.65,
+        specular: 0.9,
+    },
+    anamorphic: {
+        ...ZERO_STYLE,
+        preset: 'anamorphic',
+        bokehShape: 'anamorphic',
+        chromatic: 0.45,
+        dof: 0.52,
+        bloom: 0.55,
+        grain: 0.18,
+        lensDistortion: 0.055,
+        scanlines: 0,
+        grade: 'cool',
+        vignette: 0.16,
+        clarity: 0.2,
+        inertialTilt: 1.4,
+        specular: 0.95,
+    },
+    tiltShift: {
+        ...ZERO_STYLE,
+        preset: 'tiltShift',
+        bokehShape: 'tiltShift',
+        chromatic: 0.12,
+        dof: 0.72,
+        bloom: 0.15,
+        grain: 0.06,
+        lensDistortion: 0,
+        scanlines: 0,
+        grade: 'warm',
+        vignette: 0.08,
+        clarity: 0.28,
+        inertialTilt: 0.8,
+        specular: 0.6,
+    },
+    editorial: {
+        ...ZERO_STYLE,
+        preset: 'editorial',
+        bokehShape: 'circle',
+        chromatic: 0.1,
+        dof: 0.28,
+        bloom: 0.32,
+        grain: 0.42,
+        lensDistortion: 0.02,
+        scanlines: 0,
+        grade: 'warm',
+        vignette: 0.14,
+        clarity: 0.16,
+        inertialTilt: 0.7,
+        specular: 0.45,
+    },
+    retro: {
+        ...ZERO_STYLE,
+        preset: 'retro',
+        bokehShape: 'circle',
+        chromatic: 0.38,
+        dof: 0.18,
+        bloom: 0.42,
+        grain: 0.25,
+        lensDistortion: 0.085,
+        scanlines: 0.55,
+        grade: 'cool',
+        vignette: 0.2,
+        clarity: 0.22,
+        inertialTilt: 0.5,
+        specular: 0.7,
+        crtMask: 0.32,
+    },
+    // --- Game-GPU Shaders (V7) ---
+    hd2d: {
+        ...ZERO_STYLE,
+        preset: 'hd2d',
+        bokehShape: 'tiltShift',
+        chromatic: 0.14,
+        dof: 0.66,
+        bloom: 0.58,
+        grain: 0.08,
+        lensDistortion: 0.015,
+        scanlines: 0,
+        grade: 'warm',
+        vignette: 0.22,
+        clarity: 0.18,
+        inertialTilt: 0.85,
+        specular: 0.45,
+        pixelSize: 2.5,
+        pixelColors: 14,
+        pixelDither: 0.42,
+        pixelPalette: 'snes',
+        pixelOutline: 0.22,
+        godRays: 0.72,
+        shadowInk: 0.18,
+        halationTint: 'warm',
+    },
+    crt16: {
+        ...ZERO_STYLE,
+        preset: 'crt16',
+        bokehShape: 'circle',
+        chromatic: 0.26,
+        dof: 0,
+        bloom: 0.46,
+        grain: 0.1,
+        lensDistortion: 0.08,
+        scanlines: 0.74,
+        grade: 'warm',
+        vignette: 0.24,
+        clarity: 0.1,
+        inertialTilt: 0,
+        specular: 0.25,
+        pixelSize: 3,
+        pixelColors: 10,
+        pixelDither: 0.58,
+        pixelPalette: 'snes',
+        pixelOutline: 0.24,
+        crtMask: 0.78,
+    },
+    gothic16: {
+        ...ZERO_STYLE,
+        preset: 'gothic16',
+        bokehShape: 'circle',
+        chromatic: 0.2,
+        dof: 0.18,
+        bloom: 0.52,
+        grain: 0.18,
+        lensDistortion: 0.025,
+        scanlines: 0.14,
+        grade: 'cool',
+        vignette: 0.3,
+        clarity: 0.2,
+        inertialTilt: 0.5,
+        specular: 0.2,
+        pixelSize: 3,
+        pixelColors: 9,
+        pixelDither: 0.64,
+        pixelPalette: 'none',
+        pixelOutline: 0.58,
+        godRays: 0.44,
+        shadowInk: 0.56,
+        halationTint: 'vermilion',
+    },
+    indiePixel: {
+        ...ZERO_STYLE,
+        preset: 'indiePixel',
+        bokehShape: 'circle',
+        chromatic: 0.12,
+        dof: 0,
+        bloom: 0.44,
+        grain: 0,
+        lensDistortion: 0,
+        scanlines: 0,
+        grade: 'neutral',
+        vignette: 0.1,
+        clarity: 0.18,
+        inertialTilt: 0.4,
+        specular: 0,
+        pixelSize: 2.5,
+        pixelColors: 13,
+        pixelDither: 0.48,
+        pixelPalette: 'snes',
+        pixelOutline: 0.44,
+    },
+    // --- Anime & Stylized Game Shaders (V7) ---
+    cel90s: {
+        ...ZERO_STYLE,
+        preset: 'cel90s',
+        bokehShape: 'circle',
+        chromatic: 0.22,
+        dof: 0.16,
+        bloom: 0.26,
+        grain: 0.42,
+        lensDistortion: 0.03,
+        scanlines: 0.16,
+        grade: 'warm',
+        vignette: 0.22,
+        clarity: 0.06,
+        inertialTilt: 0.65,
+        specular: 0.25,
+        animeInk: 0.68,
+        animeBands: 5,
+        animeHalation: 0.88,
+        animeVibrance: 0.24,
+        shadowInk: 0.22,
+        halationTint: 'crimson',
+    },
+    manhwa: {
+        ...ZERO_STYLE,
+        preset: 'manhwa',
+        bokehShape: 'hex',
+        chromatic: 0.48,
+        dof: 0.28,
+        bloom: 0.58,
+        grain: 0.1,
+        lensDistortion: 0.02,
+        scanlines: 0,
+        grade: 'cool',
+        vignette: 0.22,
+        clarity: 0.28,
+        inertialTilt: 1.25,
+        specular: 0.5,
+        animeInk: 0.8,
+        animeBands: 5,
+        animeHalation: 0.9,
+        animeVibrance: 0.56,
+        shadowInk: 0.6,
+        halationTint: 'cyan',
+    },
+    olympus: {
+        ...ZERO_STYLE,
+        preset: 'olympus',
+        bokehShape: 'hex',
+        chromatic: 0.24,
+        dof: 0.22,
+        bloom: 0.54,
+        grain: 0.14,
+        lensDistortion: 0.015,
+        scanlines: 0,
+        grade: 'warm',
+        vignette: 0.26,
+        clarity: 0.24,
+        inertialTilt: 0.95,
+        specular: 0.45,
+        animeInk: 0.92,
+        animeBands: 4,
+        animeHalation: 0.72,
+        animeVibrance: 0.7,
+        shadowInk: 0.82,
+        halationTint: 'vermilion',
+    },
+    // --- Classic Retro Palettes ---
+    pixel16: {
+        ...ZERO_STYLE,
+        preset: 'pixel16',
+        bokehShape: 'circle',
+        chromatic: 0.08,
+        dof: 0,
+        bloom: 0.24,
+        grain: 0,
+        lensDistortion: 0.02,
+        scanlines: 0.2,
+        grade: 'warm',
+        vignette: 0.12,
+        clarity: 0,
+        inertialTilt: 0,
+        specular: 0,
+        pixelSize: 4,
+        pixelColors: 9,
+        pixelDither: 0.68,
+        pixelPalette: 'snes',
+        pixelOutline: 0.52,
+    },
+    pico8: {
+        ...ZERO_STYLE,
+        preset: 'pico8',
+        bokehShape: 'circle',
+        chromatic: 0,
+        dof: 0,
+        bloom: 0.14,
+        grain: 0,
+        lensDistortion: 0.025,
+        scanlines: 0.22,
+        grade: 'neutral',
+        vignette: 0.14,
+        clarity: 0,
+        inertialTilt: 0,
+        specular: 0,
+        pixelSize: 5,
+        pixelColors: 6,
+        pixelDither: 0.78,
+        pixelPalette: 'pico8',
+        pixelOutline: 0.42,
+    },
+    gameboy: {
+        ...ZERO_STYLE,
+        preset: 'gameboy',
+        bokehShape: 'circle',
+        chromatic: 0,
+        dof: 0,
+        bloom: 0,
+        grain: 0.08,
+        lensDistortion: 0.02,
+        scanlines: 0.32,
+        grade: 'neutral',
+        vignette: 0.16,
+        clarity: 0,
+        inertialTilt: 0,
+        specular: 0,
+        pixelSize: 4,
+        pixelColors: 4,
+        pixelDither: 0.88,
+        pixelPalette: 'gameboy',
+        pixelOutline: 0.35,
+    },
+    anime: {
+        ...ZERO_STYLE,
+        preset: 'anime',
+        bokehShape: 'hex',
+        chromatic: 0.18,
+        dof: 0.24,
+        bloom: 0.38,
+        grain: 0.15,
+        lensDistortion: 0.015,
+        scanlines: 0,
+        grade: 'neutral',
+        vignette: 0.13,
+        clarity: 0.14,
+        inertialTilt: 0.75,
+        specular: 0.4,
+        animeInk: 0.72,
+        animeBands: 5,
+        animeHalation: 0.62,
+        animeVibrance: 0.42,
+        halationTint: 'warm',
+    },
+    animeNoir: {
+        ...ZERO_STYLE,
+        preset: 'animeNoir',
+        bokehShape: 'circle',
+        chromatic: 0,
+        dof: 0.18,
+        bloom: 0.2,
+        grain: 0.3,
+        lensDistortion: 0.02,
+        scanlines: 0,
+        grade: 'mono',
+        vignette: 0.2,
+        clarity: 0.22,
+        inertialTilt: 0.6,
+        specular: 0.3,
+        animeInk: 0.92,
+        animeBands: 4,
+        animeHalation: 0.25,
+        animeVibrance: 0.1,
+        shadowInk: 0.65,
+    },
+};
+export const ALL_SHADER_PRESETS = Object.keys(SHADER_PRESET_BASE);
+/**
+ * Parses a CLI or shorthand shader spec like `"hd2d"`, `"hd2d+crt16"`, or `"hd2d,tiltShift,retro"`.
+ */
+export function parseShaderPresetSpec(spec) {
+    const parts = spec
+        .split(/[+,]/)
+        .map((s) => s.trim())
+        .filter((s) => s in SHADER_PRESET_BASE);
+    const unique = Array.from(new Set(parts));
+    if (unique.length === 0)
+        return { preset: 'studio' };
+    if (unique.length === 1)
+        return { preset: unique[0] };
+    return { preset: unique[0], presets: unique };
+}
+function mergePresetNonDestructive(acc, next) {
+    const nextHasPixel = next.pixelSize > 0;
+    const accHasPixel = acc.pixelSize > 0;
     return {
-        preset,
+        preset: acc.preset,
+        bokehShape: next.bokehShape !== 'circle' ? next.bokehShape : acc.bokehShape,
+        chromatic: Math.max(acc.chromatic, next.chromatic),
+        dof: Math.max(acc.dof, next.dof),
+        bloom: Math.max(acc.bloom, next.bloom),
+        grain: Math.max(acc.grain, next.grain),
+        lensDistortion: Math.abs(next.lensDistortion) > Math.abs(acc.lensDistortion)
+            ? next.lensDistortion
+            : acc.lensDistortion,
+        scanlines: Math.max(acc.scanlines, next.scanlines),
+        grade: next.grade !== 'neutral' ? next.grade : acc.grade,
+        vignette: Math.max(acc.vignette, next.vignette),
+        clarity: Math.max(acc.clarity, next.clarity),
+        inertialTilt: Math.max(acc.inertialTilt, next.inertialTilt),
+        specular: Math.max(acc.specular, next.specular),
+        pixelSize: nextHasPixel
+            ? accHasPixel
+                ? Math.min(acc.pixelSize, next.pixelSize)
+                : next.pixelSize
+            : acc.pixelSize,
+        pixelColors: nextHasPixel
+            ? accHasPixel
+                ? Math.min(acc.pixelColors, next.pixelColors)
+                : next.pixelColors
+            : acc.pixelColors,
+        pixelDither: Math.max(acc.pixelDither, next.pixelDither),
+        pixelPalette: next.pixelPalette !== 'none' ? next.pixelPalette : acc.pixelPalette,
+        pixelOutline: Math.max(acc.pixelOutline, next.pixelOutline),
+        animeInk: Math.max(acc.animeInk, next.animeInk),
+        animeBands: next.animeBands > 0
+            ? acc.animeBands > 0
+                ? Math.min(acc.animeBands, next.animeBands)
+                : next.animeBands
+            : acc.animeBands,
+        animeHalation: Math.max(acc.animeHalation, next.animeHalation),
+        animeVibrance: Math.max(acc.animeVibrance, next.animeVibrance),
+        godRays: Math.max(acc.godRays, next.godRays),
+        crtMask: Math.max(acc.crtMask, next.crtMask),
+        shadowInk: Math.max(acc.shadowInk, next.shadowInk),
+        halationTint: next.halationTint !== 'warm' ? next.halationTint : acc.halationTint,
+    };
+}
+export function resolveShaderPreset(cfg) {
+    const rawList = [];
+    if (cfg?.preset && cfg.preset in SHADER_PRESET_BASE)
+        rawList.push(cfg.preset);
+    if (Array.isArray(cfg?.presets)) {
+        for (const p of cfg.presets) {
+            if (p in SHADER_PRESET_BASE && !rawList.includes(p))
+                rawList.push(p);
+        }
+    }
+    const presets = rawList.length > 0 ? rawList : ['studio'];
+    let b = { ...SHADER_PRESET_BASE[presets[0]] };
+    for (let i = 1; i < presets.length; i++) {
+        b = mergePresetNonDestructive(b, SHADER_PRESET_BASE[presets[i]]);
+    }
+    return {
+        preset: presets[0],
+        presets,
         bokehShape: cfg?.bokehShape ?? b.bokehShape,
         chromatic: cfg?.chromatic ?? b.chromatic,
         dof: cfg?.dof ?? b.dof,
@@ -469,6 +544,95 @@ export function resolveShaderPreset(cfg) {
         crtMask: cfg?.crtMask ?? b.crtMask,
         shadowInk: cfg?.shadowInk ?? b.shadowInk,
         halationTint: cfg?.halationTint ?? b.halationTint,
+    };
+}
+function mixNum(a, b, t) {
+    return a + (b - a) * t;
+}
+function interpolateResolvedShader(a, b, alpha) {
+    const t = Math.max(0, Math.min(1, alpha));
+    const useB = t >= 0.5;
+    return {
+        preset: useB ? b.preset : a.preset,
+        presets: useB ? b.presets : a.presets,
+        bokehShape: useB ? b.bokehShape : a.bokehShape,
+        chromatic: mixNum(a.chromatic, b.chromatic, t),
+        dof: mixNum(a.dof, b.dof, t),
+        bloom: mixNum(a.bloom, b.bloom, t),
+        grain: mixNum(a.grain, b.grain, t),
+        lensDistortion: mixNum(a.lensDistortion, b.lensDistortion, t),
+        scanlines: mixNum(a.scanlines, b.scanlines, t),
+        grade: useB ? b.grade : a.grade,
+        vignette: mixNum(a.vignette, b.vignette, t),
+        clarity: mixNum(a.clarity, b.clarity, t),
+        inertialTilt: mixNum(a.inertialTilt, b.inertialTilt, t),
+        specular: mixNum(a.specular, b.specular, t),
+        pixelSize: mixNum(a.pixelSize, b.pixelSize, t),
+        pixelColors: Math.round(mixNum(a.pixelColors, b.pixelColors, t)),
+        pixelDither: mixNum(a.pixelDither, b.pixelDither, t),
+        pixelPalette: useB ? b.pixelPalette : a.pixelPalette,
+        pixelOutline: mixNum(a.pixelOutline, b.pixelOutline, t),
+        animeInk: mixNum(a.animeInk, b.animeInk, t),
+        animeBands: Math.round(mixNum(a.animeBands, b.animeBands, t)),
+        animeHalation: mixNum(a.animeHalation, b.animeHalation, t),
+        animeVibrance: mixNum(a.animeVibrance, b.animeVibrance, t),
+        godRays: mixNum(a.godRays, b.godRays, t),
+        crtMask: mixNum(a.crtMask, b.crtMask, t),
+        shadowInk: mixNum(a.shadowInk, b.shadowInk, t),
+        halationTint: useB ? b.halationTint : a.halationTint,
+    };
+}
+function hasExplicitPresetSelection(cfg) {
+    return Boolean(cfg?.preset || (Array.isArray(cfg?.presets) && cfg.presets.length > 0));
+}
+/**
+ * Resolves the active WebGPU shader and backdrop for a scene at timestamp `tSec`,
+ * honoring `shaderCues` (with optional smooth `fade` crossfades) and explicit runtime overrides.
+ */
+export function resolveSceneShaderAtTime(scene, tSec, override) {
+    const cues = scene.shaderCues;
+    let activeCue;
+    let prevCue;
+    if (Array.isArray(cues) && cues.length > 0) {
+        const ordered = [...cues].sort((a, b) => a.start - b.start);
+        for (let i = 0; i < ordered.length; i++) {
+            const c = ordered[i];
+            if (tSec >= c.start && (c.end === undefined || tSec < c.end)) {
+                prevCue = i > 0 ? ordered[i - 1] : undefined;
+                activeCue = c;
+            }
+        }
+    }
+    const background = activeCue?.background ?? scene.background;
+    // Explicit preset/presets override (e.g. Studio multi-preset picker or CLI `--shader`)
+    if (override && hasExplicitPresetSelection(override)) {
+        return {
+            shader: resolveShaderPreset(override),
+            background,
+            cueLabel: activeCue?.label,
+        };
+    }
+    if (activeCue) {
+        const cueCfg = override ? { ...activeCue, ...override } : activeCue;
+        const targetResolved = resolveShaderPreset(cueCfg);
+        if (activeCue.fade && activeCue.fade > 0 && tSec < activeCue.start + activeCue.fade) {
+            const fromResolved = resolveShaderPreset(prevCue ?? scene.shader);
+            const alpha = (tSec - activeCue.start) / activeCue.fade;
+            return {
+                shader: interpolateResolvedShader(fromResolved, targetResolved, alpha),
+                background,
+                cueLabel: activeCue.label,
+            };
+        }
+        return {
+            shader: targetResolved,
+            background,
+            cueLabel: activeCue.label,
+        };
+    }
+    return {
+        shader: resolveShaderPreset(override ? { ...scene.shader, ...override } : scene.shader),
+        background,
     };
 }
 export function parseHexRgb01(hex) {
@@ -643,11 +807,14 @@ fn applyShadowInk(col: vec3<f32>, strength: f32) -> vec3<f32> {
   return mix(crushed, midPop, 0.55);
 }
 
-// Screen-space volumetric diagonal god rays (6-tap IGN-jittered Mie scattering — 4K 120Hz optimized)
+// Screen-space volumetric diagonal god rays with organic time-animated sweep & shimmer (6-tap IGN — 4K 120Hz optimized)
 fn applyGodRays(col: vec3<f32>, uv: vec2<f32>, noise: f32, amount: f32) -> vec3<f32> {
   if (amount < 0.01) { return col; }
-  let lightOrigin = vec2<f32>(clamp(u.u2.x * 0.55 + 0.12, 0.18, 0.82), 0.06);
-  let delta = (uv - lightOrigin) * 0.072;
+  let tSec = u.u3.z / 60.0;
+  let sweep = sin(tSec * 0.52) * 0.075 + cos(tSec * 0.27) * 0.03;
+  let lightOrigin = vec2<f32>(clamp(u.u2.x * 0.55 + 0.14 + sweep, 0.14, 0.86), 0.05 + sin(tSec * 0.35) * 0.015);
+  let toOrigin = uv - lightOrigin;
+  let delta = toOrigin * 0.074;
   var curUv = uv - delta * (noise * 0.65);
   var rays = vec3<f32>(0.0);
   var decay = 1.0;
@@ -657,14 +824,17 @@ fn applyGodRays(col: vec3<f32>, uv: vec2<f32>, noise: f32, amount: f32) -> vec3<
     let clamped = clamp(curUv, vec2<f32>(0.0005), vec2<f32>(0.9995));
     let sampCol = textureSampleLevel(srcTex, samp, clamped, 0.0).rgb;
     let l = dot(sampCol, vec3<f32>(0.299, 0.587, 0.114));
-    let bright = smoothstep(0.56, 0.96, l);
+    let bright = smoothstep(0.54, 0.95, l);
     rays = rays + sampCol * bright * decay;
     decay = decay * 0.78;
   }
 
-  let rayTint = select(vec3<f32>(1.14, 0.98, 0.76), vec3<f32>(1.08, 0.86, 0.72), u.u9.w > 2.5);
-  let falloff = clamp(1.15 - length(uv - lightOrigin) * 0.75, 0.2, 1.0);
-  return clamp(col + (rays / 6.0) * rayTint * amount * 0.66 * falloff, vec3<f32>(0.0), vec3<f32>(1.0));
+  // Animated volumetric shaft modulation so light rays visibly drift and breathe over time
+  let rayAngle = atan2(toOrigin.y, toOrigin.x);
+  let shaftWave = 0.84 + 0.16 * sin(rayAngle * 13.0 + tSec * 0.9) * cos(length(toOrigin) * 6.5 - tSec * 1.15);
+  let rayTint = select(vec3<f32>(1.16, 0.98, 0.74), vec3<f32>(1.08, 0.84, 0.68), u.u9.w > 2.5);
+  let falloff = clamp(1.16 - length(toOrigin) * 0.72, 0.22, 1.0);
+  return clamp(col + (rays / 6.0) * rayTint * amount * 0.72 * falloff * shaftWave, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn samplePixelGridCore(uv: vec2<f32>) -> vec3<f32> {

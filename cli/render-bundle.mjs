@@ -1340,6 +1340,7 @@ function parseSceneSource(raw, format = "auto") {
     background: typeof parsed.background === "string" ? parsed.background : "#F5F5F7",
     shutterAngle: typeof parsed.shutterAngle === "number" ? parsed.shutterAngle : 180,
     shader: parsed.shader && typeof parsed.shader === "object" ? parsed.shader : void 0,
+    shaderCues: Array.isArray(parsed.shaderCues) ? parsed.shaderCues : void 0,
     camera: Array.isArray(parsed.camera) ? parsed.camera : void 0,
     layers: parsed.layers,
     assets: parsed.assets && typeof parsed.assets === "object" ? parsed.assets : void 0
@@ -2539,6 +2540,271 @@ function measureChildExtent(layer, t) {
   }
   return { w: 120, h: 48 };
 }
+function hash01(n) {
+  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+function hexToRgba(hex, alpha) {
+  const a = clamp(alpha, 0, 1).toFixed(3);
+  if (!hex.startsWith("#"))
+    return hex;
+  const clean = hex.slice(1).trim();
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    return `rgba(${r},${g},${b},${a})`;
+  }
+  if (clean.length >= 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return `rgba(${r},${g},${b},${a})`;
+  }
+  return `rgba(255,210,63,${a})`;
+}
+function drawParticles(ctx, layer, t) {
+  const count = clamp(Math.round(layer.count ?? 48), 1, 260);
+  const spreadX = layer.spreadX ?? 120;
+  const spreadY = layer.spreadY ?? 40;
+  const seed = (layer.seed ?? 1) * 97.31;
+  const preset = layer.preset;
+  const baseAlpha = ctx.globalAlpha;
+  ctx.save();
+  if (preset === "fire" || preset === "embers" || preset === "aura" || preset === "spores") {
+    ctx.globalCompositeOperation = "lighter";
+  }
+  for (let i = 0; i < count; i++) {
+    const h0 = hash01(seed + i * 13.7);
+    const h1 = hash01(seed + i * 29.3 + 5.1);
+    const h2 = hash01(seed + i * 47.9 + 11.7);
+    const h3 = hash01(seed + i * 71.1 + 19.3);
+    if (preset === "fire") {
+      const lifeDur = (layer.lifetime ?? 0.95) * (0.65 + h2 * 0.7);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 125) * (0.75 + h1 * 0.55);
+      const wind = layer.windX ?? 8;
+      const sway = Math.sin(t * (7 + h3 * 6) + i * 2.1) * (6 + life * 16);
+      const px = (h1 - 0.5) * spreadX * (1 - life * 0.55) + sway + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY * 0.4 - life * spd * lifeDur;
+      const sz = (layer.size ?? 12) * (0.65 + h3 * 0.75) * (1 - life * 0.72);
+      const alpha = Math.sin(Math.min(1, life * 4.5) * Math.PI * 0.5) * (1 - life) * (1 - life * 0.35);
+      if (sz < 0.8 || alpha < 0.01)
+        continue;
+      const coreCol = life < 0.28 ? "#FFF7C4" : life < 0.62 ? layer.color ?? "#FF9B26" : layer.colorEnd ?? "#DC2626";
+      const g = ctx.createRadialGradient(px, py, 0, px, py, sz * 1.45);
+      g.addColorStop(0, hexToRgba(coreCol, alpha * 0.92));
+      g.addColorStop(0.55, hexToRgba(layer.color ?? "#FF7B1A", alpha * 0.48));
+      g.addColorStop(1, "rgba(220,38,38,0)");
+      ctx.globalAlpha = baseAlpha;
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(px, py, sz * 1.05, sz * 1.65, sway * 0.012, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === "smoke") {
+      const lifeDur = (layer.lifetime ?? 2.8) * (0.7 + h2 * 0.6);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 58) * (0.7 + h1 * 0.6);
+      const wind = layer.windX ?? 26;
+      const curl = Math.sin(t * (1.8 + h3 * 1.6) + i * 1.7) * (10 + life * 24);
+      const px = (h1 - 0.5) * spreadX + curl + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY - life * spd * lifeDur;
+      const sz = (layer.size ?? 20) * (0.7 + h3 * 0.7) * (0.65 + life * 2.1);
+      const fadeIn = clamp(life * 4, 0, 1);
+      const fadeOut = clamp((1 - life) * 1.4, 0, 1);
+      const alpha = fadeIn * fadeOut * 0.28;
+      if (alpha < 6e-3)
+        continue;
+      const col = layer.color ?? "#2D242E";
+      const g = ctx.createRadialGradient(px, py, 0, px, py, sz);
+      g.addColorStop(0, hexToRgba(col, alpha));
+      g.addColorStop(0.6, hexToRgba(col, alpha * 0.45));
+      g.addColorStop(1, hexToRgba(col, 0));
+      ctx.globalAlpha = baseAlpha;
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(px, py, sz, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === "embers") {
+      const lifeDur = (layer.lifetime ?? 2.2) * (0.6 + h2 * 0.85);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 155) * (0.65 + h1 * 0.85);
+      const wind = (layer.windX ?? 42) * (0.5 + h3);
+      const swirl = Math.sin(t * (3.5 + h3 * 4.5) + i * 2.9) * (18 + life * 34);
+      const px = (h1 - 0.5) * spreadX + swirl + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY - life * spd * lifeDur;
+      const prevLife = Math.max(0, life - 0.032);
+      const prevSwirl = Math.sin((t - 0.032 * lifeDur) * (3.5 + h3 * 4.5) + i * 2.9) * (18 + prevLife * 34);
+      const ppx = (h1 - 0.5) * spreadX + prevSwirl + wind * prevLife * lifeDur;
+      const ppy = (h2 - 0.5) * spreadY - prevLife * spd * lifeDur;
+      const flicker = 0.65 + 0.35 * Math.sin(t * (16 + h2 * 14) + i);
+      const alpha = clamp(life * 6, 0, 1) * (1 - life) * flicker;
+      if (alpha < 0.02)
+        continue;
+      const r = (layer.size ?? 3.6) * (0.55 + h3 * 0.85) * (1 - life * 0.45);
+      ctx.globalAlpha = baseAlpha * alpha;
+      ctx.strokeStyle = h3 > 0.55 ? layer.color ?? "#FFD23F" : layer.colorEnd ?? "#FF6B2B";
+      ctx.lineWidth = Math.max(1.2, r * 0.9);
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(ppx, ppy);
+      ctx.lineTo(px, py);
+      ctx.stroke();
+      ctx.fillStyle = "#FFF8DC";
+      ctx.beginPath();
+      ctx.arc(px, py, Math.max(1, r * 0.62), 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === "spores") {
+      const lifeDur = (layer.lifetime ?? 4.8) * (0.7 + h2 * 0.7);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 38) * (0.5 + h1 * 0.9);
+      const wind = layer.windX ?? 24;
+      const drift = Math.sin(t * (1.2 + h3 * 1.4) + i * 3.1) * 28;
+      const px = (h1 - 0.5) * spreadX + drift + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY - life * spd * lifeDur;
+      const twinkle = 0.4 + 0.6 * Math.pow(0.5 + 0.5 * Math.sin(t * (2.6 + h2 * 3.4) + i * 1.9), 2);
+      const env = Math.sin(life * Math.PI);
+      const alpha = env * twinkle * 0.92;
+      if (alpha < 0.02)
+        continue;
+      const r = (layer.size ?? 3.8) * (0.55 + h3 * 0.9);
+      const col = h3 > 0.45 ? layer.color ?? "#FFE8A3" : layer.colorEnd ?? "#FFD23F";
+      const g = ctx.createRadialGradient(px, py, 0, px, py, r * 2.6);
+      g.addColorStop(0, hexToRgba("#FFFFFF", alpha));
+      g.addColorStop(0.35, hexToRgba(col, alpha * 0.85));
+      g.addColorStop(1, hexToRgba(col, 0));
+      ctx.globalAlpha = baseAlpha;
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(px, py, r * 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === "aura") {
+      const lifeDur = (layer.lifetime ?? 1.1) * (0.55 + h2 * 0.75);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 340) * (0.7 + h1 * 0.7);
+      const sway = Math.sin(t * (9 + h3 * 8) + i * 2.3) * 14;
+      const px = (h1 - 0.5) * spreadX + sway;
+      const py = (h2 - 0.5) * spreadY - life * spd * lifeDur;
+      const len = (layer.size ?? 24) * (0.7 + h3 * 1.4) * (1 - life * 0.4);
+      const alpha = clamp(life * 5, 0, 1) * (1 - life) * 0.9;
+      if (alpha < 0.02)
+        continue;
+      const col = h3 > 0.42 ? layer.color ?? "#38BDF8" : layer.colorEnd ?? "#818CF8";
+      ctx.globalAlpha = baseAlpha * alpha;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = Math.max(1.6, 1.5 + h2 * 2.8);
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(px, py + len);
+      ctx.lineTo(px + sway * 0.14, py - len * 0.35);
+      ctx.stroke();
+      ctx.fillStyle = "#E0F2FE";
+      ctx.beginPath();
+      ctx.arc(px + sway * 0.14, py - len * 0.35, 2 + h2 * 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === "snow") {
+      const lifeDur = (layer.lifetime ?? 4.2) * (0.65 + h2 * 0.75);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 125) * (0.6 + h1 * 0.9);
+      const wind = layer.windX ?? -72;
+      const flutter = Math.sin(t * (2.2 + h3 * 2.4) + i * 2.7) * 18;
+      const px = (h1 - 0.5) * spreadX + flutter + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY + life * spd * lifeDur;
+      const r = (layer.size ?? 3.2) * (0.45 + h3 * 0.95);
+      const alpha = Math.sin(life * Math.PI) * (0.45 + h2 * 0.5);
+      if (alpha < 0.02)
+        continue;
+      ctx.globalAlpha = baseAlpha * alpha;
+      ctx.fillStyle = layer.color ?? "#F1F5F9";
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === "rain") {
+      const lifeDur = (layer.lifetime ?? 0.75) * (0.65 + h2 * 0.65);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 680) * (0.8 + h1 * 0.4);
+      const wind = layer.windX ?? -160;
+      const px = (h1 - 0.5) * spreadX + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY + life * spd * lifeDur;
+      const len = (layer.size ?? 26) * (0.7 + h3 * 0.7);
+      const alpha = Math.sin(life * Math.PI) * 0.55;
+      if (alpha < 0.02)
+        continue;
+      ctx.globalAlpha = baseAlpha * alpha;
+      ctx.strokeStyle = layer.color ?? "#BAE6FD";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + wind / Math.max(1, spd) * len, py + len);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+function drawLight(ctx, layer, t) {
+  const kind = layer.kind;
+  const intensity = clamp(layer.intensity ?? 0.55, 0, 1);
+  const speed = layer.speed ?? 1;
+  const seed = (layer.seed ?? 1) * 3.7;
+  const baseAlpha = ctx.globalAlpha;
+  ctx.save();
+  if (kind === "torch") {
+    const flicker = 0.82 + 0.13 * Math.sin(t * 10.5 * speed + seed) + 0.07 * Math.sin(t * 23.1 * speed + seed * 2.3) + 0.05 * Math.cos(t * 15.7 * speed - seed);
+    const r = (layer.radius ?? 190) * (0.92 + 0.12 * flicker);
+    const col = layer.color ?? "#FF9A2E";
+    ctx.globalCompositeOperation = "lighter";
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+    g.addColorStop(0, hexToRgba("#FFF4C4", intensity * flicker * 0.55));
+    g.addColorStop(0.32, hexToRgba(col, intensity * flicker * 0.34));
+    g.addColorStop(0.7, hexToRgba(col, intensity * flicker * 0.1));
+    g.addColorStop(1, hexToRgba(col, 0));
+    ctx.globalAlpha = baseAlpha;
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (kind === "beam") {
+    const baseAngle = (layer.angle ?? 125) * Math.PI / 180;
+    const swayRad = (layer.sway ?? 8) * Math.PI / 180 * Math.sin(t * 0.85 * speed + seed);
+    const pulse = 0.84 + 0.16 * Math.sin(t * 1.45 * speed + seed * 1.7);
+    const halfW = (layer.radius ?? 260) * 0.5;
+    const len = layer.length ?? 720;
+    const col = layer.color ?? "#FFE8A3";
+    ctx.globalCompositeOperation = "lighter";
+    ctx.rotate(baseAngle + swayRad);
+    const g = ctx.createLinearGradient(0, 0, len, 0);
+    g.addColorStop(0, hexToRgba("#FFFFFF", intensity * pulse * 0.45));
+    g.addColorStop(0.22, hexToRgba(col, intensity * pulse * 0.34));
+    g.addColorStop(0.75, hexToRgba(col, intensity * pulse * 0.1));
+    g.addColorStop(1, hexToRgba(col, 0));
+    ctx.globalAlpha = baseAlpha;
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(0, -halfW * 0.28);
+    ctx.lineTo(len, -halfW);
+    ctx.lineTo(len, halfW);
+    ctx.lineTo(0, halfW * 0.28);
+    ctx.closePath();
+    ctx.fill();
+  } else if (kind === "shadow") {
+    const travel = (layer.sway ?? 280) * Math.sin(t * 0.55 * speed + seed);
+    const driftY = Math.cos(t * 0.35 * speed + seed) * 28;
+    const rx = layer.radius ?? 380;
+    const ry = rx * 0.58;
+    const col = layer.color ?? "#05040A";
+    ctx.translate(travel, driftY);
+    const g = ctx.createRadialGradient(0, 0, rx * 0.12, 0, 0, rx);
+    g.addColorStop(0, hexToRgba(col, intensity * 0.62));
+    g.addColorStop(0.55, hexToRgba(col, intensity * 0.3));
+    g.addColorStop(1, hexToRgba(col, 0));
+    ctx.globalAlpha = baseAlpha;
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, -0.22, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
 function drawGroup(ctx, layer, t, sceneW, sceneH, assets) {
   const stagger = layer.staggerDelay ?? 0;
   for (let i = 0; i < layer.children.length; i++) {
@@ -2663,6 +2929,12 @@ function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets) {
     case "html":
       drawHtml(ctx, layer, assets);
       break;
+    case "particles":
+      drawParticles(ctx, layer, t);
+      break;
+    case "light":
+      drawLight(ctx, layer, t);
+      break;
     case "group":
       drawGroup(ctx, layer, t, sceneW, sceneH, assets);
       break;
@@ -2741,391 +3013,446 @@ var ZERO_STYLE = {
   shadowInk: 0,
   halationTint: "warm"
 };
-function resolveShaderPreset(cfg) {
-  const preset = cfg?.preset ?? "studio";
-  const base = {
-    clean: {
-      ...ZERO_STYLE,
-      preset: "clean",
-      bokehShape: "circle",
-      chromatic: 0,
-      dof: 0,
-      bloom: 0,
-      grain: 0,
-      lensDistortion: 0,
-      scanlines: 0,
-      grade: "neutral",
-      vignette: 0,
-      clarity: 0.12,
-      inertialTilt: 0,
-      specular: 0
-    },
-    studio: {
-      ...ZERO_STYLE,
-      preset: "studio",
-      bokehShape: "circle",
-      chromatic: 0.16,
-      dof: 0.14,
-      bloom: 0.08,
-      grain: 0,
-      lensDistortion: 0,
-      scanlines: 0,
-      grade: "neutral",
-      vignette: 0.05,
-      clarity: 0.2,
-      inertialTilt: 0.9,
-      specular: 0.55
-    },
-    cinema: {
-      ...ZERO_STYLE,
-      preset: "cinema",
-      bokehShape: "hex",
-      chromatic: 0.34,
-      dof: 0.38,
-      bloom: 0.28,
-      grain: 0.12,
-      lensDistortion: 0.025,
-      scanlines: 0,
-      grade: "neutral",
-      vignette: 0.11,
-      clarity: 0.24,
-      inertialTilt: 1.65,
-      specular: 0.9
-    },
-    anamorphic: {
-      ...ZERO_STYLE,
-      preset: "anamorphic",
-      bokehShape: "anamorphic",
-      chromatic: 0.45,
-      dof: 0.52,
-      bloom: 0.55,
-      grain: 0.18,
-      lensDistortion: 0.055,
-      scanlines: 0,
-      grade: "cool",
-      vignette: 0.16,
-      clarity: 0.2,
-      inertialTilt: 1.4,
-      specular: 0.95
-    },
-    tiltShift: {
-      ...ZERO_STYLE,
-      preset: "tiltShift",
-      bokehShape: "tiltShift",
-      chromatic: 0.12,
-      dof: 0.72,
-      bloom: 0.15,
-      grain: 0.06,
-      lensDistortion: 0,
-      scanlines: 0,
-      grade: "warm",
-      vignette: 0.08,
-      clarity: 0.28,
-      inertialTilt: 0.8,
-      specular: 0.6
-    },
-    editorial: {
-      ...ZERO_STYLE,
-      preset: "editorial",
-      bokehShape: "circle",
-      chromatic: 0.1,
-      dof: 0.28,
-      bloom: 0.32,
-      grain: 0.42,
-      lensDistortion: 0.02,
-      scanlines: 0,
-      grade: "warm",
-      vignette: 0.14,
-      clarity: 0.16,
-      inertialTilt: 0.7,
-      specular: 0.45
-    },
-    retro: {
-      ...ZERO_STYLE,
-      preset: "retro",
-      bokehShape: "circle",
-      chromatic: 0.38,
-      dof: 0.18,
-      bloom: 0.42,
-      grain: 0.25,
-      lensDistortion: 0.085,
-      scanlines: 0.55,
-      grade: "cool",
-      vignette: 0.2,
-      clarity: 0.22,
-      inertialTilt: 0.5,
-      specular: 0.7,
-      crtMask: 0.32
-    },
-    // --- Game-GPU Shaders (V7) ---
-    hd2d: {
-      ...ZERO_STYLE,
-      preset: "hd2d",
-      bokehShape: "tiltShift",
-      chromatic: 0.14,
-      dof: 0.66,
-      bloom: 0.58,
-      grain: 0.08,
-      lensDistortion: 0.015,
-      scanlines: 0,
-      grade: "warm",
-      vignette: 0.22,
-      clarity: 0.18,
-      inertialTilt: 0.85,
-      specular: 0.45,
-      pixelSize: 2.5,
-      pixelColors: 14,
-      pixelDither: 0.42,
-      pixelPalette: "snes",
-      pixelOutline: 0.22,
-      godRays: 0.72,
-      shadowInk: 0.18,
-      halationTint: "warm"
-    },
-    crt16: {
-      ...ZERO_STYLE,
-      preset: "crt16",
-      bokehShape: "circle",
-      chromatic: 0.26,
-      dof: 0,
-      bloom: 0.46,
-      grain: 0.1,
-      lensDistortion: 0.08,
-      scanlines: 0.74,
-      grade: "warm",
-      vignette: 0.24,
-      clarity: 0.1,
-      inertialTilt: 0,
-      specular: 0.25,
-      pixelSize: 3,
-      pixelColors: 10,
-      pixelDither: 0.58,
-      pixelPalette: "snes",
-      pixelOutline: 0.24,
-      crtMask: 0.78
-    },
-    gothic16: {
-      ...ZERO_STYLE,
-      preset: "gothic16",
-      bokehShape: "circle",
-      chromatic: 0.2,
-      dof: 0.18,
-      bloom: 0.52,
-      grain: 0.18,
-      lensDistortion: 0.025,
-      scanlines: 0.14,
-      grade: "cool",
-      vignette: 0.3,
-      clarity: 0.2,
-      inertialTilt: 0.5,
-      specular: 0.2,
-      pixelSize: 3,
-      pixelColors: 9,
-      pixelDither: 0.64,
-      pixelPalette: "none",
-      pixelOutline: 0.58,
-      godRays: 0.44,
-      shadowInk: 0.56,
-      halationTint: "vermilion"
-    },
-    indiePixel: {
-      ...ZERO_STYLE,
-      preset: "indiePixel",
-      bokehShape: "circle",
-      chromatic: 0.12,
-      dof: 0,
-      bloom: 0.44,
-      grain: 0,
-      lensDistortion: 0,
-      scanlines: 0,
-      grade: "neutral",
-      vignette: 0.1,
-      clarity: 0.18,
-      inertialTilt: 0.4,
-      specular: 0,
-      pixelSize: 2.5,
-      pixelColors: 13,
-      pixelDither: 0.48,
-      pixelPalette: "snes",
-      pixelOutline: 0.44
-    },
-    // --- Anime & Stylized Game Shaders (V7) ---
-    cel90s: {
-      ...ZERO_STYLE,
-      preset: "cel90s",
-      bokehShape: "circle",
-      chromatic: 0.22,
-      dof: 0.16,
-      bloom: 0.26,
-      grain: 0.42,
-      lensDistortion: 0.03,
-      scanlines: 0.16,
-      grade: "warm",
-      vignette: 0.22,
-      clarity: 0.06,
-      inertialTilt: 0.65,
-      specular: 0.25,
-      animeInk: 0.68,
-      animeBands: 5,
-      animeHalation: 0.88,
-      animeVibrance: 0.24,
-      shadowInk: 0.22,
-      halationTint: "crimson"
-    },
-    manhwa: {
-      ...ZERO_STYLE,
-      preset: "manhwa",
-      bokehShape: "hex",
-      chromatic: 0.48,
-      dof: 0.28,
-      bloom: 0.58,
-      grain: 0.1,
-      lensDistortion: 0.02,
-      scanlines: 0,
-      grade: "cool",
-      vignette: 0.22,
-      clarity: 0.28,
-      inertialTilt: 1.25,
-      specular: 0.5,
-      animeInk: 0.8,
-      animeBands: 5,
-      animeHalation: 0.9,
-      animeVibrance: 0.56,
-      shadowInk: 0.6,
-      halationTint: "cyan"
-    },
-    olympus: {
-      ...ZERO_STYLE,
-      preset: "olympus",
-      bokehShape: "hex",
-      chromatic: 0.24,
-      dof: 0.22,
-      bloom: 0.54,
-      grain: 0.14,
-      lensDistortion: 0.015,
-      scanlines: 0,
-      grade: "warm",
-      vignette: 0.26,
-      clarity: 0.24,
-      inertialTilt: 0.95,
-      specular: 0.45,
-      animeInk: 0.92,
-      animeBands: 4,
-      animeHalation: 0.72,
-      animeVibrance: 0.7,
-      shadowInk: 0.82,
-      halationTint: "vermilion"
-    },
-    // --- Classic Retro Palettes ---
-    pixel16: {
-      ...ZERO_STYLE,
-      preset: "pixel16",
-      bokehShape: "circle",
-      chromatic: 0.08,
-      dof: 0,
-      bloom: 0.24,
-      grain: 0,
-      lensDistortion: 0.02,
-      scanlines: 0.2,
-      grade: "warm",
-      vignette: 0.12,
-      clarity: 0,
-      inertialTilt: 0,
-      specular: 0,
-      pixelSize: 4,
-      pixelColors: 9,
-      pixelDither: 0.68,
-      pixelPalette: "snes",
-      pixelOutline: 0.52
-    },
-    pico8: {
-      ...ZERO_STYLE,
-      preset: "pico8",
-      bokehShape: "circle",
-      chromatic: 0,
-      dof: 0,
-      bloom: 0.14,
-      grain: 0,
-      lensDistortion: 0.025,
-      scanlines: 0.22,
-      grade: "neutral",
-      vignette: 0.14,
-      clarity: 0,
-      inertialTilt: 0,
-      specular: 0,
-      pixelSize: 5,
-      pixelColors: 6,
-      pixelDither: 0.78,
-      pixelPalette: "pico8",
-      pixelOutline: 0.42
-    },
-    gameboy: {
-      ...ZERO_STYLE,
-      preset: "gameboy",
-      bokehShape: "circle",
-      chromatic: 0,
-      dof: 0,
-      bloom: 0,
-      grain: 0.08,
-      lensDistortion: 0.02,
-      scanlines: 0.32,
-      grade: "neutral",
-      vignette: 0.16,
-      clarity: 0,
-      inertialTilt: 0,
-      specular: 0,
-      pixelSize: 4,
-      pixelColors: 4,
-      pixelDither: 0.88,
-      pixelPalette: "gameboy",
-      pixelOutline: 0.35
-    },
-    anime: {
-      ...ZERO_STYLE,
-      preset: "anime",
-      bokehShape: "hex",
-      chromatic: 0.18,
-      dof: 0.24,
-      bloom: 0.38,
-      grain: 0.15,
-      lensDistortion: 0.015,
-      scanlines: 0,
-      grade: "neutral",
-      vignette: 0.13,
-      clarity: 0.14,
-      inertialTilt: 0.75,
-      specular: 0.4,
-      animeInk: 0.72,
-      animeBands: 5,
-      animeHalation: 0.62,
-      animeVibrance: 0.42,
-      halationTint: "warm"
-    },
-    animeNoir: {
-      ...ZERO_STYLE,
-      preset: "animeNoir",
-      bokehShape: "circle",
-      chromatic: 0,
-      dof: 0.18,
-      bloom: 0.2,
-      grain: 0.3,
-      lensDistortion: 0.02,
-      scanlines: 0,
-      grade: "mono",
-      vignette: 0.2,
-      clarity: 0.22,
-      inertialTilt: 0.6,
-      specular: 0.3,
-      animeInk: 0.92,
-      animeBands: 4,
-      animeHalation: 0.25,
-      animeVibrance: 0.1,
-      shadowInk: 0.65
-    }
-  };
-  const b = base[preset] ?? base.studio;
+var SHADER_PRESET_BASE = {
+  clean: {
+    ...ZERO_STYLE,
+    preset: "clean",
+    bokehShape: "circle",
+    chromatic: 0,
+    dof: 0,
+    bloom: 0,
+    grain: 0,
+    lensDistortion: 0,
+    scanlines: 0,
+    grade: "neutral",
+    vignette: 0,
+    clarity: 0.12,
+    inertialTilt: 0,
+    specular: 0
+  },
+  studio: {
+    ...ZERO_STYLE,
+    preset: "studio",
+    bokehShape: "circle",
+    chromatic: 0.16,
+    dof: 0.14,
+    bloom: 0.08,
+    grain: 0,
+    lensDistortion: 0,
+    scanlines: 0,
+    grade: "neutral",
+    vignette: 0.05,
+    clarity: 0.2,
+    inertialTilt: 0.9,
+    specular: 0.55
+  },
+  cinema: {
+    ...ZERO_STYLE,
+    preset: "cinema",
+    bokehShape: "hex",
+    chromatic: 0.34,
+    dof: 0.38,
+    bloom: 0.28,
+    grain: 0.12,
+    lensDistortion: 0.025,
+    scanlines: 0,
+    grade: "neutral",
+    vignette: 0.11,
+    clarity: 0.24,
+    inertialTilt: 1.65,
+    specular: 0.9
+  },
+  anamorphic: {
+    ...ZERO_STYLE,
+    preset: "anamorphic",
+    bokehShape: "anamorphic",
+    chromatic: 0.45,
+    dof: 0.52,
+    bloom: 0.55,
+    grain: 0.18,
+    lensDistortion: 0.055,
+    scanlines: 0,
+    grade: "cool",
+    vignette: 0.16,
+    clarity: 0.2,
+    inertialTilt: 1.4,
+    specular: 0.95
+  },
+  tiltShift: {
+    ...ZERO_STYLE,
+    preset: "tiltShift",
+    bokehShape: "tiltShift",
+    chromatic: 0.12,
+    dof: 0.72,
+    bloom: 0.15,
+    grain: 0.06,
+    lensDistortion: 0,
+    scanlines: 0,
+    grade: "warm",
+    vignette: 0.08,
+    clarity: 0.28,
+    inertialTilt: 0.8,
+    specular: 0.6
+  },
+  editorial: {
+    ...ZERO_STYLE,
+    preset: "editorial",
+    bokehShape: "circle",
+    chromatic: 0.1,
+    dof: 0.28,
+    bloom: 0.32,
+    grain: 0.42,
+    lensDistortion: 0.02,
+    scanlines: 0,
+    grade: "warm",
+    vignette: 0.14,
+    clarity: 0.16,
+    inertialTilt: 0.7,
+    specular: 0.45
+  },
+  retro: {
+    ...ZERO_STYLE,
+    preset: "retro",
+    bokehShape: "circle",
+    chromatic: 0.38,
+    dof: 0.18,
+    bloom: 0.42,
+    grain: 0.25,
+    lensDistortion: 0.085,
+    scanlines: 0.55,
+    grade: "cool",
+    vignette: 0.2,
+    clarity: 0.22,
+    inertialTilt: 0.5,
+    specular: 0.7,
+    crtMask: 0.32
+  },
+  // --- Game-GPU Shaders (V7) ---
+  hd2d: {
+    ...ZERO_STYLE,
+    preset: "hd2d",
+    bokehShape: "tiltShift",
+    chromatic: 0.14,
+    dof: 0.66,
+    bloom: 0.58,
+    grain: 0.08,
+    lensDistortion: 0.015,
+    scanlines: 0,
+    grade: "warm",
+    vignette: 0.22,
+    clarity: 0.18,
+    inertialTilt: 0.85,
+    specular: 0.45,
+    pixelSize: 2.5,
+    pixelColors: 14,
+    pixelDither: 0.42,
+    pixelPalette: "snes",
+    pixelOutline: 0.22,
+    godRays: 0.72,
+    shadowInk: 0.18,
+    halationTint: "warm"
+  },
+  crt16: {
+    ...ZERO_STYLE,
+    preset: "crt16",
+    bokehShape: "circle",
+    chromatic: 0.26,
+    dof: 0,
+    bloom: 0.46,
+    grain: 0.1,
+    lensDistortion: 0.08,
+    scanlines: 0.74,
+    grade: "warm",
+    vignette: 0.24,
+    clarity: 0.1,
+    inertialTilt: 0,
+    specular: 0.25,
+    pixelSize: 3,
+    pixelColors: 10,
+    pixelDither: 0.58,
+    pixelPalette: "snes",
+    pixelOutline: 0.24,
+    crtMask: 0.78
+  },
+  gothic16: {
+    ...ZERO_STYLE,
+    preset: "gothic16",
+    bokehShape: "circle",
+    chromatic: 0.2,
+    dof: 0.18,
+    bloom: 0.52,
+    grain: 0.18,
+    lensDistortion: 0.025,
+    scanlines: 0.14,
+    grade: "cool",
+    vignette: 0.3,
+    clarity: 0.2,
+    inertialTilt: 0.5,
+    specular: 0.2,
+    pixelSize: 3,
+    pixelColors: 9,
+    pixelDither: 0.64,
+    pixelPalette: "none",
+    pixelOutline: 0.58,
+    godRays: 0.44,
+    shadowInk: 0.56,
+    halationTint: "vermilion"
+  },
+  indiePixel: {
+    ...ZERO_STYLE,
+    preset: "indiePixel",
+    bokehShape: "circle",
+    chromatic: 0.12,
+    dof: 0,
+    bloom: 0.44,
+    grain: 0,
+    lensDistortion: 0,
+    scanlines: 0,
+    grade: "neutral",
+    vignette: 0.1,
+    clarity: 0.18,
+    inertialTilt: 0.4,
+    specular: 0,
+    pixelSize: 2.5,
+    pixelColors: 13,
+    pixelDither: 0.48,
+    pixelPalette: "snes",
+    pixelOutline: 0.44
+  },
+  // --- Anime & Stylized Game Shaders (V7) ---
+  cel90s: {
+    ...ZERO_STYLE,
+    preset: "cel90s",
+    bokehShape: "circle",
+    chromatic: 0.22,
+    dof: 0.16,
+    bloom: 0.26,
+    grain: 0.42,
+    lensDistortion: 0.03,
+    scanlines: 0.16,
+    grade: "warm",
+    vignette: 0.22,
+    clarity: 0.06,
+    inertialTilt: 0.65,
+    specular: 0.25,
+    animeInk: 0.68,
+    animeBands: 5,
+    animeHalation: 0.88,
+    animeVibrance: 0.24,
+    shadowInk: 0.22,
+    halationTint: "crimson"
+  },
+  manhwa: {
+    ...ZERO_STYLE,
+    preset: "manhwa",
+    bokehShape: "hex",
+    chromatic: 0.48,
+    dof: 0.28,
+    bloom: 0.58,
+    grain: 0.1,
+    lensDistortion: 0.02,
+    scanlines: 0,
+    grade: "cool",
+    vignette: 0.22,
+    clarity: 0.28,
+    inertialTilt: 1.25,
+    specular: 0.5,
+    animeInk: 0.8,
+    animeBands: 5,
+    animeHalation: 0.9,
+    animeVibrance: 0.56,
+    shadowInk: 0.6,
+    halationTint: "cyan"
+  },
+  olympus: {
+    ...ZERO_STYLE,
+    preset: "olympus",
+    bokehShape: "hex",
+    chromatic: 0.24,
+    dof: 0.22,
+    bloom: 0.54,
+    grain: 0.14,
+    lensDistortion: 0.015,
+    scanlines: 0,
+    grade: "warm",
+    vignette: 0.26,
+    clarity: 0.24,
+    inertialTilt: 0.95,
+    specular: 0.45,
+    animeInk: 0.92,
+    animeBands: 4,
+    animeHalation: 0.72,
+    animeVibrance: 0.7,
+    shadowInk: 0.82,
+    halationTint: "vermilion"
+  },
+  // --- Classic Retro Palettes ---
+  pixel16: {
+    ...ZERO_STYLE,
+    preset: "pixel16",
+    bokehShape: "circle",
+    chromatic: 0.08,
+    dof: 0,
+    bloom: 0.24,
+    grain: 0,
+    lensDistortion: 0.02,
+    scanlines: 0.2,
+    grade: "warm",
+    vignette: 0.12,
+    clarity: 0,
+    inertialTilt: 0,
+    specular: 0,
+    pixelSize: 4,
+    pixelColors: 9,
+    pixelDither: 0.68,
+    pixelPalette: "snes",
+    pixelOutline: 0.52
+  },
+  pico8: {
+    ...ZERO_STYLE,
+    preset: "pico8",
+    bokehShape: "circle",
+    chromatic: 0,
+    dof: 0,
+    bloom: 0.14,
+    grain: 0,
+    lensDistortion: 0.025,
+    scanlines: 0.22,
+    grade: "neutral",
+    vignette: 0.14,
+    clarity: 0,
+    inertialTilt: 0,
+    specular: 0,
+    pixelSize: 5,
+    pixelColors: 6,
+    pixelDither: 0.78,
+    pixelPalette: "pico8",
+    pixelOutline: 0.42
+  },
+  gameboy: {
+    ...ZERO_STYLE,
+    preset: "gameboy",
+    bokehShape: "circle",
+    chromatic: 0,
+    dof: 0,
+    bloom: 0,
+    grain: 0.08,
+    lensDistortion: 0.02,
+    scanlines: 0.32,
+    grade: "neutral",
+    vignette: 0.16,
+    clarity: 0,
+    inertialTilt: 0,
+    specular: 0,
+    pixelSize: 4,
+    pixelColors: 4,
+    pixelDither: 0.88,
+    pixelPalette: "gameboy",
+    pixelOutline: 0.35
+  },
+  anime: {
+    ...ZERO_STYLE,
+    preset: "anime",
+    bokehShape: "hex",
+    chromatic: 0.18,
+    dof: 0.24,
+    bloom: 0.38,
+    grain: 0.15,
+    lensDistortion: 0.015,
+    scanlines: 0,
+    grade: "neutral",
+    vignette: 0.13,
+    clarity: 0.14,
+    inertialTilt: 0.75,
+    specular: 0.4,
+    animeInk: 0.72,
+    animeBands: 5,
+    animeHalation: 0.62,
+    animeVibrance: 0.42,
+    halationTint: "warm"
+  },
+  animeNoir: {
+    ...ZERO_STYLE,
+    preset: "animeNoir",
+    bokehShape: "circle",
+    chromatic: 0,
+    dof: 0.18,
+    bloom: 0.2,
+    grain: 0.3,
+    lensDistortion: 0.02,
+    scanlines: 0,
+    grade: "mono",
+    vignette: 0.2,
+    clarity: 0.22,
+    inertialTilt: 0.6,
+    specular: 0.3,
+    animeInk: 0.92,
+    animeBands: 4,
+    animeHalation: 0.25,
+    animeVibrance: 0.1,
+    shadowInk: 0.65
+  }
+};
+var ALL_SHADER_PRESETS = Object.keys(SHADER_PRESET_BASE);
+function parseShaderPresetSpec(spec) {
+  const parts = spec.split(/[+,]/).map((s) => s.trim()).filter((s) => s in SHADER_PRESET_BASE);
+  const unique = Array.from(new Set(parts));
+  if (unique.length === 0)
+    return { preset: "studio" };
+  if (unique.length === 1)
+    return { preset: unique[0] };
+  return { preset: unique[0], presets: unique };
+}
+function mergePresetNonDestructive(acc, next) {
+  const nextHasPixel = next.pixelSize > 0;
+  const accHasPixel = acc.pixelSize > 0;
   return {
-    preset,
+    preset: acc.preset,
+    bokehShape: next.bokehShape !== "circle" ? next.bokehShape : acc.bokehShape,
+    chromatic: Math.max(acc.chromatic, next.chromatic),
+    dof: Math.max(acc.dof, next.dof),
+    bloom: Math.max(acc.bloom, next.bloom),
+    grain: Math.max(acc.grain, next.grain),
+    lensDistortion: Math.abs(next.lensDistortion) > Math.abs(acc.lensDistortion) ? next.lensDistortion : acc.lensDistortion,
+    scanlines: Math.max(acc.scanlines, next.scanlines),
+    grade: next.grade !== "neutral" ? next.grade : acc.grade,
+    vignette: Math.max(acc.vignette, next.vignette),
+    clarity: Math.max(acc.clarity, next.clarity),
+    inertialTilt: Math.max(acc.inertialTilt, next.inertialTilt),
+    specular: Math.max(acc.specular, next.specular),
+    pixelSize: nextHasPixel ? accHasPixel ? Math.min(acc.pixelSize, next.pixelSize) : next.pixelSize : acc.pixelSize,
+    pixelColors: nextHasPixel ? accHasPixel ? Math.min(acc.pixelColors, next.pixelColors) : next.pixelColors : acc.pixelColors,
+    pixelDither: Math.max(acc.pixelDither, next.pixelDither),
+    pixelPalette: next.pixelPalette !== "none" ? next.pixelPalette : acc.pixelPalette,
+    pixelOutline: Math.max(acc.pixelOutline, next.pixelOutline),
+    animeInk: Math.max(acc.animeInk, next.animeInk),
+    animeBands: next.animeBands > 0 ? acc.animeBands > 0 ? Math.min(acc.animeBands, next.animeBands) : next.animeBands : acc.animeBands,
+    animeHalation: Math.max(acc.animeHalation, next.animeHalation),
+    animeVibrance: Math.max(acc.animeVibrance, next.animeVibrance),
+    godRays: Math.max(acc.godRays, next.godRays),
+    crtMask: Math.max(acc.crtMask, next.crtMask),
+    shadowInk: Math.max(acc.shadowInk, next.shadowInk),
+    halationTint: next.halationTint !== "warm" ? next.halationTint : acc.halationTint
+  };
+}
+function resolveShaderPreset(cfg) {
+  const rawList = [];
+  if (cfg?.preset && cfg.preset in SHADER_PRESET_BASE)
+    rawList.push(cfg.preset);
+  if (Array.isArray(cfg?.presets)) {
+    for (const p of cfg.presets) {
+      if (p in SHADER_PRESET_BASE && !rawList.includes(p))
+        rawList.push(p);
+    }
+  }
+  const presets = rawList.length > 0 ? rawList : ["studio"];
+  let b = { ...SHADER_PRESET_BASE[presets[0]] };
+  for (let i = 1; i < presets.length; i++) {
+    b = mergePresetNonDestructive(b, SHADER_PRESET_BASE[presets[i]]);
+  }
+  return {
+    preset: presets[0],
+    presets,
     bokehShape: cfg?.bokehShape ?? b.bokehShape,
     chromatic: cfg?.chromatic ?? b.chromatic,
     dof: cfg?.dof ?? b.dof,
@@ -3151,6 +3478,90 @@ function resolveShaderPreset(cfg) {
     crtMask: cfg?.crtMask ?? b.crtMask,
     shadowInk: cfg?.shadowInk ?? b.shadowInk,
     halationTint: cfg?.halationTint ?? b.halationTint
+  };
+}
+function mixNum(a, b, t) {
+  return a + (b - a) * t;
+}
+function interpolateResolvedShader(a, b, alpha) {
+  const t = Math.max(0, Math.min(1, alpha));
+  const useB = t >= 0.5;
+  return {
+    preset: useB ? b.preset : a.preset,
+    presets: useB ? b.presets : a.presets,
+    bokehShape: useB ? b.bokehShape : a.bokehShape,
+    chromatic: mixNum(a.chromatic, b.chromatic, t),
+    dof: mixNum(a.dof, b.dof, t),
+    bloom: mixNum(a.bloom, b.bloom, t),
+    grain: mixNum(a.grain, b.grain, t),
+    lensDistortion: mixNum(a.lensDistortion, b.lensDistortion, t),
+    scanlines: mixNum(a.scanlines, b.scanlines, t),
+    grade: useB ? b.grade : a.grade,
+    vignette: mixNum(a.vignette, b.vignette, t),
+    clarity: mixNum(a.clarity, b.clarity, t),
+    inertialTilt: mixNum(a.inertialTilt, b.inertialTilt, t),
+    specular: mixNum(a.specular, b.specular, t),
+    pixelSize: mixNum(a.pixelSize, b.pixelSize, t),
+    pixelColors: Math.round(mixNum(a.pixelColors, b.pixelColors, t)),
+    pixelDither: mixNum(a.pixelDither, b.pixelDither, t),
+    pixelPalette: useB ? b.pixelPalette : a.pixelPalette,
+    pixelOutline: mixNum(a.pixelOutline, b.pixelOutline, t),
+    animeInk: mixNum(a.animeInk, b.animeInk, t),
+    animeBands: Math.round(mixNum(a.animeBands, b.animeBands, t)),
+    animeHalation: mixNum(a.animeHalation, b.animeHalation, t),
+    animeVibrance: mixNum(a.animeVibrance, b.animeVibrance, t),
+    godRays: mixNum(a.godRays, b.godRays, t),
+    crtMask: mixNum(a.crtMask, b.crtMask, t),
+    shadowInk: mixNum(a.shadowInk, b.shadowInk, t),
+    halationTint: useB ? b.halationTint : a.halationTint
+  };
+}
+function hasExplicitPresetSelection(cfg) {
+  return Boolean(cfg?.preset || Array.isArray(cfg?.presets) && cfg.presets.length > 0);
+}
+function resolveSceneShaderAtTime(scene, tSec, override) {
+  const cues = scene.shaderCues;
+  let activeCue;
+  let prevCue;
+  if (Array.isArray(cues) && cues.length > 0) {
+    const ordered = [...cues].sort((a, b) => a.start - b.start);
+    for (let i = 0; i < ordered.length; i++) {
+      const c = ordered[i];
+      if (tSec >= c.start && (c.end === void 0 || tSec < c.end)) {
+        prevCue = i > 0 ? ordered[i - 1] : void 0;
+        activeCue = c;
+      }
+    }
+  }
+  const background = activeCue?.background ?? scene.background;
+  if (override && hasExplicitPresetSelection(override)) {
+    return {
+      shader: resolveShaderPreset(override),
+      background,
+      cueLabel: activeCue?.label
+    };
+  }
+  if (activeCue) {
+    const cueCfg = override ? { ...activeCue, ...override } : activeCue;
+    const targetResolved = resolveShaderPreset(cueCfg);
+    if (activeCue.fade && activeCue.fade > 0 && tSec < activeCue.start + activeCue.fade) {
+      const fromResolved = resolveShaderPreset(prevCue ?? scene.shader);
+      const alpha = (tSec - activeCue.start) / activeCue.fade;
+      return {
+        shader: interpolateResolvedShader(fromResolved, targetResolved, alpha),
+        background,
+        cueLabel: activeCue.label
+      };
+    }
+    return {
+      shader: targetResolved,
+      background,
+      cueLabel: activeCue.label
+    };
+  }
+  return {
+    shader: resolveShaderPreset(override ? { ...scene.shader, ...override } : scene.shader),
+    background
   };
 }
 function parseHexRgb01(hex) {
@@ -3327,11 +3738,14 @@ fn applyShadowInk(col: vec3<f32>, strength: f32) -> vec3<f32> {
   return mix(crushed, midPop, 0.55);
 }
 
-// Screen-space volumetric diagonal god rays (6-tap IGN-jittered Mie scattering \u2014 4K 120Hz optimized)
+// Screen-space volumetric diagonal god rays with organic time-animated sweep & shimmer (6-tap IGN \u2014 4K 120Hz optimized)
 fn applyGodRays(col: vec3<f32>, uv: vec2<f32>, noise: f32, amount: f32) -> vec3<f32> {
   if (amount < 0.01) { return col; }
-  let lightOrigin = vec2<f32>(clamp(u.u2.x * 0.55 + 0.12, 0.18, 0.82), 0.06);
-  let delta = (uv - lightOrigin) * 0.072;
+  let tSec = u.u3.z / 60.0;
+  let sweep = sin(tSec * 0.52) * 0.075 + cos(tSec * 0.27) * 0.03;
+  let lightOrigin = vec2<f32>(clamp(u.u2.x * 0.55 + 0.14 + sweep, 0.14, 0.86), 0.05 + sin(tSec * 0.35) * 0.015);
+  let toOrigin = uv - lightOrigin;
+  let delta = toOrigin * 0.074;
   var curUv = uv - delta * (noise * 0.65);
   var rays = vec3<f32>(0.0);
   var decay = 1.0;
@@ -3341,14 +3755,17 @@ fn applyGodRays(col: vec3<f32>, uv: vec2<f32>, noise: f32, amount: f32) -> vec3<
     let clamped = clamp(curUv, vec2<f32>(0.0005), vec2<f32>(0.9995));
     let sampCol = textureSampleLevel(srcTex, samp, clamped, 0.0).rgb;
     let l = dot(sampCol, vec3<f32>(0.299, 0.587, 0.114));
-    let bright = smoothstep(0.56, 0.96, l);
+    let bright = smoothstep(0.54, 0.95, l);
     rays = rays + sampCol * bright * decay;
     decay = decay * 0.78;
   }
 
-  let rayTint = select(vec3<f32>(1.14, 0.98, 0.76), vec3<f32>(1.08, 0.86, 0.72), u.u9.w > 2.5);
-  let falloff = clamp(1.15 - length(uv - lightOrigin) * 0.75, 0.2, 1.0);
-  return clamp(col + (rays / 6.0) * rayTint * amount * 0.66 * falloff, vec3<f32>(0.0), vec3<f32>(1.0));
+  // Animated volumetric shaft modulation so light rays visibly drift and breathe over time
+  let rayAngle = atan2(toOrigin.y, toOrigin.x);
+  let shaftWave = 0.84 + 0.16 * sin(rayAngle * 13.0 + tSec * 0.9) * cos(length(toOrigin) * 6.5 - tSec * 1.15);
+  let rayTint = select(vec3<f32>(1.16, 0.98, 0.74), vec3<f32>(1.08, 0.84, 0.68), u.u9.w > 2.5);
+  let falloff = clamp(1.16 - length(toOrigin) * 0.72, 0.22, 1.0);
+  return clamp(col + (rays / 6.0) * rayTint * amount * 0.72 * falloff * shaftWave, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn samplePixelGridCore(uv: vec2<f32>) -> vec3<f32> {
@@ -4099,7 +4516,7 @@ var MotionCompositor = class _MotionCompositor {
     const outH = Math.max(2, Math.round(scene.height * this.pixelScale / 2) * 2);
     const opts = typeof shutterOrOpts === "number" ? { shutterAngle: shutterOrOpts } : shutterOrOpts ?? {};
     const shutter = opts.shutterAngle ?? scene.shutterAngle ?? 180;
-    const shader = resolveShaderPreset({ ...scene.shader, ...opts.shader });
+    const { shader, background: activeBg } = resolveSceneShaderAtTime(scene, tSec, opts.shader);
     const maxStageH = this.gpu && shader.pixelSize >= 1.5 ? 1080 : outH;
     const stageScale = Math.min(outH, maxStageH) / Math.max(1, scene.height);
     const stageW = Math.max(2, Math.round(scene.width * stageScale / 2) * 2);
@@ -4124,7 +4541,7 @@ var MotionCompositor = class _MotionCompositor {
       const alwaysBand = shader.bokehShape === "tiltShift" || shader.bokehShape === "anamorphic";
       const zoomDofBoost = alwaysBand ? shader.dof : clamp((cam.zoom - 1.16) * 0.75, 0, 1) * shader.dof;
       const effectiveDof = Math.max(cam.dof, zoomDofBoost);
-      const [bgR, bgG, bgB] = parseHexRgb01(scene.background);
+      const [bgR, bgG, bgB] = parseHexRgb01(activeBg);
       const frameIndex = opts.frameIndex ?? Math.round(tSec * scene.fps);
       this.frameCounter = frameIndex;
       this.gpu.render(this.stageCanvas, {
@@ -37094,60 +37511,89 @@ var DEFAULT_ANIME_PV_ASSETS = {
 function createAnimePvTrailerScene(assetOverrides, preset = "manhwa") {
   const assets = { ...DEFAULT_ANIME_PV_ASSETS, ...assetOverrides };
   const auraSparks = [
-    { x0: 460, y0: 610, x1: 410, y1: 140, r: 4.5, col: "#38BDF8", t0: 1.4 },
-    { x0: 540, y0: 580, x1: 520, y1: 110, r: 5.5, col: "#E0F2FE", t0: 1.5 },
-    { x0: 640, y0: 620, x1: 660, y1: 95, r: 4, col: "#818CF8", t0: 1.45 },
-    { x0: 740, y0: 590, x1: 790, y1: 130, r: 5, col: "#38BDF8", t0: 1.6 },
-    { x0: 830, y0: 610, x1: 880, y1: 170, r: 4.2, col: "#A5F3FC", t0: 1.7 },
-    { x0: 360, y0: 560, x1: 310, y1: 180, r: 3.8, col: "#60A5FA", t0: 1.8 }
-  ].map((p, i) => ({
-    id: `pv-aura-${i}`,
-    type: "circle",
-    from: 1.35,
-    to: 5.2,
-    x: [
-      { t: p.t0, value: p.x0 },
-      { t: 5.15, value: p.x1, easing: "easeOutCubic" }
-    ],
-    y: [
-      { t: p.t0, value: p.y0 },
-      { t: 5.15, value: p.y1, easing: "linear" }
-    ],
-    radius: p.r,
-    fill: p.col,
-    opacity: [
-      { t: p.t0, value: 0 },
-      { t: p.t0 + 0.25, value: 0.95 },
-      { t: 5, value: 0.45 },
-      { t: 5.2, value: 0 }
-    ]
-  }));
+    {
+      id: "pv-aura-glow",
+      type: "light",
+      kind: "torch",
+      from: 1.35,
+      to: 5.2,
+      x: 640,
+      y: 340,
+      radius: 360,
+      intensity: 0.52,
+      color: "#38BDF8",
+      speed: 1.6,
+      seed: 51
+    },
+    {
+      id: "pv-aura-mist",
+      type: "particles",
+      preset: "smoke",
+      from: 1.35,
+      to: 5.2,
+      x: 640,
+      y: 650,
+      spreadX: 1120,
+      spreadY: 70,
+      count: 32,
+      speed: 45,
+      windX: -42,
+      size: 32,
+      color: "#111827",
+      seed: 52
+    },
+    {
+      id: "pv-aura-streaks",
+      type: "particles",
+      preset: "aura",
+      from: 1.35,
+      to: 5.2,
+      x: 640,
+      y: 590,
+      spreadX: 460,
+      spreadY: 160,
+      count: 92,
+      speed: 380,
+      size: 28,
+      color: "#38BDF8",
+      colorEnd: "#818CF8",
+      seed: 53
+    }
+  ];
   const strikeSparks = [
-    { x0: 880, y0: 210, x1: 240, y1: 490, r: 5, col: "#FFD23F", t0: 7.5 },
-    { x0: 940, y0: 260, x1: 320, y1: 560, r: 4.5, col: "#FF6B35", t0: 7.55 },
-    { x0: 760, y0: 310, x1: 190, y1: 420, r: 5.5, col: "#FFF7C4", t0: 7.65 },
-    { x0: 1020, y0: 190, x1: 480, y1: 520, r: 4, col: "#34D399", t0: 7.7 }
-  ].map((p, i) => ({
-    id: `pv-strike-${i}`,
-    type: "circle",
-    from: 7.45,
-    to: 9.3,
-    x: [
-      { t: p.t0, value: p.x0 },
-      { t: 9.2, value: p.x1, easing: "easeOutCubic" }
-    ],
-    y: [
-      { t: p.t0, value: p.y0 },
-      { t: 9.2, value: p.y1, easing: "easeOutCubic" }
-    ],
-    radius: p.r,
-    fill: p.col,
-    opacity: [
-      { t: p.t0, value: 0 },
-      { t: p.t0 + 0.12, value: 1 },
-      { t: 9.2, value: 0 }
-    ]
-  }));
+    {
+      id: "pv-strike-glow",
+      type: "light",
+      kind: "torch",
+      from: 7.45,
+      to: 9.3,
+      x: 720,
+      y: 360,
+      radius: 320,
+      intensity: 0.48,
+      color: "#FF6B35",
+      speed: 1.5,
+      seed: 55
+    },
+    {
+      id: "pv-strike-embers",
+      type: "particles",
+      preset: "embers",
+      from: 7.45,
+      to: 9.3,
+      x: 720,
+      y: 480,
+      spreadX: 1080,
+      spreadY: 220,
+      count: 88,
+      speed: 240,
+      windX: -120,
+      size: 4.2,
+      color: "#FFD23F",
+      colorEnd: "#FF5A36",
+      seed: 56
+    }
+  ];
   return {
     id: "anime-pv-trailer",
     title: "Eclipse Protocol \u2014 Anime PV Trailer",
@@ -38644,90 +39090,360 @@ var DEFAULT_GAME_TRAILER_ASSETS = {
 function createIndieGameTrailerScene(assetOverrides, preset = "hd2d") {
   const assets = { ...DEFAULT_GAME_TRAILER_ASSETS, ...assetOverrides };
   const cathedralMotes = [
-    { x0: 420, y0: 560, x1: 495, y1: 190, r: 3.5, col: "#FFE49E", t0: 0.1 },
-    { x0: 560, y0: 590, x1: 635, y1: 210, r: 4.5, col: "#FFD23F", t0: 0.3 },
-    { x0: 710, y0: 520, x1: 790, y1: 165, r: 3, col: "#FFF5CC", t0: 0.2 },
-    { x0: 845, y0: 580, x1: 910, y1: 240, r: 4, col: "#FFB347", t0: 0.5 },
-    { x0: 340, y0: 540, x1: 385, y1: 260, r: 3.5, col: "#FF9E3D", t0: 0.6 },
-    { x0: 980, y0: 560, x1: 1030, y1: 220, r: 4.2, col: "#FFD23F", t0: 0.4 }
-  ].map((p, i) => ({
-    id: `cathedral-mote-${i}`,
-    type: "circle",
-    from: 0,
-    to: 4.65,
-    x: [
-      { t: p.t0, value: p.x0 },
-      { t: 4.6, value: p.x1, easing: "easeInOutCubic" }
-    ],
-    y: [
-      { t: p.t0, value: p.y0 },
-      { t: 4.6, value: p.y1, easing: "linear" }
-    ],
-    radius: p.r,
-    fill: p.col,
-    opacity: [
-      { t: 0, value: 0 },
-      { t: p.t0 + 0.4, value: 0.9, easing: "easeOutCubic" },
-      { t: 4.2, value: 0.75 },
-      { t: 4.6, value: 0 }
-    ]
-  }));
+    {
+      id: "cath-beam-1",
+      type: "light",
+      kind: "beam",
+      from: 0,
+      to: 4.65,
+      x: 690,
+      y: 88,
+      angle: 127,
+      sway: 10,
+      speed: 0.9,
+      radius: 340,
+      length: 760,
+      intensity: 0.46,
+      color: "#FFE6A0",
+      seed: 1
+    },
+    {
+      id: "cath-shadow",
+      type: "light",
+      kind: "shadow",
+      from: 0,
+      to: 4.65,
+      x: 640,
+      y: 370,
+      radius: 440,
+      sway: 350,
+      speed: 0.85,
+      intensity: 0.42,
+      seed: 2
+    },
+    {
+      id: "cath-torch-l",
+      type: "light",
+      kind: "torch",
+      from: 0,
+      to: 4.65,
+      x: 202,
+      y: 492,
+      radius: 215,
+      intensity: 0.6,
+      speed: 1.15,
+      seed: 1
+    },
+    {
+      id: "cath-torch-r",
+      type: "light",
+      kind: "torch",
+      from: 0,
+      to: 4.65,
+      x: 1086,
+      y: 496,
+      radius: 215,
+      intensity: 0.6,
+      speed: 1.05,
+      seed: 4
+    },
+    {
+      id: "cath-smoke-l",
+      type: "particles",
+      preset: "smoke",
+      from: 0,
+      to: 4.65,
+      x: 202,
+      y: 452,
+      spreadX: 32,
+      spreadY: 16,
+      count: 20,
+      speed: 62,
+      windX: 28,
+      size: 22,
+      color: "#2B222C",
+      seed: 11
+    },
+    {
+      id: "cath-smoke-r",
+      type: "particles",
+      preset: "smoke",
+      from: 0,
+      to: 4.65,
+      x: 1086,
+      y: 456,
+      spreadX: 32,
+      spreadY: 16,
+      count: 20,
+      speed: 62,
+      windX: -18,
+      size: 22,
+      color: "#2B222C",
+      seed: 12
+    },
+    {
+      id: "cath-fire-l",
+      type: "particles",
+      preset: "fire",
+      from: 0,
+      to: 4.65,
+      x: 202,
+      y: 488,
+      spreadX: 30,
+      spreadY: 10,
+      count: 34,
+      speed: 115,
+      windX: 10,
+      size: 12,
+      seed: 21
+    },
+    {
+      id: "cath-fire-ml",
+      type: "particles",
+      preset: "fire",
+      from: 0,
+      to: 4.65,
+      x: 342,
+      y: 472,
+      spreadX: 20,
+      spreadY: 8,
+      count: 20,
+      speed: 90,
+      windX: 8,
+      size: 8.5,
+      seed: 23
+    },
+    {
+      id: "cath-fire-mr",
+      type: "particles",
+      preset: "fire",
+      from: 0,
+      to: 4.65,
+      x: 940,
+      y: 472,
+      spreadX: 20,
+      spreadY: 8,
+      count: 20,
+      speed: 90,
+      windX: -8,
+      size: 8.5,
+      seed: 24
+    },
+    {
+      id: "cath-fire-r",
+      type: "particles",
+      preset: "fire",
+      from: 0,
+      to: 4.65,
+      x: 1086,
+      y: 492,
+      spreadX: 30,
+      spreadY: 10,
+      count: 34,
+      speed: 115,
+      windX: -10,
+      size: 12,
+      seed: 22
+    },
+    {
+      id: "cath-spores",
+      type: "particles",
+      preset: "spores",
+      from: 0,
+      to: 4.65,
+      x: 610,
+      y: 470,
+      spreadX: 980,
+      spreadY: 280,
+      count: 68,
+      speed: 44,
+      windX: 26,
+      size: 4.2,
+      color: "#FFF3C4",
+      colorEnd: "#FFD23F",
+      seed: 31
+    }
+  ];
   const bossSparks = [
-    { x0: 660, y0: 420, x1: 360, y1: 150, r: 5, col: "#FFD23F", t0: 4.65 },
-    { x0: 690, y0: 460, x1: 980, y1: 180, r: 4.5, col: "#FF5A36", t0: 4.7 },
-    { x0: 620, y0: 520, x1: 480, y1: 120, r: 4, col: "#FFF2B2", t0: 5.1 },
-    { x0: 740, y0: 500, x1: 890, y1: 110, r: 5.5, col: "#FF8C24", t0: 5.2 },
-    { x0: 540, y0: 560, x1: 290, y1: 210, r: 4, col: "#FFD23F", t0: 5.7 },
-    { x0: 780, y0: 440, x1: 1090, y1: 195, r: 5, col: "#FF4D6D", t0: 5.75 },
-    { x0: 640, y0: 480, x1: 590, y1: 130, r: 4.5, col: "#FFF7C4", t0: 6.2 }
-  ].map((p, i) => ({
-    id: `boss-spark-${i}`,
-    type: "circle",
-    from: 4.6,
-    to: 9.4,
-    x: [
-      { t: p.t0, value: p.x0 },
-      { t: Math.min(9.4, p.t0 + 3.2), value: p.x1, easing: "easeOutCubic" }
-    ],
-    y: [
-      { t: p.t0, value: p.y0 },
-      { t: Math.min(9.4, p.t0 + 3.2), value: p.y1, easing: "easeOutCubic" }
-    ],
-    radius: p.r,
-    fill: p.col,
-    opacity: [
-      { t: p.t0, value: 0 },
-      { t: p.t0 + 0.15, value: 1 },
-      { t: Math.min(9.4, p.t0 + 2.8), value: 0.15, easing: "easeOutCubic" }
-    ]
-  }));
+    {
+      id: "boss-shadow",
+      type: "light",
+      kind: "shadow",
+      from: 4.6,
+      to: 9.4,
+      x: 640,
+      y: 260,
+      radius: 480,
+      sway: 340,
+      speed: 1.1,
+      intensity: 0.44,
+      seed: 5
+    },
+    {
+      id: "boss-lava-glow",
+      type: "light",
+      kind: "torch",
+      from: 4.6,
+      to: 9.4,
+      x: 650,
+      y: 590,
+      radius: 440,
+      intensity: 0.56,
+      color: "#FF5A1F",
+      speed: 1.3,
+      seed: 6
+    },
+    {
+      id: "boss-sword-glow",
+      type: "light",
+      kind: "torch",
+      from: 4.6,
+      to: 9.4,
+      x: 990,
+      y: 96,
+      radius: 260,
+      intensity: 0.58,
+      color: "#FF8C24",
+      speed: 1.45,
+      seed: 7
+    },
+    {
+      id: "boss-smoke",
+      type: "particles",
+      preset: "smoke",
+      from: 4.6,
+      to: 9.4,
+      x: 640,
+      y: 590,
+      spreadX: 960,
+      spreadY: 80,
+      count: 34,
+      speed: 78,
+      windX: 38,
+      size: 30,
+      color: "#1F1418",
+      seed: 41
+    },
+    {
+      id: "boss-fire-l",
+      type: "particles",
+      preset: "fire",
+      from: 4.6,
+      to: 9.4,
+      x: 68,
+      y: 215,
+      spreadX: 46,
+      spreadY: 16,
+      count: 34,
+      speed: 145,
+      windX: 16,
+      size: 16,
+      seed: 42
+    },
+    {
+      id: "boss-fire-r",
+      type: "particles",
+      preset: "fire",
+      from: 4.6,
+      to: 9.4,
+      x: 1212,
+      y: 214,
+      spreadX: 46,
+      spreadY: 16,
+      count: 34,
+      speed: 145,
+      windX: -16,
+      size: 16,
+      seed: 43
+    },
+    {
+      id: "boss-fire-sword",
+      type: "particles",
+      preset: "fire",
+      from: 4.6,
+      to: 9.4,
+      x: 1020,
+      y: 78,
+      spreadX: 180,
+      spreadY: 32,
+      count: 36,
+      speed: 130,
+      windX: -28,
+      size: 12,
+      seed: 44
+    },
+    {
+      id: "boss-embers",
+      type: "particles",
+      preset: "embers",
+      from: 4.6,
+      to: 9.4,
+      x: 640,
+      y: 620,
+      spreadX: 1180,
+      spreadY: 160,
+      count: 105,
+      speed: 195,
+      windX: 64,
+      size: 4,
+      color: "#FFD23F",
+      colorEnd: "#FF4D29",
+      seed: 45
+    }
+  ];
   const citadelSpores = [
-    { x0: 210, y0: 540, x1: 310, y1: 180, r: 3.5, col: "#A5F3FC", t0: 9.4 },
-    { x0: 490, y0: 580, x1: 590, y1: 170, r: 4, col: "#C4B5FD", t0: 9.5 },
-    { x0: 790, y0: 520, x1: 860, y1: 150, r: 4.5, col: "#7DD3FC", t0: 9.6 },
-    { x0: 1040, y0: 560, x1: 1120, y1: 210, r: 3.5, col: "#E0E7FF", t0: 9.5 },
-    { x0: 360, y0: 480, x1: 420, y1: 140, r: 3.2, col: "#93C5FD", t0: 9.8 }
-  ].map((p, i) => ({
-    id: `citadel-spore-${i}`,
-    type: "circle",
-    from: 9.35,
-    to: 14,
-    x: [
-      { t: p.t0, value: p.x0 },
-      { t: 14, value: p.x1, easing: "easeInOutCubic" }
-    ],
-    y: [
-      { t: p.t0, value: p.y0 },
-      { t: 14, value: p.y1, easing: "linear" }
-    ],
-    radius: p.r,
-    fill: p.col,
-    opacity: [
-      { t: p.t0, value: 0 },
-      { t: p.t0 + 0.5, value: 0.9 },
-      { t: 13.8, value: 0.65 }
-    ]
-  }));
+    {
+      id: "citadel-aurora",
+      type: "light",
+      kind: "beam",
+      from: 9.35,
+      to: 14,
+      x: 520,
+      y: 40,
+      angle: 82,
+      sway: 14,
+      speed: 0.75,
+      radius: 420,
+      length: 560,
+      intensity: 0.3,
+      color: "#34D399",
+      seed: 8
+    },
+    {
+      id: "citadel-snow",
+      type: "particles",
+      preset: "snow",
+      from: 9.35,
+      to: 14,
+      x: 640,
+      y: 120,
+      spreadX: 1360,
+      spreadY: 360,
+      count: 92,
+      speed: 145,
+      windX: -95,
+      size: 3.4,
+      seed: 61
+    },
+    {
+      id: "citadel-arcane",
+      type: "particles",
+      preset: "spores",
+      from: 9.35,
+      to: 14,
+      x: 860,
+      y: 380,
+      spreadX: 520,
+      spreadY: 220,
+      count: 48,
+      speed: 52,
+      windX: 14,
+      size: 4.2,
+      color: "#A5F3FC",
+      colorEnd: "#C4B5FD",
+      seed: 62
+    }
+  ];
   return {
     id: "indie-game-trailer",
     title: "Ashen Crown \u2014 Indie Game Trailer",
@@ -39180,6 +39896,2137 @@ function createIndieGameTrailerScene(assetOverrides, preset = "hd2d") {
         width: 1280,
         height: 58,
         fill: "#050508"
+      }
+    ]
+  };
+}
+
+// dist/demos/flagshipReel.js
+var DEFAULT_FLAGSHIP_REEL_ASSETS = {
+  ...DEFAULT_GAME_TRAILER_ASSETS,
+  ...DEFAULT_ANIME_PV_ASSETS
+};
+function shaderTagPill(id, from, to, kicker, spec, accent) {
+  return {
+    id,
+    type: "group",
+    fixed: true,
+    from,
+    to,
+    x: 44,
+    y: 70,
+    opacity: [
+      { t: from, value: 0 },
+      { t: Math.min(to, from + 0.25), value: 1, easing: "easeOutCubic" },
+      { t: Math.max(from, to - 0.2), value: 1 },
+      { t: to, value: 0 }
+    ],
+    children: [
+      {
+        id: `${id}-bg`,
+        type: "card",
+        x: 0,
+        y: 0,
+        width: 472,
+        height: 38,
+        radius: 9,
+        fill: "rgba(10, 10, 16, 0.88)",
+        stroke: accent,
+        strokeWidth: 1.5
+      },
+      {
+        id: `${id}-dot`,
+        type: "circle",
+        x: 18,
+        y: 19,
+        radius: 4.5,
+        fill: accent
+      },
+      {
+        id: `${id}-kicker`,
+        type: "text",
+        x: 32,
+        y: 19,
+        text: kicker,
+        fontSize: 11.5,
+        fontWeight: 800,
+        fontFamily: "mono",
+        letterSpacing: 1.5,
+        color: accent,
+        align: "left",
+        baseline: "middle"
+      },
+      {
+        id: `${id}-spec`,
+        type: "text",
+        x: 138,
+        y: 19,
+        text: spec,
+        fontSize: 12.5,
+        fontWeight: 700,
+        fontFamily: "mono",
+        color: "#F8FAFC",
+        align: "left",
+        baseline: "middle"
+      }
+    ]
+  };
+}
+function createFlagshipReelScene(assetOverrides) {
+  const assets = { ...DEFAULT_FLAGSHIP_REEL_ASSETS, ...assetOverrides };
+  const act2LivingFx = [
+    // Sweeping diagonal stained-glass sunbeams
+    {
+      id: "reel-a2-beam-1",
+      type: "light",
+      kind: "beam",
+      from: 4.8,
+      to: 9.8,
+      x: 690,
+      y: 88,
+      angle: 127,
+      sway: 10,
+      speed: 0.9,
+      radius: 340,
+      length: 760,
+      intensity: 0.46,
+      color: "#FFE6A0",
+      seed: 1
+    },
+    {
+      id: "reel-a2-beam-2",
+      type: "light",
+      kind: "beam",
+      from: 4.8,
+      to: 9.8,
+      x: 745,
+      y: 112,
+      angle: 118,
+      sway: 7,
+      speed: 0.65,
+      radius: 210,
+      length: 700,
+      intensity: 0.34,
+      color: "#FFD23F",
+      seed: 3
+    },
+    // Moving atmospheric cloud shadow drifting across the stone floor & arches
+    {
+      id: "reel-a2-shadow",
+      type: "light",
+      kind: "shadow",
+      from: 4.8,
+      to: 9.8,
+      x: 640,
+      y: 370,
+      radius: 440,
+      sway: 360,
+      speed: 0.85,
+      intensity: 0.42,
+      seed: 2
+    },
+    // Flickering torch firelight pools anchored on the 4 visible stone braziers
+    {
+      id: "reel-a2-torch-l",
+      type: "light",
+      kind: "torch",
+      from: 4.8,
+      to: 9.8,
+      x: 202,
+      y: 492,
+      radius: 215,
+      intensity: 0.6,
+      speed: 1.15,
+      seed: 1
+    },
+    {
+      id: "reel-a2-torch-r",
+      type: "light",
+      kind: "torch",
+      from: 4.8,
+      to: 9.8,
+      x: 1086,
+      y: 496,
+      radius: 215,
+      intensity: 0.6,
+      speed: 1.05,
+      seed: 4
+    },
+    // Rising smoke plumes above foreground braziers
+    {
+      id: "reel-a2-smoke-l",
+      type: "particles",
+      preset: "smoke",
+      from: 4.8,
+      to: 9.8,
+      x: 202,
+      y: 452,
+      spreadX: 32,
+      spreadY: 16,
+      count: 20,
+      speed: 62,
+      windX: 28,
+      size: 22,
+      color: "#2B222C",
+      seed: 11
+    },
+    {
+      id: "reel-a2-smoke-r",
+      type: "particles",
+      preset: "smoke",
+      from: 4.8,
+      to: 9.8,
+      x: 1086,
+      y: 456,
+      spreadX: 32,
+      spreadY: 16,
+      count: 20,
+      speed: 62,
+      windX: -18,
+      size: 22,
+      color: "#2B222C",
+      seed: 12
+    },
+    // Billowing flames anchored directly inside all 4 stone brazier bowls
+    {
+      id: "reel-a2-fire-l",
+      type: "particles",
+      preset: "fire",
+      from: 4.8,
+      to: 9.8,
+      x: 202,
+      y: 488,
+      spreadX: 30,
+      spreadY: 10,
+      count: 34,
+      speed: 115,
+      windX: 10,
+      size: 12,
+      seed: 21
+    },
+    {
+      id: "reel-a2-fire-ml",
+      type: "particles",
+      preset: "fire",
+      from: 4.8,
+      to: 9.8,
+      x: 342,
+      y: 472,
+      spreadX: 20,
+      spreadY: 8,
+      count: 20,
+      speed: 90,
+      windX: 8,
+      size: 8.5,
+      seed: 23
+    },
+    {
+      id: "reel-a2-fire-mr",
+      type: "particles",
+      preset: "fire",
+      from: 4.8,
+      to: 9.8,
+      x: 940,
+      y: 472,
+      spreadX: 20,
+      spreadY: 8,
+      count: 20,
+      speed: 90,
+      windX: -8,
+      size: 8.5,
+      seed: 24
+    },
+    {
+      id: "reel-a2-fire-r",
+      type: "particles",
+      preset: "fire",
+      from: 4.8,
+      to: 9.8,
+      x: 1086,
+      y: 492,
+      spreadX: 30,
+      spreadY: 10,
+      count: 34,
+      speed: 115,
+      windX: -10,
+      size: 12,
+      seed: 22
+    },
+    // Drifting golden dust spores + torch sparks across the cathedral sunbeams
+    {
+      id: "reel-a2-spores",
+      type: "particles",
+      preset: "spores",
+      from: 4.8,
+      to: 9.8,
+      x: 610,
+      y: 470,
+      spreadX: 980,
+      spreadY: 280,
+      count: 68,
+      speed: 44,
+      windX: 26,
+      size: 4.2,
+      color: "#FFF3C4",
+      colorEnd: "#FFD23F",
+      seed: 31
+    }
+  ];
+  const act3LivingFx = [
+    {
+      id: "reel-a3-shadow",
+      type: "light",
+      kind: "shadow",
+      from: 9.8,
+      to: 15.2,
+      x: 640,
+      y: 260,
+      radius: 480,
+      sway: 340,
+      speed: 1.1,
+      intensity: 0.44,
+      seed: 5
+    },
+    {
+      id: "reel-a3-lava-glow",
+      type: "light",
+      kind: "torch",
+      from: 9.8,
+      to: 15.2,
+      x: 650,
+      y: 590,
+      radius: 440,
+      intensity: 0.56,
+      color: "#FF5A1F",
+      speed: 1.3,
+      seed: 6
+    },
+    {
+      id: "reel-a3-sword-glow",
+      type: "light",
+      kind: "torch",
+      from: 9.8,
+      to: 15.2,
+      x: 990,
+      y: 96,
+      radius: 260,
+      intensity: 0.58,
+      color: "#FF8C24",
+      speed: 1.45,
+      seed: 7
+    },
+    {
+      id: "reel-a3-smoke",
+      type: "particles",
+      preset: "smoke",
+      from: 9.8,
+      to: 15.2,
+      x: 640,
+      y: 590,
+      spreadX: 960,
+      spreadY: 80,
+      count: 34,
+      speed: 78,
+      windX: 38,
+      size: 30,
+      color: "#1F1418",
+      seed: 41
+    },
+    {
+      id: "reel-a3-fire-l",
+      type: "particles",
+      preset: "fire",
+      from: 9.8,
+      to: 15.2,
+      x: 68,
+      y: 215,
+      spreadX: 46,
+      spreadY: 16,
+      count: 34,
+      speed: 145,
+      windX: 16,
+      size: 16,
+      seed: 42
+    },
+    {
+      id: "reel-a3-fire-r",
+      type: "particles",
+      preset: "fire",
+      from: 9.8,
+      to: 15.2,
+      x: 1212,
+      y: 214,
+      spreadX: 46,
+      spreadY: 16,
+      count: 34,
+      speed: 145,
+      windX: -16,
+      size: 16,
+      seed: 43
+    },
+    {
+      id: "reel-a3-fire-sword",
+      type: "particles",
+      preset: "fire",
+      from: 9.8,
+      to: 15.2,
+      x: 1020,
+      y: 78,
+      spreadX: 180,
+      spreadY: 32,
+      count: 36,
+      speed: 130,
+      windX: -28,
+      size: 12,
+      seed: 44
+    },
+    {
+      id: "reel-a3-embers",
+      type: "particles",
+      preset: "embers",
+      from: 9.8,
+      to: 15.2,
+      x: 640,
+      y: 620,
+      spreadX: 1180,
+      spreadY: 160,
+      count: 105,
+      speed: 195,
+      windX: 64,
+      size: 4,
+      color: "#FFD23F",
+      colorEnd: "#FF4D29",
+      seed: 45
+    }
+  ];
+  const act4LivingFx = [
+    {
+      id: "reel-a4-glow",
+      type: "light",
+      kind: "torch",
+      from: 15.74,
+      to: 18.4,
+      x: 640,
+      y: 340,
+      radius: 360,
+      intensity: 0.52,
+      color: "#38BDF8",
+      speed: 1.6,
+      seed: 51
+    },
+    {
+      id: "reel-a4-mist",
+      type: "particles",
+      preset: "smoke",
+      from: 15.74,
+      to: 18.4,
+      x: 640,
+      y: 650,
+      spreadX: 1120,
+      spreadY: 70,
+      count: 32,
+      speed: 45,
+      windX: -40,
+      size: 32,
+      color: "#111827",
+      seed: 52
+    },
+    {
+      id: "reel-a4-aura",
+      type: "particles",
+      preset: "aura",
+      from: 15.74,
+      to: 18.4,
+      x: 640,
+      y: 590,
+      spreadX: 460,
+      spreadY: 160,
+      count: 92,
+      speed: 380,
+      size: 28,
+      color: "#38BDF8",
+      colorEnd: "#818CF8",
+      seed: 53
+    },
+    {
+      id: "reel-a4-sparks",
+      type: "particles",
+      preset: "embers",
+      from: 18.4,
+      to: 20.8,
+      x: 640,
+      y: 540,
+      spreadX: 1080,
+      spreadY: 220,
+      count: 72,
+      speed: 220,
+      windX: -95,
+      size: 3.8,
+      color: "#FFE49E",
+      colorEnd: "#FB7185",
+      seed: 54
+    }
+  ];
+  const act6CitadelFx = [
+    {
+      id: "reel-a6-snow",
+      type: "particles",
+      preset: "snow",
+      from: 26.2,
+      to: 26.92,
+      x: 640,
+      y: 120,
+      spreadX: 1360,
+      spreadY: 360,
+      count: 95,
+      speed: 170,
+      windX: -120,
+      size: 3.6,
+      seed: 61
+    }
+  ];
+  return {
+    id: "motion-flagship-reel",
+    title: "Bebou Motion \u2014 30s Multi-Scene Flagship Reel",
+    description: "30s flagship showcase spanning 6 acts: declarative TOML, HD-2D diorama, 16-bit PVM CRT, live combined shaders (hd2d+crt16, manhwa+anamorphic, cel90s+tiltShift), light-mode Apple-Bento web UI with 180 fps telemetry, and closing lockup.",
+    width: 1280,
+    height: 720,
+    fps: 60,
+    duration: 30,
+    background: "#09090D",
+    shutterAngle: 170,
+    shader: { preset: "studio" },
+    shaderCues: [
+      { start: 0, preset: "studio", background: "#09090D", label: "Act 1 \xB7 Declarative TOML (studio)" },
+      {
+        start: 4.8,
+        preset: "hd2d",
+        godRays: 0.78,
+        dof: 0.68,
+        bloom: 0.6,
+        background: "#08070C",
+        label: "Act 2 \xB7 Indie Game (hd2d)"
+      },
+      {
+        start: 9.8,
+        preset: "crt16",
+        crtMask: 0.8,
+        scanlines: 0.76,
+        background: "#08070C",
+        label: "Act 3a \xB7 16-Bit PVM (crt16)"
+      },
+      {
+        start: 12.2,
+        presets: ["hd2d", "crt16"],
+        godRays: 0.72,
+        crtMask: 0.74,
+        scanlines: 0.64,
+        background: "#08070C",
+        label: "Act 3b \xB7 Combined (hd2d + crt16)"
+      },
+      {
+        start: 15.2,
+        presets: ["manhwa", "anamorphic"],
+        background: "#050508",
+        label: "Act 4a \xB7 Korean PV (manhwa + anamorphic)"
+      },
+      {
+        start: 18.4,
+        presets: ["cel90s", "tiltShift"],
+        background: "#050508",
+        label: "Act 4b \xB7 90s Cel OVA (cel90s + tiltShift)"
+      },
+      {
+        start: 20.8,
+        preset: "cinema",
+        dof: 0.26,
+        bloom: 0.14,
+        grain: 0.04,
+        background: "#F5F5F7",
+        label: "Act 5 \xB7 Web Bento UI & Benchmarks (cinema 3D)"
+      },
+      {
+        start: 26.2,
+        presets: ["hd2d", "retro"],
+        background: "#08070C",
+        label: "Act 6a \xB7 Montage (hd2d + retro)"
+      },
+      {
+        start: 26.9,
+        presets: ["manhwa", "olympus"],
+        background: "#050508",
+        label: "Act 6b \xB7 Montage (manhwa + olympus)"
+      },
+      {
+        start: 27.6,
+        preset: "cinema",
+        dof: 0.22,
+        bloom: 0.24,
+        background: "#09090D",
+        label: "Act 6c \xB7 motion.bebou.app Lockup (cinema)"
+      }
+    ],
+    assets,
+    camera: [
+      // Act 1: Crisp studio opening push-in toward TOML card
+      { t: 0, x: 640, y: 360, zoom: 1.06, focusBlur: 0.35 },
+      { t: 0.9, x: 640, y: 360, zoom: 1, focusBlur: 0, easing: "easeOutCubic" },
+      { t: 3.6, x: 640, y: 360, zoom: 1 },
+      { t: 4.75, x: 890, y: 345, zoom: 1.38, easing: "easeInOutCubic" },
+      // Act 2: HD-2D Cathedral rack-focus dolly
+      { t: 4.82, x: 590, y: 376, zoom: 1.24, focusBlur: 0.65, focusX: 0.48, focusY: 0.62, easing: "linear" },
+      { t: 6.1, x: 635, y: 360, zoom: 1.06, focusBlur: 0, focusX: 0.52, focusY: 0.6, easing: "easeOutCubic" },
+      { t: 9.75, x: 662, y: 348, zoom: 1.18, focusBlur: 0, focusX: 0.56, focusY: 0.55, easing: "easeInOutCubic" },
+      // Act 3: Boss Arena (CRT -> impact jolt into HD-2D + CRT combined)
+      { t: 9.82, x: 650, y: 362, zoom: 1.18, easing: "linear" },
+      { t: 10.4, x: 640, y: 360, zoom: 1.05, easing: "springSnappy" },
+      { t: 12.15, x: 660, y: 356, zoom: 1.12, easing: "easeInOutCubic" },
+      { t: 12.26, x: 682, y: 346, zoom: 1.24, easing: "easeOutExpo" },
+      { t: 12.75, x: 648, y: 356, zoom: 1.08, easing: "springSnappy" },
+      { t: 15.15, x: 668, y: 348, zoom: 1.17, easing: "easeInOutCubic" },
+      // Act 4: OVA beat card -> explosive Manhwa whip-zoom -> 90s Cel Mecha & Underworld
+      { t: 15.2, x: 640, y: 360, zoom: 1, easing: "linear" },
+      { t: 15.72, x: 640, y: 360, zoom: 1, easing: "linear" },
+      { t: 15.76, x: 640, y: 215, zoom: 1.68, easing: "linear" },
+      { t: 16.5, x: 640, y: 354, zoom: 1.04, easing: "springSnappy" },
+      { t: 18.35, x: 640, y: 332, zoom: 1.15, easing: "easeInOutCubic" },
+      // 90s Mecha low-angle pan + Underworld spear strike
+      { t: 18.42, x: 640, y: 405, zoom: 1.16, easing: "linear" },
+      { t: 19.58, x: 640, y: 325, zoom: 1.04, easing: "easeOutCubic" },
+      { t: 19.62, x: 575, y: 366, zoom: 1.22, easing: "linear" },
+      { t: 20.75, x: 675, y: 346, zoom: 1.08, easing: "springSnappy" },
+      // Act 5: Light-mode Apple-Bento Web UI with 3D WebGPU perspective banking!
+      { t: 20.82, x: 640, y: 360, zoom: 1.08, tiltY: -9, tiltX: 4, focusBlur: 0.4, easing: "linear" },
+      { t: 21.85, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, easing: "springGentle" },
+      { t: 22.9, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0 },
+      // Subtle 3D bank right toward the interactive 4K selector & benchmark bars
+      { t: 23.75, x: 830, y: 270, zoom: 1.24, tiltY: 7, tiltX: -2.5, easing: "spring" },
+      { t: 25, x: 780, y: 325, zoom: 1.18, tiltY: 5, tiltX: -1.5, easing: "easeInOutCubic" },
+      { t: 26.12, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, easing: "springGentle" },
+      // Act 6: High-impact montage + clean lockup
+      { t: 26.22, x: 660, y: 350, zoom: 1.18, tiltY: 0, tiltX: 0, easing: "linear" },
+      { t: 26.88, x: 635, y: 360, zoom: 1.06, easing: "easeOutCubic" },
+      { t: 26.92, x: 585, y: 362, zoom: 1.22, easing: "linear" },
+      { t: 27.58, x: 660, y: 350, zoom: 1.08, easing: "easeOutCubic" },
+      { t: 27.64, x: 640, y: 360, zoom: 1.08, focusBlur: 0.4, easing: "linear" },
+      { t: 28.5, x: 640, y: 360, zoom: 1, focusBlur: 0, easing: "easeOutCubic" },
+      { t: 30, x: 640, y: 360, zoom: 1, focusBlur: 0 }
+    ],
+    layers: [
+      // =========================================================================
+      // ACT 1 (0.0s – 4.8s): COLD OPEN — ONE TOML FILE, ANY SHADER STACK
+      // =========================================================================
+      {
+        id: "act1-bg",
+        type: "rect",
+        from: 0,
+        to: 4.82,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fill: "#09090D"
+      },
+      {
+        id: "act1-grid",
+        type: "grid",
+        from: 0,
+        to: 4.82,
+        spacing: 48,
+        color: "#171722",
+        variant: "lines",
+        lineWidth: 1
+      },
+      {
+        id: "act1-badge",
+        type: "badge",
+        from: 0.15,
+        to: 4.8,
+        x: 74,
+        y: 132,
+        text: "BEBOU MOTION \xB7 WEBGPU ENGINE",
+        fill: "#FFD23F",
+        color: "#2B1A10",
+        dotColor: "#C42C61",
+        fontSize: 13,
+        fontWeight: 800,
+        opacity: springTo(0.15, 0, 1, { duration: 0.35 })
+      },
+      {
+        id: "act1-h1-a",
+        type: "text",
+        from: 0.35,
+        to: 4.8,
+        x: 74,
+        y: 204,
+        text: "ONE TOML FILE.",
+        fontSize: 54,
+        fontWeight: 900,
+        letterSpacing: -1.6,
+        color: "#FFFFFF",
+        stagger: "word",
+        staggerDelay: 0.08
+      },
+      {
+        id: "act1-h1-b",
+        type: "text",
+        from: 0.72,
+        to: 4.8,
+        x: 74,
+        y: 270,
+        text: "ANY SHADER STACK.",
+        fontSize: 54,
+        fontWeight: 900,
+        letterSpacing: -1.6,
+        color: "#FFD23F",
+        stagger: "word",
+        staggerDelay: 0.08
+      },
+      {
+        id: "act1-sub",
+        type: "text",
+        from: 1.15,
+        to: 4.8,
+        x: 74,
+        y: 356,
+        text: "Indie game trailers, anime PVs & bento web UIs \u2014",
+        fontSize: 20,
+        fontWeight: 600,
+        color: "#CBD5E1",
+        opacity: springTo(1.15, 0, 1, { duration: 0.4 })
+      },
+      {
+        id: "act1-sub2",
+        type: "text",
+        from: 1.35,
+        to: 4.8,
+        x: 74,
+        y: 386,
+        text: "rendered live on WebGPU or exported at 180 fps.",
+        fontSize: 20,
+        fontWeight: 600,
+        color: "#94A3B8",
+        opacity: springTo(1.35, 0, 1, { duration: 0.4 })
+      },
+      {
+        id: "act1-stat-1",
+        type: "badge",
+        from: 1.75,
+        to: 4.8,
+        x: 74,
+        y: 462,
+        text: "0 KB video files",
+        fill: "#181822",
+        color: "#F8FAFC",
+        stroke: "#2E2E3E",
+        dotColor: "#5CCB93",
+        fontSize: 14,
+        opacity: springTo(1.75, 0, 1, { duration: 0.35 })
+      },
+      {
+        id: "act1-stat-2",
+        type: "badge",
+        from: 1.95,
+        to: 4.8,
+        x: 244,
+        y: 462,
+        text: "60\u2013340 Hz VSync",
+        fill: "#181822",
+        color: "#F8FAFC",
+        stroke: "#2E2E3E",
+        dotColor: "#FFD23F",
+        fontSize: 14,
+        opacity: springTo(1.95, 0, 1, { duration: 0.35 })
+      },
+      {
+        id: "act1-stat-3",
+        type: "badge",
+        from: 2.15,
+        to: 4.8,
+        x: 428,
+        y: 462,
+        text: "720p / 1080p / 4K",
+        fill: "#181822",
+        color: "#F8FAFC",
+        stroke: "#2E2E3E",
+        dotColor: "#FF7EA7",
+        fontSize: 14,
+        opacity: springTo(2.15, 0, 1, { duration: 0.35 })
+      },
+      {
+        id: "act1-code",
+        type: "code",
+        from: 0.55,
+        to: 4.82,
+        x: 654,
+        y: springTo(0.55, 194, 152, { easing: "springSnappy" }),
+        width: 554,
+        height: 410,
+        radius: 16,
+        theme: "dark",
+        fontSize: 15,
+        title: "flagship.toml \u2014 6 acts, combined shaders",
+        showDots: true,
+        shadow: { color: "rgba(0, 0, 0, 0.45)", blur: 36, offsetY: 16 },
+        lines: [
+          'id = "motion-flagship-reel"',
+          "duration = 30.0",
+          "",
+          "[[shaderCues]]",
+          "start = 4.8",
+          'preset = "hd2d"         # Game diorama',
+          "",
+          "[[shaderCues]]",
+          "start = 12.2",
+          'presets = ["hd2d", "crt16"]  # Stack!',
+          "",
+          "[[shaderCues]]",
+          "start = 15.2",
+          'presets = ["manhwa", "anamorphic"]'
+        ],
+        visibleChars: [
+          { t: 0.65, value: 0 },
+          { t: 3.1, value: 360, easing: "easeOutCubic" }
+        ],
+        highlightLine: [
+          { t: 1.2, value: 6 },
+          { t: 2.4, value: 10 },
+          { t: 3.4, value: 14 }
+        ]
+      },
+      // =========================================================================
+      // ACT 2 (4.8s – 9.8s): INDIE GAME TRAILER — HD-2D DIORAMA
+      // =========================================================================
+      {
+        id: "act2-cathedral",
+        type: "media",
+        from: 4.8,
+        to: 9.82,
+        assetId: "game-cathedral",
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fit: "cover",
+        radius: 0
+      },
+      ...act2LivingFx,
+      {
+        id: "act2-caption",
+        type: "group",
+        fixed: true,
+        from: 5.25,
+        to: 9.35,
+        x: 640,
+        y: 238,
+        opacity: [
+          { t: 5.25, value: 0 },
+          { t: 5.75, value: 1, easing: "easeOutCubic" },
+          { t: 8.9, value: 1 },
+          { t: 9.35, value: 0, easing: "easeInOutCubic" }
+        ],
+        children: [
+          {
+            id: "act2-scrim",
+            type: "card",
+            x: -380,
+            y: -46,
+            width: 760,
+            height: 92,
+            radius: 10,
+            fill: "rgba(8, 7, 14, 0.68)"
+          },
+          {
+            id: "act2-kicker",
+            type: "text",
+            x: 0,
+            y: -20,
+            text: "INDIE GAME TRAILERS \xB7 STEAM READY",
+            fontSize: 15,
+            fontWeight: 800,
+            letterSpacing: 4,
+            color: "#FFD23F",
+            align: "center",
+            baseline: "middle"
+          },
+          {
+            id: "act2-title",
+            type: "text",
+            x: 0,
+            y: 18,
+            text: "HD-2D DIORAMA & GOD RAYS",
+            fontSize: 38,
+            fontWeight: 900,
+            letterSpacing: 3.5,
+            color: "#FFF9EB",
+            align: "center",
+            baseline: "middle"
+          }
+        ]
+      },
+      shaderTagPill("tag-act2", 5, 9.75, "SHADER", 'preset = "hd2d"  (tiltShift + godRays)', "#FFD23F"),
+      // =========================================================================
+      // ACT 3 (9.8s – 15.2s): 16-BIT CRT -> LIVE COMBINED `["hd2d", "crt16"]`
+      // =========================================================================
+      {
+        id: "act3-boss",
+        type: "media",
+        from: 9.8,
+        to: 15.22,
+        assetId: "game-boss",
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fit: "cover",
+        radius: 0
+      },
+      {
+        id: "act3-slash",
+        type: "path",
+        from: 12,
+        to: 12.7,
+        d: "M 490 248 Q 775 210 810 448 Q 720 512 555 496",
+        stroke: "#FFF6B8",
+        strokeWidth: 8,
+        draw: [
+          { t: 12, value: 0 },
+          { t: 12.26, value: 1, easing: "easeOutExpo" }
+        ],
+        opacity: [
+          { t: 12, value: 0 },
+          { t: 12.16, value: 1 },
+          { t: 12.7, value: 0, easing: "easeOutCubic" }
+        ]
+      },
+      ...act3LivingFx,
+      // Top-right banner flipping when presets stack live at t=12.2s (leaves top-left clear for shader pill)
+      {
+        id: "act3-banner-a",
+        type: "text",
+        fixed: true,
+        from: 10,
+        to: 12.18,
+        x: 1236,
+        y: 89,
+        text: "CALIBRATED 16-BIT SONY PVM CRT",
+        fontSize: 16,
+        fontWeight: 900,
+        letterSpacing: 3,
+        color: "#FFF6E0",
+        align: "right",
+        baseline: "middle"
+      },
+      {
+        id: "act3-banner-b",
+        type: "group",
+        fixed: true,
+        from: 12.2,
+        to: 15.1,
+        x: 966,
+        y: 89,
+        opacity: [
+          { t: 12.2, value: 0 },
+          { t: 12.42, value: 1, easing: "springSnappy" },
+          { t: 14.9, value: 1 },
+          { t: 15.1, value: 0 }
+        ],
+        children: [
+          {
+            id: "act3-b-bg",
+            type: "card",
+            x: -270,
+            y: -19,
+            width: 540,
+            height: 38,
+            radius: 9,
+            fill: "rgba(10, 10, 16, 0.88)",
+            stroke: "#FFD23F",
+            strokeWidth: 1.5
+          },
+          {
+            id: "act3-b-txt",
+            type: "text",
+            x: 0,
+            y: 1,
+            text: "LIVE STACKED: HD-2D + 16-BIT CRT SCANLINES",
+            fontSize: 14.5,
+            fontWeight: 900,
+            letterSpacing: 2.2,
+            color: "#FFD23F",
+            align: "center",
+            baseline: "middle"
+          }
+        ]
+      },
+      // Boss HP HUD centered cleanly along the bottom above letterbox (zero overlap)
+      {
+        id: "act3-hp",
+        type: "group",
+        fixed: true,
+        from: 10,
+        to: 15.15,
+        x: 640,
+        y: 626,
+        children: [
+          {
+            id: "act3-hp-name",
+            type: "text",
+            x: -290,
+            y: -18,
+            text: "SOLARIS, HOLLOW WARDEN",
+            fontSize: 12.5,
+            fontWeight: 800,
+            letterSpacing: 2.2,
+            color: "#FFF5DF",
+            align: "left",
+            baseline: "middle"
+          },
+          {
+            id: "act3-hp-bg",
+            type: "rect",
+            x: -290,
+            y: -4,
+            width: 580,
+            height: 14,
+            radius: 3,
+            fill: "rgba(12, 10, 18, 0.9)",
+            stroke: "#C8A45D",
+            strokeWidth: 1.5
+          },
+          {
+            id: "act3-hp-trail",
+            type: "rect",
+            x: -288,
+            y: -2,
+            width: [
+              { t: 10, value: 496 },
+              { t: 12.55, value: 496 },
+              { t: 13.5, value: 265, easing: "easeOutCubic" }
+            ],
+            height: 10,
+            radius: 2,
+            fill: "#FFD23F"
+          },
+          {
+            id: "act3-hp-fill",
+            type: "rect",
+            x: -288,
+            y: -2,
+            width: [
+              { t: 10, value: 496 },
+              { t: 12.22, value: 496 },
+              { t: 12.48, value: 265, easing: "easeOutExpo" }
+            ],
+            height: 10,
+            radius: 2,
+            fill: "#D92648"
+          }
+        ]
+      },
+      shaderTagPill("tag-act3a", 9.85, 12.18, "SHADER", 'preset = "crt16"  (PVM + 240p)', "#FF7EA7"),
+      shaderTagPill("tag-act3b", 12.2, 15.18, "COMBINED", 'presets = ["hd2d", "crt16"]', "#FFD23F"),
+      // =========================================================================
+      // ACT 4 (15.2s – 20.8s): KOREAN MANHWA + 90S ANIME PV (COMBINED PRESETS)
+      // =========================================================================
+      {
+        id: "act4-beat",
+        type: "group",
+        fixed: true,
+        from: 15.2,
+        to: 15.74,
+        x: 0,
+        y: 0,
+        children: [
+          { id: "a4b-bg", type: "rect", x: 0, y: 0, width: 1280, height: 720, fill: "#050508" },
+          {
+            id: "a4b-k",
+            type: "text",
+            x: 132,
+            y: 264,
+            text: "ANIME & KOREAN MANHWA PVS",
+            fontSize: 20,
+            fontWeight: 900,
+            letterSpacing: 5.5,
+            color: "#38BDF8",
+            align: "left",
+            baseline: "middle"
+          },
+          {
+            id: "a4b-t",
+            type: "text",
+            x: 130,
+            y: 350,
+            text: "STACK ANY LOOK.",
+            fontSize: 78,
+            fontWeight: 900,
+            letterSpacing: 4,
+            color: "#FFFFFF",
+            align: "left",
+            baseline: "middle"
+          },
+          { id: "a4b-r", type: "rect", x: 132, y: 416, width: 320, height: 4, fill: "#38BDF8" }
+        ]
+      },
+      {
+        id: "act4-awakening",
+        type: "media",
+        from: 15.74,
+        to: 18.42,
+        assetId: "anime-awakening",
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fit: "cover",
+        radius: 0
+      },
+      ...act4LivingFx,
+      shaderTagPill("tag-act4a", 15.78, 18.38, "COMBINED", 'presets = ["manhwa", "anamorphic"]', "#38BDF8"),
+      {
+        id: "act4-mecha",
+        type: "media",
+        from: 18.4,
+        to: 19.62,
+        assetId: "anime-mecha",
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fit: "cover",
+        radius: 0
+      },
+      {
+        id: "act4-underworld",
+        type: "media",
+        from: 19.6,
+        to: 20.82,
+        assetId: "anime-underworld",
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fit: "cover",
+        radius: 0
+      },
+      {
+        id: "act4-speedline",
+        type: "path",
+        fixed: true,
+        from: 19.6,
+        to: 20.1,
+        d: "M 1180 140 L 220 510",
+        stroke: "#FFF7C4",
+        strokeWidth: 5,
+        draw: [
+          { t: 19.6, value: 0 },
+          { t: 19.86, value: 1, easing: "easeOutExpo" }
+        ],
+        opacity: [
+          { t: 19.6, value: 0.92 },
+          { t: 20.1, value: 0, easing: "easeOutCubic" }
+        ]
+      },
+      shaderTagPill("tag-act4b", 18.44, 20.76, "COMBINED", 'presets = ["cel90s", "tiltShift"]', "#FB7185"),
+      // Cinematic 2.39:1 letterbox bars strictly during Game & Anime Acts (4.8s..20.8s)
+      {
+        id: "reel-bar-top",
+        type: "rect",
+        fixed: true,
+        from: 4.8,
+        to: 20.8,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 54,
+        fill: "#050508"
+      },
+      {
+        id: "reel-bar-bottom",
+        type: "rect",
+        fixed: true,
+        from: 4.8,
+        to: 20.8,
+        x: 0,
+        y: 666,
+        width: 1280,
+        height: 54,
+        fill: "#050508"
+      },
+      // =========================================================================
+      // ACT 5 (20.8s – 26.2s): TRADITIONAL WEB DEV APPLE-BENTO UI & PERFORMANCE
+      // =========================================================================
+      {
+        id: "act5-bg",
+        type: "rect",
+        from: 20.8,
+        to: 26.22,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fill: "#F5F5F7"
+      },
+      {
+        id: "act5-grid",
+        type: "grid",
+        from: 20.8,
+        to: 26.22,
+        spacing: 40,
+        color: "#E6E6EC",
+        variant: "lines",
+        lineWidth: 1
+      },
+      {
+        id: "act5-hdr-title",
+        type: "text",
+        from: 20.92,
+        to: 26.2,
+        x: 68,
+        y: 44,
+        text: "Web Dev Bento UI & Real-Time GPU Performance",
+        fontSize: 30,
+        fontWeight: 800,
+        letterSpacing: -0.9,
+        color: "#18181B",
+        stagger: "word",
+        staggerDelay: 0.04
+      },
+      {
+        id: "act5-hdr-badge",
+        type: "badge",
+        from: 21.1,
+        to: 26.2,
+        x: 966,
+        y: 48,
+        text: "60\u2013340 Hz VSync \xB7 0 KB Video",
+        fill: "#18181B",
+        color: "#FFFFFF",
+        dotColor: "#FFD23F",
+        fontSize: 13
+      },
+      // BENTO ROW 1, CARD 1: Solid near-black payoff anchor (#1D1D1F) — 180 fps MP4 export
+      {
+        id: "bento-c1",
+        type: "card",
+        from: 21,
+        to: 26.2,
+        x: 68,
+        y: springTo(21, 144, 108, { easing: "springSnappy" }),
+        width: 370,
+        height: 206,
+        radius: 20,
+        fill: "#1D1D1F",
+        shadow: { color: "rgba(15, 23, 42, 0.14)", blur: 28, offsetY: 12 }
+      },
+      {
+        id: "bento-c1-k",
+        type: "text",
+        from: 21.15,
+        to: 26.2,
+        x: 96,
+        y: 136,
+        text: "HARDWARE H.264 EXPORT",
+        fontSize: 12,
+        fontWeight: 700,
+        fontFamily: "mono",
+        letterSpacing: 1.5,
+        color: "#A1A1AA"
+      },
+      {
+        id: "bento-c1-num",
+        type: "counter",
+        from: 21.2,
+        to: 26.2,
+        x: 96,
+        y: 170,
+        value: [
+          { t: 21.2, value: 0 },
+          { t: 22.35, value: 180, easing: "easeOutExpo" }
+        ],
+        suffix: " fps",
+        decimals: 0,
+        fontSize: 56,
+        fontWeight: 900,
+        color: "#FFD23F",
+        letterSpacing: -1.8
+      },
+      {
+        id: "bento-c1-sub",
+        type: "text",
+        from: 21.35,
+        to: 26.2,
+        x: 96,
+        y: 254,
+        text: "WebGPU + WebCodecs \xB7 14s trailer in 4.6s",
+        fontSize: 14,
+        fontWeight: 500,
+        color: "#D4D4D8"
+      },
+      {
+        id: "bento-c1-tag",
+        type: "text",
+        from: 21.45,
+        to: 26.2,
+        x: 96,
+        y: 280,
+        text: "12\xD7 faster than headless browser renderers",
+        fontSize: 13,
+        fontWeight: 600,
+        color: "#5CCB93"
+      },
+      // BENTO ROW 1, CARD 2: Pure white (#FFFFFF) — 0 KB video + live GPU submit sparkline
+      {
+        id: "bento-c2",
+        type: "card",
+        from: 21.12,
+        to: 26.2,
+        x: 454,
+        y: springTo(21.12, 144, 108, { easing: "springSnappy" }),
+        width: 370,
+        height: 206,
+        radius: 20,
+        fill: "#FFFFFF",
+        stroke: "#E4E4E7",
+        shadow: { color: "rgba(15, 23, 42, 0.05)", blur: 20, offsetY: 8 }
+      },
+      {
+        id: "bento-c2-k",
+        type: "text",
+        from: 21.25,
+        to: 26.2,
+        x: 482,
+        y: 136,
+        text: "LIVE GPU FRAME SUBMIT",
+        fontSize: 12,
+        fontWeight: 700,
+        fontFamily: "mono",
+        letterSpacing: 1.5,
+        color: "#71717A"
+      },
+      {
+        id: "bento-c2-num",
+        type: "text",
+        from: 21.3,
+        to: 26.2,
+        x: 482,
+        y: 168,
+        text: "0.3 ms",
+        fontSize: 48,
+        fontWeight: 900,
+        color: "#18181B",
+        letterSpacing: -1.5
+      },
+      {
+        id: "bento-c2-pill",
+        type: "badge",
+        from: 21.4,
+        to: 26.2,
+        x: 668,
+        y: 176,
+        text: "0 KB video",
+        fill: "#F5F5F7",
+        color: "#17754A",
+        dotColor: "#17754A",
+        fontSize: 13
+      },
+      {
+        id: "bento-c2-spark",
+        type: "sparkline",
+        from: 21.45,
+        to: 26.2,
+        x: 482,
+        y: 234,
+        width: 314,
+        height: 58,
+        values: [0.34, 0.31, 0.28, 0.33, 0.29, 0.3, 0.27, 0.32, 0.28, 0.29, 0.3, 0.28],
+        stroke: "#17754A",
+        strokeWidth: 2.5,
+        fillTop: "rgba(23, 117, 74, 0.16)",
+        fillBottom: "rgba(23, 117, 74, 0.0)",
+        showEndDot: true,
+        draw: [
+          { t: 21.45, value: 0 },
+          { t: 22.8, value: 1, easing: "easeOutCubic" }
+        ]
+      },
+      // BENTO ROW 1, CARD 3: Pure white (#FFFFFF) — Selectable Resolution (720p / 1080p / 4K) + VSync
+      {
+        id: "bento-c3",
+        type: "card",
+        from: 21.24,
+        to: 26.2,
+        x: 840,
+        y: springTo(21.24, 144, 108, { easing: "springSnappy" }),
+        width: 372,
+        height: 206,
+        radius: 20,
+        fill: "#FFFFFF",
+        stroke: "#E4E4E7",
+        shadow: { color: "rgba(15, 23, 42, 0.05)", blur: 20, offsetY: 8 }
+      },
+      {
+        id: "bento-c3-k",
+        type: "text",
+        from: 21.35,
+        to: 26.2,
+        x: 868,
+        y: 136,
+        text: "LIVE QUALITY & VSYNC",
+        fontSize: 12,
+        fontWeight: 700,
+        fontFamily: "mono",
+        letterSpacing: 1.5,
+        color: "#71717A"
+      },
+      // Segmented resolution buttons (720p | 1080p | 4K — cursor clicks 4K at t=23.6s!)
+      {
+        id: "bento-res-track",
+        type: "rect",
+        from: 21.4,
+        to: 26.2,
+        x: 868,
+        y: 168,
+        width: 316,
+        height: 44,
+        radius: 12,
+        fill: "#F5F5F7"
+      },
+      // Active pill slides from 1080p -> 4K right when cursor clicks at t=23.6s!
+      {
+        id: "bento-res-active",
+        type: "rect",
+        from: 21.4,
+        to: 26.2,
+        x: [
+          { t: 21.4, value: 974 },
+          { t: 23.58, value: 974 },
+          { t: 23.85, value: 1080, easing: "springSnappy" }
+        ],
+        y: 172,
+        width: 100,
+        height: 36,
+        radius: 9,
+        fill: "#FFD23F"
+      },
+      {
+        id: "bento-res-720",
+        type: "text",
+        from: 21.4,
+        to: 26.2,
+        x: 922,
+        y: 190,
+        text: "720p",
+        fontSize: 15,
+        fontWeight: 700,
+        color: "#52525B",
+        align: "center",
+        baseline: "middle"
+      },
+      {
+        id: "bento-res-1080",
+        type: "text",
+        from: 21.4,
+        to: 26.2,
+        x: 1024,
+        y: 190,
+        text: "1080p",
+        fontSize: 15,
+        fontWeight: 800,
+        color: "#2B1A10",
+        align: "center",
+        baseline: "middle"
+      },
+      {
+        id: "bento-res-4k",
+        type: "text",
+        from: 21.4,
+        to: 26.2,
+        x: 1130,
+        y: 190,
+        text: "4K",
+        fontSize: 15,
+        fontWeight: 900,
+        color: "#18181B",
+        align: "center",
+        baseline: "middle"
+      },
+      {
+        id: "bento-c3-stat1",
+        type: "text",
+        from: 21.5,
+        to: 23.62,
+        x: 868,
+        y: 242,
+        text: "1920\xD71080 \xB7 120 fps VSync locked",
+        fontSize: 14,
+        fontWeight: 700,
+        fontFamily: "mono",
+        color: "#18181B"
+      },
+      {
+        id: "bento-c3-stat2",
+        type: "text",
+        from: 23.62,
+        to: 26.2,
+        x: 868,
+        y: 242,
+        text: "3840\xD72160 4K \xB7 120 fps VSync locked",
+        fontSize: 14,
+        fontWeight: 800,
+        fontFamily: "mono",
+        color: "#C42C61"
+      },
+      {
+        id: "bento-c3-sub",
+        type: "text",
+        from: 21.55,
+        to: 26.2,
+        x: 868,
+        y: 274,
+        text: "Auto-fits inline cards \xB7 native 4K fullscreen",
+        fontSize: 13,
+        fontWeight: 500,
+        color: "#71717A"
+      },
+      // BENTO ROW 2, LEFT CARD: Real Speed Benchmark Bar Chart
+      {
+        id: "bento-c4",
+        type: "card",
+        from: 21.35,
+        to: 26.2,
+        x: 68,
+        y: springTo(21.35, 366, 330, { easing: "springSnappy" }),
+        width: 636,
+        height: 322,
+        radius: 20,
+        fill: "#FFFFFF",
+        stroke: "#E4E4E7",
+        shadow: { color: "rgba(15, 23, 42, 0.05)", blur: 20, offsetY: 8 }
+      },
+      {
+        id: "bento-c4-k",
+        type: "text",
+        from: 21.48,
+        to: 26.2,
+        x: 96,
+        y: 360,
+        text: "RENDER THROUGHPUT \xB7 60 FPS H.264 MP4",
+        fontSize: 12,
+        fontWeight: 700,
+        fontFamily: "mono",
+        letterSpacing: 1.5,
+        color: "#71717A"
+      },
+      {
+        id: "bento-bars",
+        type: "barChart",
+        from: 21.6,
+        to: 26.2,
+        x: 96,
+        y: 400,
+        width: 580,
+        height: 220,
+        barHeight: 30,
+        gap: 28,
+        labelColor: "#18181B",
+        trackColor: "#F1F1F5",
+        stagger: 0.14,
+        progress: [
+          { t: 21.6, value: 0 },
+          { t: 23, value: 1, easing: "easeOutExpo" }
+        ],
+        bars: [
+          { label: "bebou-motion (1080p WebGPU)", value: 180, max: 190, color: "#C42C61", valueLabel: "180 fps" },
+          { label: "bebou-motion (4K WebGPU)", value: 96, max: 190, color: "#1D1D1F", valueLabel: "96 fps" },
+          { label: "Headless DOM + CPU FFmpeg", value: 14, max: 190, color: "#A1A1AA", valueLabel: "14 fps" }
+        ]
+      },
+      // BENTO ROW 2, RIGHT CARD: Combinable Shader Pipeline Architecture
+      {
+        id: "bento-c5",
+        type: "card",
+        from: 21.45,
+        to: 26.2,
+        x: 720,
+        y: springTo(21.45, 366, 330, { easing: "springSnappy" }),
+        width: 492,
+        height: 322,
+        radius: 20,
+        fill: "#FFFFFF",
+        stroke: "#E4E4E7",
+        shadow: { color: "rgba(15, 23, 42, 0.05)", blur: 20, offsetY: 8 }
+      },
+      {
+        id: "bento-c5-k",
+        type: "text",
+        from: 21.58,
+        to: 26.2,
+        x: 748,
+        y: 360,
+        text: "SINGLE-PASS COMPOSABLE PIPELINE",
+        fontSize: 12,
+        fontWeight: 700,
+        fontFamily: "mono",
+        letterSpacing: 1.5,
+        color: "#71717A"
+      },
+      // 3 crisp aligned architecture nodes + 90-degree SmoothStep connectors
+      {
+        id: "pipe-n1",
+        type: "card",
+        from: 21.7,
+        to: 26.2,
+        x: 748,
+        y: 404,
+        width: 122,
+        height: 76,
+        radius: 12,
+        fill: "#F5F5F7",
+        stroke: "#D4D4D8"
+      },
+      {
+        id: "pipe-n1-t",
+        type: "text",
+        from: 21.7,
+        to: 26.2,
+        x: 809,
+        y: 434,
+        text: "TOML",
+        fontSize: 15,
+        fontWeight: 800,
+        color: "#18181B",
+        align: "center",
+        baseline: "middle"
+      },
+      {
+        id: "pipe-n1-s",
+        type: "text",
+        from: 21.7,
+        to: 26.2,
+        x: 809,
+        y: 456,
+        text: "Scenes & Cues",
+        fontSize: 11.5,
+        color: "#71717A",
+        align: "center",
+        baseline: "middle"
+      },
+      {
+        id: "pipe-e1",
+        type: "path",
+        from: 21.85,
+        to: 26.2,
+        points: [
+          [870, 442],
+          [904, 442]
+        ],
+        stroke: "#27272A",
+        strokeWidth: 2.2,
+        arrowEnd: true,
+        draw: [
+          { t: 21.85, value: 0 },
+          { t: 22.3, value: 1, easing: "easeOutCubic" }
+        ],
+        pulse: [
+          { t: 22.3, value: 0 },
+          { t: 23.6, value: 1, easing: "linear" },
+          { t: 23.61, value: 0 },
+          { t: 25, value: 1, easing: "linear" }
+        ],
+        pulseColor: "#C42C61",
+        pulseRadius: 4.5
+      },
+      {
+        id: "pipe-n2",
+        type: "card",
+        from: 21.8,
+        to: 26.2,
+        x: 906,
+        y: 404,
+        width: 128,
+        height: 76,
+        radius: 12,
+        fill: "#1D1D1F"
+      },
+      {
+        id: "pipe-n2-t",
+        type: "text",
+        from: 21.8,
+        to: 26.2,
+        x: 970,
+        y: 434,
+        text: "WGSL",
+        fontSize: 15,
+        fontWeight: 800,
+        color: "#FFD23F",
+        align: "center",
+        baseline: "middle"
+      },
+      {
+        id: "pipe-n2-s",
+        type: "text",
+        from: 21.8,
+        to: 26.2,
+        x: 970,
+        y: 456,
+        text: "Shader Stack",
+        fontSize: 11.5,
+        color: "#D4D4D8",
+        align: "center",
+        baseline: "middle"
+      },
+      {
+        id: "pipe-e2",
+        type: "path",
+        from: 21.95,
+        to: 26.2,
+        points: [
+          [1034, 442],
+          [1066, 442]
+        ],
+        stroke: "#27272A",
+        strokeWidth: 2.2,
+        arrowEnd: true,
+        draw: [
+          { t: 21.95, value: 0 },
+          { t: 22.4, value: 1, easing: "easeOutCubic" }
+        ],
+        pulse: [
+          { t: 22.5, value: 0 },
+          { t: 23.8, value: 1, easing: "linear" },
+          { t: 23.81, value: 0 },
+          { t: 25.2, value: 1, easing: "linear" }
+        ],
+        pulseColor: "#C42C61",
+        pulseRadius: 4.5
+      },
+      {
+        id: "pipe-n3",
+        type: "card",
+        from: 21.9,
+        to: 26.2,
+        x: 1068,
+        y: 404,
+        width: 116,
+        height: 76,
+        radius: 12,
+        fill: "#F5F5F7",
+        stroke: "#D4D4D8"
+      },
+      {
+        id: "pipe-n3-t",
+        type: "text",
+        from: 21.9,
+        to: 26.2,
+        x: 1126,
+        y: 434,
+        text: "GPU / MP4",
+        fontSize: 14,
+        fontWeight: 800,
+        color: "#18181B",
+        align: "center",
+        baseline: "middle"
+      },
+      {
+        id: "pipe-n3-s",
+        type: "text",
+        from: 21.9,
+        to: 26.2,
+        x: 1126,
+        y: 456,
+        text: "Live & CLI",
+        fontSize: 11.5,
+        color: "#71717A",
+        align: "center",
+        baseline: "middle"
+      },
+      // Stack examples chips inside Card 5 (aligned cleanly inside x: 748..1184)
+      {
+        id: "pipe-combo-lbl",
+        type: "text",
+        from: 22.2,
+        to: 26.2,
+        x: 748,
+        y: 512,
+        text: "Mix any presets in one line:",
+        fontSize: 13.5,
+        fontWeight: 600,
+        color: "#52525B"
+      },
+      {
+        id: "pipe-combo-1",
+        type: "badge",
+        from: 22.35,
+        to: 26.2,
+        x: 748,
+        y: 544,
+        text: "hd2d + crt16",
+        fill: "#F5F5F7",
+        color: "#18181B",
+        stroke: "#D4D4D8",
+        dotColor: "#FFD23F",
+        fontSize: 12,
+        paddingX: 11
+      },
+      {
+        id: "pipe-combo-2",
+        type: "badge",
+        from: 22.5,
+        to: 26.2,
+        x: 882,
+        y: 544,
+        text: "manhwa + anamorphic",
+        fill: "#F5F5F7",
+        color: "#18181B",
+        stroke: "#D4D4D8",
+        dotColor: "#38BDF8",
+        fontSize: 12,
+        paddingX: 11
+      },
+      {
+        id: "pipe-combo-3",
+        type: "badge",
+        from: 22.65,
+        to: 26.2,
+        x: 748,
+        y: 586,
+        text: "cel90s + tiltShift",
+        fill: "#F5F5F7",
+        color: "#18181B",
+        stroke: "#D4D4D8",
+        dotColor: "#C42C61",
+        fontSize: 12,
+        paddingX: 11
+      },
+      {
+        id: "pipe-combo-4",
+        type: "badge",
+        from: 22.8,
+        to: 26.2,
+        x: 912,
+        y: 586,
+        text: "gothic16 + retro",
+        fill: "#F5F5F7",
+        color: "#18181B",
+        stroke: "#D4D4D8",
+        dotColor: "#17754A",
+        fontSize: 12,
+        paddingX: 11
+      },
+      // Live Cursor clicking `4K` inside the Bento Card 3!
+      {
+        id: "act5-cursor",
+        type: "cursor",
+        from: 22.4,
+        to: 26,
+        size: 26,
+        fill: "#18181B",
+        stroke: "#FFFFFF",
+        rippleColor: "#C42C61",
+        waypoints: [
+          { t: 22.4, x: 640, y: 420 },
+          { t: 23.35, x: 1130, y: 192, arc: -45 },
+          { t: 23.6, x: 1130, y: 192, click: true },
+          { t: 24.8, x: 970, y: 442, arc: 30 },
+          { t: 25.8, x: 970, y: 442 }
+        ]
+      },
+      // =========================================================================
+      // ACT 6 (26.2s – 30.0s): RAPID FINALE MONTAGE + `motion.bebou.app` LOCKUP
+      // =========================================================================
+      {
+        id: "act6-m1",
+        type: "media",
+        from: 26.2,
+        to: 26.92,
+        assetId: "game-citadel",
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fit: "cover"
+      },
+      ...act6CitadelFx,
+      {
+        id: "act6-m1-txt",
+        type: "text",
+        fixed: true,
+        from: 26.22,
+        to: 26.9,
+        x: 640,
+        y: 360,
+        text: "HD-2D + RETRO",
+        fontSize: 78,
+        fontWeight: 900,
+        letterSpacing: 10,
+        color: "#FFFFFF",
+        align: "center",
+        baseline: "middle"
+      },
+      {
+        id: "act6-m2",
+        type: "media",
+        from: 26.9,
+        to: 27.62,
+        assetId: "anime-underworld",
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fit: "cover"
+      },
+      {
+        id: "act6-m2-txt",
+        type: "text",
+        fixed: true,
+        from: 26.92,
+        to: 27.6,
+        x: 640,
+        y: 360,
+        text: "MANHWA + INK",
+        fontSize: 78,
+        fontWeight: 900,
+        letterSpacing: 10,
+        color: "#FFD23F",
+        align: "center",
+        baseline: "middle"
+      },
+      // Closing theatrical lockup (27.6s..30.0s)
+      {
+        id: "act6-bg",
+        type: "rect",
+        fixed: true,
+        from: 27.6,
+        to: 30,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fill: "#09090D"
+      },
+      {
+        id: "act6-grid",
+        type: "grid",
+        from: 27.6,
+        to: 30,
+        spacing: 48,
+        color: "#171722",
+        variant: "lines",
+        lineWidth: 1
+      },
+      {
+        id: "act6-lockup",
+        type: "group",
+        fixed: true,
+        from: 27.65,
+        to: 30,
+        x: 640,
+        y: 348,
+        opacity: [
+          { t: 27.65, value: 0 },
+          { t: 28.05, value: 1, easing: "easeOutCubic" },
+          { t: 30, value: 1 }
+        ],
+        children: [
+          {
+            id: "a6-kicker",
+            type: "text",
+            x: 0,
+            y: -86,
+            text: "OPEN-SOURCE WEBGPU MOTION ENGINE",
+            fontSize: 15,
+            fontWeight: 800,
+            letterSpacing: 5,
+            color: "#FF7EA7",
+            align: "center",
+            baseline: "middle"
+          },
+          {
+            id: "a6-title",
+            type: "text",
+            from: 27.65,
+            x: 0,
+            y: -22,
+            text: "BEBOU MOTION",
+            fontSize: 80,
+            fontWeight: 900,
+            letterSpacing: 7,
+            color: "#FFFFFF",
+            align: "center",
+            baseline: "middle",
+            blur: [
+              { t: 27.65, value: 14 },
+              { t: 28.2, value: 0, easing: "easeOutCubic" }
+            ]
+          },
+          {
+            id: "a6-rule",
+            type: "rect",
+            x: -180,
+            y: 30,
+            width: 360,
+            height: 3,
+            fill: "#FFD23F",
+            scaleX: [
+              { t: 27.85, value: 0 },
+              { t: 28.45, value: 1, easing: "easeOutExpo" }
+            ]
+          },
+          {
+            id: "a6-pill-bg",
+            type: "card",
+            x: -175,
+            y: 54,
+            width: 350,
+            height: 48,
+            radius: 12,
+            fill: "#FFD23F",
+            opacity: [
+              { t: 28.05, value: 0 },
+              { t: 28.4, value: 1, easing: "springSnappy" }
+            ]
+          },
+          {
+            id: "a6-pill-txt",
+            type: "text",
+            x: 0,
+            y: 78,
+            text: "motion.bebou.app",
+            fontSize: 22,
+            fontWeight: 900,
+            fontFamily: "mono",
+            color: "#2B1A10",
+            align: "center",
+            baseline: "middle",
+            opacity: [
+              { t: 28.05, value: 0 },
+              { t: 28.4, value: 1, easing: "springSnappy" }
+            ]
+          },
+          {
+            id: "a6-cli",
+            type: "text",
+            x: 0,
+            y: 134,
+            text: "npx github:PPACI/bebou-motion render --demo motion-flagship-reel",
+            fontSize: 14,
+            fontWeight: 600,
+            fontFamily: "mono",
+            color: "#94A3B8",
+            align: "center",
+            baseline: "middle",
+            opacity: [
+              { t: 28.35, value: 0 },
+              { t: 28.75, value: 1, easing: "easeOutCubic" }
+            ]
+          }
+        ]
+      },
+      // =========================================================================
+      // IMPACT CUT FLASHES BETWEEN ACTS
+      // =========================================================================
+      {
+        id: "flash-1",
+        type: "rect",
+        fixed: true,
+        from: 4.7,
+        to: 5.02,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fill: "#FFF4D6",
+        opacity: [
+          { t: 4.7, value: 0 },
+          { t: 4.82, value: 0.85 },
+          { t: 5.02, value: 0, easing: "easeOutCubic" }
+        ]
+      },
+      {
+        id: "flash-2",
+        type: "rect",
+        fixed: true,
+        from: 9.72,
+        to: 10.02,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fill: "#FFE4E6",
+        opacity: [
+          { t: 9.72, value: 0 },
+          { t: 9.82, value: 0.78 },
+          { t: 10.02, value: 0, easing: "easeOutCubic" }
+        ]
+      },
+      {
+        id: "flash-3",
+        type: "rect",
+        fixed: true,
+        from: 12.12,
+        to: 12.46,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fill: "#FEF08A",
+        opacity: [
+          { t: 12.12, value: 0 },
+          { t: 12.22, value: 0.88 },
+          { t: 12.46, value: 0, easing: "easeOutCubic" }
+        ]
+      },
+      {
+        id: "flash-4",
+        type: "rect",
+        fixed: true,
+        from: 15.68,
+        to: 15.96,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fill: "#BAE6FD",
+        opacity: [
+          { t: 15.68, value: 0 },
+          { t: 15.75, value: 0.85 },
+          { t: 15.96, value: 0, easing: "easeOutCubic" }
+        ]
+      },
+      {
+        id: "flash-5",
+        type: "rect",
+        fixed: true,
+        from: 20.72,
+        to: 21.04,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fill: "#FFFFFF",
+        opacity: [
+          { t: 20.72, value: 0 },
+          { t: 20.82, value: 0.92 },
+          { t: 21.04, value: 0, easing: "easeOutCubic" }
+        ]
+      },
+      {
+        id: "flash-6",
+        type: "rect",
+        fixed: true,
+        from: 27.54,
+        to: 27.88,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fill: "#FFF4D6",
+        opacity: [
+          { t: 27.54, value: 0 },
+          { t: 27.62, value: 0.8 },
+          { t: 27.88, value: 0, easing: "easeOutCubic" }
+        ]
       }
     ]
   };
@@ -40656,6 +43503,7 @@ function createWebgpuCinemaScene() {
 // dist/demos/index.js
 function getBuiltInDemos(diagramsAssets, trailerAssets) {
   return [
+    createFlagshipReelScene(trailerAssets),
     createIndieGameTrailerScene(trailerAssets),
     createAnimePvTrailerScene(trailerAssets),
     createWebgpuCinemaScene(),
@@ -40668,6 +43516,7 @@ function getBuiltInDemos(diagramsAssets, trailerAssets) {
   ];
 }
 export {
+  ALL_SHADER_PRESETS,
   BOKEH_SHAPE_INDEX,
   COLOR_GRADE_INDEX,
   HALATION_TINT_INDEX,
@@ -40684,6 +43533,7 @@ export {
   createCodeToMotionScene,
   createCommandCenterScene,
   createDiagramsShowcaseScene,
+  createFlagshipReelScene,
   createIndieGameTrailerScene,
   createLaunchReelScene,
   createWebgpuCinemaScene,
@@ -40700,11 +43550,13 @@ export {
   mulberry32,
   parseHexRgb01,
   parseSceneSource,
+  parseShaderPresetSpec,
   prepareSceneHtmlAssets,
   quadraticArcPoint,
   rasterizeHtmlLayer,
   renderContactSheetPng,
   renderScene2D,
+  resolveSceneShaderAtTime,
   resolveShaderPreset,
   samplePolyline,
   solveSpring,

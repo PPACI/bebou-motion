@@ -19,64 +19,93 @@ export function createAnimePvTrailerScene(
 ): MotionScene {
   const assets = { ...DEFAULT_ANIME_PV_ASSETS, ...assetOverrides };
 
-  // Electric cyan rising shadow-aura embers during Act I (Manhwa Awakening)
+  // Surging electric cyan-violet aura, pulsing glow & drifting dungeon mist during Act I
   const auraSparks: Layer[] = [
-    { x0: 460, y0: 610, x1: 410, y1: 140, r: 4.5, col: '#38BDF8', t0: 1.4 },
-    { x0: 540, y0: 580, x1: 520, y1: 110, r: 5.5, col: '#E0F2FE', t0: 1.5 },
-    { x0: 640, y0: 620, x1: 660, y1: 95, r: 4.0, col: '#818CF8', t0: 1.45 },
-    { x0: 740, y0: 590, x1: 790, y1: 130, r: 5.0, col: '#38BDF8', t0: 1.6 },
-    { x0: 830, y0: 610, x1: 880, y1: 170, r: 4.2, col: '#A5F3FC', t0: 1.7 },
-    { x0: 360, y0: 560, x1: 310, y1: 180, r: 3.8, col: '#60A5FA', t0: 1.8 },
-  ].map((p, i) => ({
-    id: `pv-aura-${i}`,
-    type: 'circle',
-    from: 1.35,
-    to: 5.2,
-    x: [
-      { t: p.t0, value: p.x0 },
-      { t: 5.15, value: p.x1, easing: 'easeOutCubic' },
-    ],
-    y: [
-      { t: p.t0, value: p.y0 },
-      { t: 5.15, value: p.y1, easing: 'linear' },
-    ],
-    radius: p.r,
-    fill: p.col,
-    opacity: [
-      { t: p.t0, value: 0 },
-      { t: p.t0 + 0.25, value: 0.95 },
-      { t: 5.0, value: 0.45 },
-      { t: 5.2, value: 0 },
-    ],
-  }));
+    {
+      id: 'pv-aura-glow',
+      type: 'light',
+      kind: 'torch',
+      from: 1.35,
+      to: 5.2,
+      x: 640,
+      y: 340,
+      radius: 360,
+      intensity: 0.52,
+      color: '#38BDF8',
+      speed: 1.6,
+      seed: 51,
+    },
+    {
+      id: 'pv-aura-mist',
+      type: 'particles',
+      preset: 'smoke',
+      from: 1.35,
+      to: 5.2,
+      x: 640,
+      y: 650,
+      spreadX: 1120,
+      spreadY: 70,
+      count: 32,
+      speed: 45,
+      windX: -42,
+      size: 32,
+      color: '#111827',
+      seed: 52,
+    },
+    {
+      id: 'pv-aura-streaks',
+      type: 'particles',
+      preset: 'aura',
+      from: 1.35,
+      to: 5.2,
+      x: 640,
+      y: 590,
+      spreadX: 460,
+      spreadY: 160,
+      count: 92,
+      speed: 380,
+      size: 28,
+      color: '#38BDF8',
+      colorEnd: '#818CF8',
+      seed: 53,
+    },
+  ];
 
-  // Molten underworld embers flying across Act IIb (Underworld Spear Strike)
+  // Molten underworld embers & flickering firelight during Act IIb
   const strikeSparks: Layer[] = [
-    { x0: 880, y0: 210, x1: 240, y1: 490, r: 5.0, col: '#FFD23F', t0: 7.5 },
-    { x0: 940, y0: 260, x1: 320, y1: 560, r: 4.5, col: '#FF6B35', t0: 7.55 },
-    { x0: 760, y0: 310, x1: 190, y1: 420, r: 5.5, col: '#FFF7C4', t0: 7.65 },
-    { x0: 1020, y0: 190, x1: 480, y1: 520, r: 4.0, col: '#34D399', t0: 7.7 },
-  ].map((p, i) => ({
-    id: `pv-strike-${i}`,
-    type: 'circle',
-    from: 7.45,
-    to: 9.3,
-    x: [
-      { t: p.t0, value: p.x0 },
-      { t: 9.2, value: p.x1, easing: 'easeOutCubic' },
-    ],
-    y: [
-      { t: p.t0, value: p.y0 },
-      { t: 9.2, value: p.y1, easing: 'easeOutCubic' },
-    ],
-    radius: p.r,
-    fill: p.col,
-    opacity: [
-      { t: p.t0, value: 0 },
-      { t: p.t0 + 0.12, value: 1 },
-      { t: 9.2, value: 0 },
-    ],
-  }));
+    {
+      id: 'pv-strike-glow',
+      type: 'light',
+      kind: 'torch',
+      from: 7.45,
+      to: 9.3,
+      x: 720,
+      y: 360,
+      radius: 320,
+      intensity: 0.48,
+      color: '#FF6B35',
+      speed: 1.5,
+      seed: 55,
+    },
+    {
+      id: 'pv-strike-embers',
+      type: 'particles',
+      preset: 'embers',
+      from: 7.45,
+      to: 9.3,
+      x: 720,
+      y: 480,
+      spreadX: 1080,
+      spreadY: 220,
+      count: 88,
+      speed: 240,
+      windX: -120,
+      size: 4.2,
+      color: '#FFD23F',
+      colorEnd: '#FF5A36',
+      seed: 56,
+    },
+  ];
 
   return {
     id: 'anime-pv-trailer',

@@ -15,8 +15,10 @@ import type {
   HtmlLayer,
   KeycapLayer,
   Layer,
+  LightLayer,
   MediaLayer,
   MotionScene,
+  ParticlesLayer,
   PathLayer,
   ProgressRingLayer,
   RectLayer,
@@ -1325,6 +1327,297 @@ function measureChildExtent(layer: Layer, t: number): { w: number; h: number } {
   return { w: 120, h: 48 };
 }
 
+function hash01(n: number): number {
+  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const a = clamp(alpha, 0, 1).toFixed(3);
+  if (!hex.startsWith('#')) return hex;
+  const clean = hex.slice(1).trim();
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    return `rgba(${r},${g},${b},${a})`;
+  }
+  if (clean.length >= 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return `rgba(${r},${g},${b},${a})`;
+  }
+  return `rgba(255,210,63,${a})`;
+}
+
+/**
+ * Deterministic procedural particle emitter (pure function of time `t`, scrub-safe & 180 fps ready).
+ * Renders flickering fire, billowing smoke, streaked embers, drifting spores, electric aura, snow, and rain.
+ */
+function drawParticles(ctx: CanvasRenderingContext2D, layer: ParticlesLayer, t: number): void {
+  const count = clamp(Math.round(layer.count ?? 48), 1, 260);
+  const spreadX = layer.spreadX ?? 120;
+  const spreadY = layer.spreadY ?? 40;
+  const seed = (layer.seed ?? 1) * 97.31;
+  const preset = layer.preset;
+  const baseAlpha = ctx.globalAlpha;
+
+  ctx.save();
+  if (preset === 'fire' || preset === 'embers' || preset === 'aura' || preset === 'spores') {
+    ctx.globalCompositeOperation = 'lighter';
+  }
+
+  for (let i = 0; i < count; i++) {
+    const h0 = hash01(seed + i * 13.7);
+    const h1 = hash01(seed + i * 29.3 + 5.1);
+    const h2 = hash01(seed + i * 47.9 + 11.7);
+    const h3 = hash01(seed + i * 71.1 + 19.3);
+
+    if (preset === 'fire') {
+      const lifeDur = (layer.lifetime ?? 0.95) * (0.65 + h2 * 0.7);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 125) * (0.75 + h1 * 0.55);
+      const wind = layer.windX ?? 8;
+      const sway = Math.sin(t * (7 + h3 * 6) + i * 2.1) * (6 + life * 16);
+      const px = (h1 - 0.5) * spreadX * (1 - life * 0.55) + sway + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY * 0.4 - life * spd * lifeDur;
+      const sz = (layer.size ?? 12) * (0.65 + h3 * 0.75) * (1 - life * 0.72);
+      const alpha = Math.sin(Math.min(1, life * 4.5) * Math.PI * 0.5) * (1 - life) * (1 - life * 0.35);
+      if (sz < 0.8 || alpha < 0.01) continue;
+
+      const coreCol = life < 0.28 ? '#FFF7C4' : life < 0.62 ? (layer.color ?? '#FF9B26') : (layer.colorEnd ?? '#DC2626');
+      const g = ctx.createRadialGradient(px, py, 0, px, py, sz * 1.45);
+      g.addColorStop(0, hexToRgba(coreCol, alpha * 0.92));
+      g.addColorStop(0.55, hexToRgba(layer.color ?? '#FF7B1A', alpha * 0.48));
+      g.addColorStop(1, 'rgba(220,38,38,0)');
+      ctx.globalAlpha = baseAlpha;
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(px, py, sz * 1.05, sz * 1.65, sway * 0.012, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === 'smoke') {
+      const lifeDur = (layer.lifetime ?? 2.8) * (0.7 + h2 * 0.6);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 58) * (0.7 + h1 * 0.6);
+      const wind = layer.windX ?? 26;
+      const curl = Math.sin(t * (1.8 + h3 * 1.6) + i * 1.7) * (10 + life * 24);
+      const px = (h1 - 0.5) * spreadX + curl + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY - life * spd * lifeDur;
+      const sz = (layer.size ?? 20) * (0.7 + h3 * 0.7) * (0.65 + life * 2.1);
+      const fadeIn = clamp(life * 4.0, 0, 1);
+      const fadeOut = clamp((1 - life) * 1.4, 0, 1);
+      const alpha = fadeIn * fadeOut * 0.28;
+      if (alpha < 0.006) continue;
+
+      const col = layer.color ?? '#2D242E';
+      const g = ctx.createRadialGradient(px, py, 0, px, py, sz);
+      g.addColorStop(0, hexToRgba(col, alpha));
+      g.addColorStop(0.6, hexToRgba(col, alpha * 0.45));
+      g.addColorStop(1, hexToRgba(col, 0));
+      ctx.globalAlpha = baseAlpha;
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(px, py, sz, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === 'embers') {
+      const lifeDur = (layer.lifetime ?? 2.2) * (0.6 + h2 * 0.85);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 155) * (0.65 + h1 * 0.85);
+      const wind = (layer.windX ?? 42) * (0.5 + h3);
+      const swirl = Math.sin(t * (3.5 + h3 * 4.5) + i * 2.9) * (18 + life * 34);
+      const px = (h1 - 0.5) * spreadX + swirl + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY - life * spd * lifeDur;
+      const prevLife = Math.max(0, life - 0.032);
+      const prevSwirl = Math.sin((t - 0.032 * lifeDur) * (3.5 + h3 * 4.5) + i * 2.9) * (18 + prevLife * 34);
+      const ppx = (h1 - 0.5) * spreadX + prevSwirl + wind * prevLife * lifeDur;
+      const ppy = (h2 - 0.5) * spreadY - prevLife * spd * lifeDur;
+
+      const flicker = 0.65 + 0.35 * Math.sin(t * (16 + h2 * 14) + i);
+      const alpha = clamp(life * 6, 0, 1) * (1 - life) * flicker;
+      if (alpha < 0.02) continue;
+
+      const r = (layer.size ?? 3.6) * (0.55 + h3 * 0.85) * (1 - life * 0.45);
+      ctx.globalAlpha = baseAlpha * alpha;
+      ctx.strokeStyle = h3 > 0.55 ? (layer.color ?? '#FFD23F') : (layer.colorEnd ?? '#FF6B2B');
+      ctx.lineWidth = Math.max(1.2, r * 0.9);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(ppx, ppy);
+      ctx.lineTo(px, py);
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFF8DC';
+      ctx.beginPath();
+      ctx.arc(px, py, Math.max(1, r * 0.62), 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === 'spores') {
+      const lifeDur = (layer.lifetime ?? 4.8) * (0.7 + h2 * 0.7);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 38) * (0.5 + h1 * 0.9);
+      const wind = layer.windX ?? 24;
+      const drift = Math.sin(t * (1.2 + h3 * 1.4) + i * 3.1) * 28;
+      const px = (h1 - 0.5) * spreadX + drift + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY - life * spd * lifeDur;
+      const twinkle = 0.4 + 0.6 * Math.pow(0.5 + 0.5 * Math.sin(t * (2.6 + h2 * 3.4) + i * 1.9), 2);
+      const env = Math.sin(life * Math.PI);
+      const alpha = env * twinkle * 0.92;
+      if (alpha < 0.02) continue;
+
+      const r = (layer.size ?? 3.8) * (0.55 + h3 * 0.9);
+      const col = h3 > 0.45 ? (layer.color ?? '#FFE8A3') : (layer.colorEnd ?? '#FFD23F');
+      const g = ctx.createRadialGradient(px, py, 0, px, py, r * 2.6);
+      g.addColorStop(0, hexToRgba('#FFFFFF', alpha));
+      g.addColorStop(0.35, hexToRgba(col, alpha * 0.85));
+      g.addColorStop(1, hexToRgba(col, 0));
+      ctx.globalAlpha = baseAlpha;
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(px, py, r * 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === 'aura') {
+      const lifeDur = (layer.lifetime ?? 1.1) * (0.55 + h2 * 0.75);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 340) * (0.7 + h1 * 0.7);
+      const sway = Math.sin(t * (9 + h3 * 8) + i * 2.3) * 14;
+      const px = (h1 - 0.5) * spreadX + sway;
+      const py = (h2 - 0.5) * spreadY - life * spd * lifeDur;
+      const len = (layer.size ?? 24) * (0.7 + h3 * 1.4) * (1 - life * 0.4);
+      const alpha = clamp(life * 5, 0, 1) * (1 - life) * 0.9;
+      if (alpha < 0.02) continue;
+
+      const col = h3 > 0.42 ? (layer.color ?? '#38BDF8') : (layer.colorEnd ?? '#818CF8');
+      ctx.globalAlpha = baseAlpha * alpha;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = Math.max(1.6, 1.5 + h2 * 2.8);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(px, py + len);
+      ctx.lineTo(px + sway * 0.14, py - len * 0.35);
+      ctx.stroke();
+
+      ctx.fillStyle = '#E0F2FE';
+      ctx.beginPath();
+      ctx.arc(px + sway * 0.14, py - len * 0.35, 2.0 + h2 * 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === 'snow') {
+      const lifeDur = (layer.lifetime ?? 4.2) * (0.65 + h2 * 0.75);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 125) * (0.6 + h1 * 0.9);
+      const wind = layer.windX ?? -72;
+      const flutter = Math.sin(t * (2.2 + h3 * 2.4) + i * 2.7) * 18;
+      const px = (h1 - 0.5) * spreadX + flutter + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY + life * spd * lifeDur;
+      const r = (layer.size ?? 3.2) * (0.45 + h3 * 0.95);
+      const alpha = Math.sin(life * Math.PI) * (0.45 + h2 * 0.5);
+      if (alpha < 0.02) continue;
+
+      ctx.globalAlpha = baseAlpha * alpha;
+      ctx.fillStyle = layer.color ?? '#F1F5F9';
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === 'rain') {
+      const lifeDur = (layer.lifetime ?? 0.75) * (0.65 + h2 * 0.65);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 680) * (0.8 + h1 * 0.4);
+      const wind = layer.windX ?? -160;
+      const px = (h1 - 0.5) * spreadX + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY + life * spd * lifeDur;
+      const len = (layer.size ?? 26) * (0.7 + h3 * 0.7);
+      const alpha = Math.sin(life * Math.PI) * 0.55;
+      if (alpha < 0.02) continue;
+
+      ctx.globalAlpha = baseAlpha * alpha;
+      ctx.strokeStyle = layer.color ?? '#BAE6FD';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + (wind / Math.max(1, spd)) * len, py + len);
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Dynamic time-animated volumetric lights & moving shadows (torch flicker, sweeping sunbeams, drifting shadow clouds).
+ */
+function drawLight(ctx: CanvasRenderingContext2D, layer: LightLayer, t: number): void {
+  const kind = layer.kind;
+  const intensity = clamp(layer.intensity ?? 0.55, 0, 1);
+  const speed = layer.speed ?? 1;
+  const seed = (layer.seed ?? 1) * 3.7;
+  const baseAlpha = ctx.globalAlpha;
+
+  ctx.save();
+  if (kind === 'torch') {
+    // Organic multi-harmonic flame flicker so surrounding stone/armor visibly dances with light
+    const flicker =
+      0.82 +
+      0.13 * Math.sin(t * 10.5 * speed + seed) +
+      0.07 * Math.sin(t * 23.1 * speed + seed * 2.3) +
+      0.05 * Math.cos(t * 15.7 * speed - seed);
+    const r = (layer.radius ?? 190) * (0.92 + 0.12 * flicker);
+    const col = layer.color ?? '#FF9A2E';
+    ctx.globalCompositeOperation = 'lighter';
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+    g.addColorStop(0, hexToRgba('#FFF4C4', intensity * flicker * 0.55));
+    g.addColorStop(0.32, hexToRgba(col, intensity * flicker * 0.34));
+    g.addColorStop(0.7, hexToRgba(col, intensity * flicker * 0.1));
+    g.addColorStop(1, hexToRgba(col, 0));
+    ctx.globalAlpha = baseAlpha;
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (kind === 'beam') {
+    const baseAngle = ((layer.angle ?? 125) * Math.PI) / 180;
+    const swayRad = (((layer.sway ?? 8) * Math.PI) / 180) * Math.sin(t * 0.85 * speed + seed);
+    const pulse = 0.84 + 0.16 * Math.sin(t * 1.45 * speed + seed * 1.7);
+    const halfW = (layer.radius ?? 260) * 0.5;
+    const len = layer.length ?? 720;
+    const col = layer.color ?? '#FFE8A3';
+
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.rotate(baseAngle + swayRad);
+    const g = ctx.createLinearGradient(0, 0, len, 0);
+    g.addColorStop(0, hexToRgba('#FFFFFF', intensity * pulse * 0.45));
+    g.addColorStop(0.22, hexToRgba(col, intensity * pulse * 0.34));
+    g.addColorStop(0.75, hexToRgba(col, intensity * pulse * 0.1));
+    g.addColorStop(1, hexToRgba(col, 0));
+    ctx.globalAlpha = baseAlpha;
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(0, -halfW * 0.28);
+    ctx.lineTo(len, -halfW);
+    ctx.lineTo(len, halfW);
+    ctx.lineTo(0, halfW * 0.28);
+    ctx.closePath();
+    ctx.fill();
+  } else if (kind === 'shadow') {
+    // Drifting atmospheric cloud/smoke shadow band moving smoothly across surfaces
+    const travel = (layer.sway ?? 280) * Math.sin(t * 0.55 * speed + seed);
+    const driftY = Math.cos(t * 0.35 * speed + seed) * 28;
+    const rx = layer.radius ?? 380;
+    const ry = rx * 0.58;
+    const col = layer.color ?? '#05040A';
+
+    ctx.translate(travel, driftY);
+    const g = ctx.createRadialGradient(0, 0, rx * 0.12, 0, 0, rx);
+    g.addColorStop(0, hexToRgba(col, intensity * 0.62));
+    g.addColorStop(0.55, hexToRgba(col, intensity * 0.3));
+    g.addColorStop(1, hexToRgba(col, 0));
+    ctx.globalAlpha = baseAlpha;
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, -0.22, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function drawGroup(
   ctx: CanvasRenderingContext2D,
   layer: GroupLayer,
@@ -1468,6 +1761,12 @@ function drawSingleLayer(
       break;
     case 'html':
       drawHtml(ctx, layer, assets);
+      break;
+    case 'particles':
+      drawParticles(ctx, layer, t);
+      break;
+    case 'light':
+      drawLight(ctx, layer, t);
       break;
     case 'group':
       drawGroup(ctx, layer, t, sceneW, sceneH, assets);

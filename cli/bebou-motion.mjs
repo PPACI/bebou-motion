@@ -156,6 +156,7 @@ import {
   getBuiltInDemos,
   autoChoreographTake,
   createDiagramsShowcaseScene,
+  parseShaderPresetSpec,
 } from '/render-bundle.mjs';
 
 const logEl = document.getElementById('log');
@@ -218,7 +219,7 @@ async function run() {
     images,
     videoFrameAt: (assetId, timeSec) => videoMap.get(assetId)?.frameAt(timeSec) ?? null,
   };
-  const shaderOverride = job.shaderPreset ? { preset: job.shaderPreset } : undefined;
+  const shaderOverride = job.shaderPreset ? parseShaderPresetSpec(job.shaderPreset) : undefined;
 
   if (job.mode === 'inspect') {
     const t0 = performance.now();

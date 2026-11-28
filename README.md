@@ -27,18 +27,21 @@ npx github:PPACI/bebou-motion preview demo.toml --port 4410
 npx github:PPACI/bebou-motion render demo.toml --fps 60 --shader cinema --out clip.mp4
 
 # Built-in showcases
+npx github:PPACI/bebou-motion render --demo motion-flagship-reel --out flagship-30s.mp4
+npx github:PPACI/bebou-motion render --demo indie-game-trailer --shader hd2d+crt16 --out ashen-crown-combined.mp4
 npx github:PPACI/bebou-motion render --demo indie-game-trailer --shader hd2d --out ashen-crown-hd2d.mp4
-npx github:PPACI/bebou-motion render --demo indie-game-trailer --shader crt16 --out ashen-crown-crt16.mp4
-npx github:PPACI/bebou-motion render --demo anime-pv-trailer --shader manhwa --out eclipse-manhwa.mp4
-npx github:PPACI/bebou-motion render --demo anime-pv-trailer --shader cel90s --out eclipse-90s-cel.mp4
+npx github:PPACI/bebou-motion render --demo anime-pv-trailer --shader manhwa+anamorphic --out eclipse-manhwa.mp4
+npx github:PPACI/bebou-motion render --demo anime-pv-trailer --shader cel90s+tiltShift --out eclipse-90s-cel.mp4
 npx github:PPACI/bebou-motion render --demo webgpu-cinema --out cinema.mp4
 ```
 
-## WebGPU Optical, Game-GPU & Anime-Film Pipeline (v0.7)
+## WebGPU Optical, Game-GPU & Anime-Film Pipeline (v0.8)
 
 Single-pass WGSL shader running live at 1080p / 4K VSync (60–340 Hz) and exporting H.264 MP4s at 120+ fps on Apple Silicon:
 
-- **Game-GPU presets (`hd2d`, `gothic16`, `crt16`, `indiePixel`)**: HD-2D hi-bit pixel grid combined with tilt-shift diorama bokeh, screen-space volumetric god rays, Sony PVM RGB phosphor aperture grille + 240p scanlines, dark baroque crushed shadows, and HDR torch/spell bloom.
+- **Combinable presets (`presets = ["hd2d", "crt16"]` or `--shader hd2d+crt16`)**: layer multiple shader presets non-destructively (e.g. HD-2D volumetric god rays + tilt-shift diorama combined with Sony PVM CRT scanlines, or Manhwa aura + 2:1 Anamorphic bokeh), and override any individual parameter on top.
+- **Per-act timeline shader switching (`[[shaderCues]]`)**: switch or combine shaders per shot across a multi-scene trailer (with optional `fade` crossfade and per-cue `background`) inside a single TOML file.
+- **Game-GPU presets (`hd2d`, `gothic16`, `crt16`, `indiePixel`)**: HD-2D hi-bit pixel grid combined with tilt-shift diorama bokeh, animated volumetric god rays, Sony PVM RGB phosphor aperture grille + 240p scanlines, dark baroque crushed shadows, and HDR torch/spell bloom.
 - **Anime & Stylized presets (`manhwa`, `cel90s`, `olympus`, `anime`, `animeNoir`)**: 1995 35mm Eastman red/amber film-base halation + grain, Korean manhwa electric cyan/violet action aura + speed chroma, and graphic-novel heavy pitch-black ink shadow crushing + molten vermilion rim lighting.
 - **Optical cinema presets (`cinema`, `anamorphic`, `tiltShift`, `editorial`, `retro`, `studio`, `clean`)**: 3D perspective stage homography + 2-tier analytical floor shadows, 25-tap IGN shutter motion blur, and 4 optical bokeh kernels.
 
@@ -93,6 +96,7 @@ Skill source: [`skills/bebou-motion/SKILL.md`](./skills/bebou-motion/SKILL.md) a
 | Layout & shapes | `grid`, `card`, `rect`, `circle`, `badge` |
 | Typography | `text` (word/line/char stagger, focus blur resolve, animated strikethrough), `counter` (rolling tabular numerals) |
 | Data & vectors | `path` (SVG `d` + 90° rounded SmoothStep polylines, animated draw, moving pulses, arrows), `sparkline`, `barChart`, `progressRing` |
+| Atmosphere & VFX | `particles` (`fire`, `smoke`, `embers`, `spores`, `aura`, `snow`, `rain` — deterministic per-frame), `light` (`torch` flickering firelight, `beam` sweeping volumetric sunbeam, `shadow` drifting cloud/smoke shadows) |
 | Dev & Screen Studio | `code` (syntax highlighting, typing, animated active-line focus), `cursor` (minimum-jerk arcs, click ripples), `callout`, `keycap`, `media`, `wipe` (before/after split) |
 
 ## Hybrid Capture (`take/`)

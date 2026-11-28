@@ -7,7 +7,7 @@ import {
   HALATION_TINT_INDEX,
   PIXEL_PALETTE_INDEX,
   parseHexRgb01,
-  resolveShaderPreset,
+  resolveSceneShaderAtTime,
   WebGPUPostProcessor,
 } from './webgpu.js';
 
@@ -88,7 +88,7 @@ export class MotionCompositor {
     const opts: RenderFrameOverrides =
       typeof shutterOrOpts === 'number' ? { shutterAngle: shutterOrOpts } : shutterOrOpts ?? {};
     const shutter = opts.shutterAngle ?? scene.shutterAngle ?? 180;
-    const shader = resolveShaderPreset({ ...scene.shader, ...opts.shader });
+    const { shader, background: activeBg } = resolveSceneShaderAtTime(scene, tSec, opts.shader);
 
     // In Pixel Art / HD-2D / CRT modes, virtual pixels are much coarser than 4K — cap the intermediate
     // Canvas 2D upload to 1080p (4x less upload bandwidth) while keeping the WebGPU output native 4K!
@@ -126,7 +126,7 @@ export class MotionCompositor {
         : clamp((cam.zoom - 1.16) * 0.75, 0, 1) * shader.dof;
       const effectiveDof = Math.max(cam.dof, zoomDofBoost);
 
-      const [bgR, bgG, bgB] = parseHexRgb01(scene.background);
+      const [bgR, bgG, bgB] = parseHexRgb01(activeBg);
       const frameIndex = opts.frameIndex ?? Math.round(tSec * scene.fps);
       this.frameCounter = frameIndex;
 

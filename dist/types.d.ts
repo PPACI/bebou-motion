@@ -22,7 +22,10 @@ export type ColorGrade = 'neutral' | 'warm' | 'cool' | 'mono';
 export type PixelPalette = 'none' | 'snes' | 'pico8' | 'gameboy' | 'amber';
 export type HalationTint = 'warm' | 'crimson' | 'cyan' | 'vermilion';
 export interface ShaderConfig {
+    /** Single shader preset (shorthand) */
     preset?: ShaderPreset;
+    /** Combine multiple shader presets non-destructively in order (e.g. ["hd2d", "crt16"]) */
+    presets?: ShaderPreset[];
     /** Optical bokeh aperture shape ('circle' | 'hex' | 'anamorphic' | 'tiltShift') */
     bokehShape?: BokehShape;
     /** Chromatic dispersion strength during fast whip-pans (0..1) */
@@ -73,6 +76,18 @@ export interface ShaderConfig {
     shadowInk?: number;
     /** Halation color profile ('warm' | 'crimson' 90s film | 'cyan' manhwa aura | 'vermilion' underworld) */
     halationTint?: HalationTint;
+}
+export interface ShaderCue extends ShaderConfig {
+    /** Timestamp in seconds when this shader config starts */
+    start: number;
+    /** Optional end timestamp in seconds (defaults to next cue start or scene duration) */
+    end?: number;
+    /** Optional smooth crossfade duration in seconds from the previous cue (0 = hard cut) */
+    fade?: number;
+    /** Optional studio backdrop hex override during this cue (used for 3D tilt background fill) */
+    background?: string;
+    /** Optional human-readable label for this shot/shader cue */
+    label?: string;
 }
 export interface CameraKeyframe {
     /** Timestamp in seconds */
@@ -389,6 +404,52 @@ export interface HtmlLayer extends BaseLayer {
     /** Rasterization DPI multiplier (default 2 for crisp Retina rendering & zoom) */
     dpr?: number;
 }
+export type ParticlePreset = 'fire' | 'smoke' | 'embers' | 'spores' | 'aura' | 'snow' | 'rain';
+export interface ParticlesLayer extends BaseLayer {
+    type: 'particles';
+    preset: ParticlePreset;
+    /** Number of simultaneous deterministic particles (default 48) */
+    count?: number;
+    /** Horizontal emitter span in scene px (default 120) */
+    spreadX?: number;
+    /** Vertical emitter span in scene px (default 40) */
+    spreadY?: number;
+    /** Average travel speed in scene px/s */
+    speed?: number;
+    /** Horizontal wind drift in scene px/s */
+    windX?: number;
+    /** Base particle size in px */
+    size?: number;
+    /** Primary particle color */
+    color?: string;
+    /** Tip/secondary particle color */
+    colorEnd?: string;
+    /** Deterministic PRNG seed */
+    seed?: number;
+    /** Particle lifetime in seconds */
+    lifetime?: number;
+}
+export type LightKind = 'torch' | 'beam' | 'shadow';
+export interface LightLayer extends BaseLayer {
+    type: 'light';
+    kind: LightKind;
+    /** Light or shadow tint color */
+    color?: string;
+    /** Radius (torch/shadow) or beam width (beam) in scene px */
+    radius?: number;
+    /** Beam length in scene px (for kind='beam') */
+    length?: number;
+    /** Base angle in degrees (for kind='beam', default 125) */
+    angle?: number;
+    /** Angular sway in deg (beam) or horizontal travel px (shadow) */
+    sway?: number;
+    /** Flicker / sweep frequency multiplier (default 1) */
+    speed?: number;
+    /** Peak intensity 0..1 (default 0.55) */
+    intensity?: number;
+    /** Deterministic phase seed */
+    seed?: number;
+}
 export interface GroupLayer extends BaseLayer {
     type: 'group';
     children: Layer[];
@@ -404,7 +465,7 @@ export interface StackLayer extends BaseLayer {
     children: Layer[];
     staggerDelay?: number;
 }
-export type Layer = GridLayer | CardLayer | RectLayer | CircleLayer | TextLayer | CounterLayer | BadgeLayer | PathLayer | SparklineLayer | BarChartLayer | ProgressRingLayer | CodeLayer | CursorLayer | CalloutLayer | KeycapLayer | MediaLayer | WipeLayer | HtmlLayer | GroupLayer | StackLayer;
+export type Layer = GridLayer | CardLayer | RectLayer | CircleLayer | TextLayer | CounterLayer | BadgeLayer | PathLayer | SparklineLayer | BarChartLayer | ProgressRingLayer | CodeLayer | CursorLayer | CalloutLayer | KeycapLayer | MediaLayer | WipeLayer | HtmlLayer | ParticlesLayer | LightLayer | GroupLayer | StackLayer;
 export interface MotionScene {
     id: string;
     title: string;
@@ -416,8 +477,10 @@ export interface MotionScene {
     background: string;
     /** Shutter angle in degrees for WebGPU directional motion blur (0 = off, 180 = cinematic) */
     shutterAngle?: number;
-    /** WebGPU optical post-processing configuration (preset + fine controls) */
+    /** WebGPU optical post-processing configuration (single preset, combined presets, + fine controls) */
     shader?: ShaderConfig;
+    /** Optional timeline shader cues so multi-scene trailers can switch or combine shaders per act */
+    shaderCues?: ShaderCue[];
     camera?: CameraKeyframe[];
     layers: Layer[];
     /** Asset manifest for standalone JSON portability (assetId -> relative URL or data URL) */

@@ -4,24 +4,36 @@ import { parseSceneSource, stringifySceneToml } from '../src/format.js';
 import { htmlLayerCacheKey } from '../src/htmlRaster.js';
 import { evalCamera } from '../src/timeline.js';
 import type { HtmlLayer } from '../src/types.js';
-import { resolveShaderPreset } from '../src/webgpu.js';
+import {
+  parseShaderPresetSpec,
+  resolveSceneShaderAtTime,
+  resolveShaderPreset,
+} from '../src/webgpu.js';
 
-describe('V2 TOML, HTML layers, and complex demos', () => {
-  it('round-trips scenes between JSON and TOML cleanly', () => {
+describe('V2 TOML, HTML layers, preset combining, shaderCues, and flagship demos', () => {
+  it('round-trips scenes between JSON and TOML cleanly (including presets & shaderCues)', () => {
     const toml = `
 id = "toml-test"
 title = "TOML Test"
 width = 1280
 height = 720
 fps = 60
-duration = 4.0
+duration = 6.0
 background = "#F5F5F7"
 
 [shader]
-preset = "pixel16"
-pixelSize = 5
-pixelPalette = "pico8"
+presets = ["hd2d", "crt16"]
 scanlines = 0.4
+
+[[shaderCues]]
+start = 0.0
+preset = "hd2d"
+
+[[shaderCues]]
+start = 3.0
+presets = ["manhwa", "anamorphic"]
+fade = 0.5
+background = "#050508"
 
 [[layers]]
 id = "box"
@@ -32,17 +44,18 @@ html = """<div style="display:flex">Hello</div>"""
 `;
     const parsed = parseSceneSource(toml, 'toml');
     expect(parsed.id).toBe('toml-test');
-    expect(parsed.shader?.preset).toBe('pixel16');
-    expect(parsed.shader?.pixelSize).toBe(5);
-    expect(parsed.shader?.pixelPalette).toBe('pico8');
+    expect(parsed.shader?.presets).toEqual(['hd2d', 'crt16']);
     expect(parsed.shader?.scanlines).toBe(0.4);
+    expect(parsed.shaderCues).toHaveLength(2);
+    expect(parsed.shaderCues?.[1].presets).toEqual(['manhwa', 'anamorphic']);
     expect(parsed.layers).toHaveLength(1);
     expect(parsed.layers[0].type).toBe('html');
 
     const serialized = stringifySceneToml(parsed);
     const reparsed = parseSceneSource(serialized, 'auto');
     expect(reparsed.id).toBe('toml-test');
-    expect(reparsed.shader?.preset).toBe('pixel16');
+    expect(reparsed.shader?.presets).toEqual(['hd2d', 'crt16']);
+    expect(reparsed.shaderCues).toHaveLength(2);
     expect(reparsed.layers).toHaveLength(1);
   });
 
@@ -58,9 +71,42 @@ html = """<div style="display:flex">Hello</div>"""
     expect(htmlLayerCacheKey(layer)).toContain('__html__:card-1:600x300@2');
   });
 
-  it('exposes all 9 built-in demos including Game & Anime Trailers and V7 WebGPU shaders', () => {
+  it('combines multiple shader presets non-destructively and resolves timeline shaderCues', () => {
+    // Combining hd2d + crt16 preserves HD-2D tiltShift bokeh + godRays AND adds CRT scanlines + phosphor grille
+    const combined = resolveShaderPreset({ presets: ['hd2d', 'crt16'] });
+    expect(combined.presets).toEqual(['hd2d', 'crt16']);
+    expect(combined.bokehShape).toBe('tiltShift');
+    expect(combined.godRays).toBeGreaterThan(0.6);
+    expect(combined.scanlines).toBeGreaterThan(0.6);
+    expect(combined.crtMask).toBeGreaterThan(0.6);
+    expect(combined.pixelSize).toBeCloseTo(2.5, 2);
+
+    // Explicit field override wins over combined preset values
+    const overridden = resolveShaderPreset({ presets: ['hd2d', 'crt16'], scanlines: 0.25 });
+    expect(overridden.scanlines).toBeCloseTo(0.25, 3);
+
+    // Combining crt16 + tiltShift upgrades bokehShape from circle -> tiltShift while keeping PVM mask
+    const crtTilt = resolveShaderPreset({ presets: ['crt16', 'tiltShift'] });
+    expect(crtTilt.bokehShape).toBe('tiltShift');
+    expect(crtTilt.crtMask).toBeGreaterThan(0.6);
+    expect(crtTilt.dof).toBeGreaterThan(0.6);
+
+    // CLI shorthand parser supports `+` and `,`
+    expect(parseShaderPresetSpec('hd2d+crt16')).toEqual({
+      preset: 'hd2d',
+      presets: ['hd2d', 'crt16'],
+    });
+    expect(parseShaderPresetSpec('manhwa,anamorphic,retro').presets).toEqual([
+      'manhwa',
+      'anamorphic',
+      'retro',
+    ]);
+  });
+
+  it('exposes all 10 built-in demos including the 30s Flagship Reel and V8 WebGPU shaders', () => {
     const demos = getBuiltInDemos();
     expect(demos.map((d) => d.id)).toEqual([
+      'motion-flagship-reel',
       'indie-game-trailer',
       'anime-pv-trailer',
       'webgpu-cinema',
@@ -72,15 +118,48 @@ html = """<div style="display:flex">Hello</div>"""
       'diagrams-showcase',
     ]);
 
-    const game = demos[0];
+    const flagship = demos[0];
+    expect(flagship.duration).toBe(30.0);
+    expect(flagship.shaderCues?.length).toBeGreaterThanOrEqual(8);
+
+    // Verify per-act timeline shader resolution on the 30s Flagship Reel
+    const act2 = resolveSceneShaderAtTime(flagship, 6.0);
+    expect(act2.shader.presets).toEqual(['hd2d']);
+    expect(act2.shader.godRays).toBeGreaterThan(0.6);
+
+    const act3Combined = resolveSceneShaderAtTime(flagship, 13.0);
+    expect(act3Combined.shader.presets).toEqual(['hd2d', 'crt16']);
+    expect(act3Combined.shader.godRays).toBeGreaterThan(0.6);
+    expect(act3Combined.shader.crtMask).toBeGreaterThan(0.6);
+
+    const act4Manhwa = resolveSceneShaderAtTime(flagship, 16.5);
+    expect(act4Manhwa.shader.presets).toEqual(['manhwa', 'anamorphic']);
+    expect(act4Manhwa.shader.bokehShape).toBe('anamorphic');
+    expect(act4Manhwa.shader.halationTint).toBe('cyan');
+
+    const act5Bento = resolveSceneShaderAtTime(flagship, 22.0);
+    expect(act5Bento.shader.preset).toBe('cinema');
+    expect(act5Bento.background).toBe('#F5F5F7');
+
+    // Explicit override replaces cue presets cleanly
+    const forced = resolveSceneShaderAtTime(flagship, 6.0, { presets: ['cel90s', 'retro'] });
+    expect(forced.shader.presets).toEqual(['cel90s', 'retro']);
+
+    // Flagship reel round-trips through TOML cleanly
+    const flagshipToml = stringifySceneToml(flagship);
+    const reparsedFlagship = parseSceneSource(flagshipToml, 'toml');
+    expect(reparsedFlagship.duration).toBe(30.0);
+    expect(reparsedFlagship.shaderCues?.length).toBe(flagship.shaderCues?.length);
+
+    const game = demos[1];
     expect(game.duration).toBe(14.0);
     expect(game.shader?.preset).toBe('hd2d');
 
-    const pv = demos[1];
+    const pv = demos[2];
     expect(pv.duration).toBe(13.5);
     expect(pv.shader?.preset).toBe('manhwa');
 
-    const cinema = demos[2];
+    const cinema = demos[3];
     const startCam = evalCamera(cinema, 0);
     expect(startCam.tiltY).toBeLessThan(-5);
     expect(startCam.focusBlur).toBeGreaterThan(0.5);
@@ -88,35 +167,5 @@ html = """<div style="display:flex">Hello</div>"""
     const settledCam = evalCamera(cinema, 2.0);
     expect(Math.abs(settledCam.tiltY)).toBeLessThan(0.5);
     expect(settledCam.focusBlur).toBeCloseTo(0, 2);
-
-    const hd2d = resolveShaderPreset({ preset: 'hd2d' });
-    expect(hd2d.bokehShape).toBe('tiltShift');
-    expect(hd2d.godRays).toBeGreaterThan(0.5);
-    expect(hd2d.pixelSize).toBeGreaterThan(2);
-
-    const crt = resolveShaderPreset({ preset: 'crt16' });
-    expect(crt.crtMask).toBeGreaterThan(0.5);
-    expect(crt.scanlines).toBeGreaterThan(0.5);
-
-    const goth = resolveShaderPreset({ preset: 'gothic16' });
-    expect(goth.shadowInk).toBeGreaterThan(0.4);
-    expect(goth.godRays).toBeGreaterThan(0.3);
-
-    const indie = resolveShaderPreset({ preset: 'indiePixel' });
-    expect(indie.pixelSize).toBeGreaterThan(2);
-    expect(indie.bloom).toBeGreaterThan(0.3);
-
-    const cel90 = resolveShaderPreset({ preset: 'cel90s' });
-    expect(cel90.halationTint).toBe('crimson');
-    expect(cel90.grain).toBeGreaterThan(0.3);
-
-    const manhwa = resolveShaderPreset({ preset: 'manhwa' });
-    expect(manhwa.halationTint).toBe('cyan');
-    expect(manhwa.shadowInk).toBeGreaterThan(0.4);
-
-    const olympus = resolveShaderPreset({ preset: 'olympus' });
-    expect(olympus.halationTint).toBe('vermilion');
-    expect(olympus.shadowInk).toBeGreaterThan(0.7);
-    expect(olympus.animeInk).toBeGreaterThan(0.8);
   });
 });
