@@ -1,0 +1,126 @@
+# Standalone TOML + inline HTML/CSS scene for bebou-motion
+# Render: node cli/bebou-motion.mjs render examples/html-bento.toml --out html-bento.mp4
+
+id = "toml-html-bento"
+title = "TOML + Inline HTML/CSS Bento"
+width = 1280
+height = 720
+fps = 60
+duration = 6.0
+background = "#F5F5F7"
+shutterAngle = 180
+
+[[camera]]
+t = 0.0
+x = 640
+y = 360
+zoom = 1.12
+
+[[camera]]
+t = 1.0
+x = 640
+y = 360
+zoom = 1.0
+easing = "springGentle"
+
+[[camera]]
+t = 2.6
+x = 870
+y = 350
+zoom = 1.38
+easing = "spring"
+
+[[camera]]
+t = 4.6
+x = 640
+y = 360
+zoom = 1.0
+easing = "springGentle"
+
+[[layers]]
+id = "bg-dots"
+type = "grid"
+spacing = 28
+color = "#E2E2E8"
+variant = "dots"
+dotRadius = 1.15
+
+[[layers]]
+id = "bento-html"
+type = "html"
+x = 80
+y = 84
+width = 1120
+height = 552
+radius = 22
+css = """
+.grid {
+  width: 100%; height: 100%;
+  display: grid; grid-template-columns: 1.15fr 1fr; gap: 18px;
+}
+.card {
+  background: #FFFFFF; border: 1px solid #E4E4E7; border-radius: 22px;
+  padding: 28px; display: flex; flex-direction: column; justify-content: space-between;
+}
+.card.dark { background: #18181B; border-color: #18181B; color: #FFFFFF; }
+.tag { font-size: 12px; font-weight: 700; color: #D3336A; letter-spacing: 0.06em; text-transform: uppercase; }
+.card.dark .tag { color: #FFD23F; }
+h1 { margin: 10px 0 0; font-size: 46px; line-height: 1.06; letter-spacing: -0.03em; font-weight: 800; }
+p { margin: 14px 0 0; font-size: 17px; line-height: 1.45; color: #A1A1AA; }
+.rows { display: flex; flex-direction: column; gap: 12px; margin-top: 18px; }
+.row { display: flex; justify-content: space-between; align-items: center; background: #F5F5F7; padding: 14px 16px; border-radius: 12px; font-size: 15px; font-weight: 600; }
+.val { font-family: ui-monospace, monospace; color: #17754A; font-weight: 700; }
+"""
+html = """
+<div class="grid">
+  <div class="card dark">
+    <div>
+      <div class="tag">80/20 Programmatic Video</div>
+      <h1>TOML + HTML.<br/>Zero bundler.</h1>
+      <p>Agents write clean Flexbox &amp; CSS Grid once. WebGPU + WebCodecs renders at 150+ fps.</p>
+    </div>
+    <div style="font-family:ui-monospace,monospace;font-size:13px;color:#FFD23F">motion.bebou.app · v0.2</div>
+  </div>
+  <div class="card">
+    <div>
+      <div class="tag">Measured on Apple Silicon</div>
+      <div class="rows">
+        <div class="row"><span>10s 720p60 MP4 export</span><span class="val">3.6 s</span></div>
+        <div class="row"><span>WebGPU directional blur</span><span class="val">13-tap WGSL</span></div>
+        <div class="row"><span>React / Webpack scaffold</span><span class="val">0 files</span></div>
+        <div class="row"><span>Server / FFmpeg CPU</span><span class="val">None</span></div>
+      </div>
+    </div>
+    <div style="font-size:13px;color:#71717A">Authored in pure TOML with triple-quoted HTML blocks.</div>
+  </div>
+</div>
+"""
+
+[[layers]]
+id = "demo-cursor"
+type = "cursor"
+from = 1.6
+to = 5.4
+size = 28
+fill = "#FFFFFF"
+stroke = "#111113"
+rippleColor = "#D3336A"
+
+  [[layers.waypoints]]
+  t = 1.6
+  x = 420
+  y = 580
+
+  [[layers.waypoints]]
+  t = 2.8
+  x = 960
+  y = 264
+  click = true
+  arc = 0.2
+
+  [[layers.waypoints]]
+  t = 4.4
+  x = 960
+  y = 338
+  click = true
+  arc = 0.14

@@ -1,0 +1,559 @@
+/**
+ * Declarative, agent-first scene schema for bebou-motion.
+ * Every property is deterministic as a function of time `t` (in seconds).
+ */
+
+export type EasingName =
+  | 'linear'
+  | 'easeOutCubic'
+  | 'easeInOutCubic'
+  | 'easeOutExpo'
+  | 'easeInOutExpo'
+  | 'easeOutQuint'
+  | 'easeInOutQuint'
+  | 'minimumJerk'
+  | 'spring'
+  | 'springSnappy'
+  | 'springBouncy'
+  | 'springGentle';
+
+export interface SpringConfig {
+  stiffness?: number;
+  damping?: number;
+  mass?: number;
+}
+
+export interface Keyframe<T = number> {
+  /** Timestamp in seconds */
+  t: number;
+  value: T;
+  easing?: EasingName;
+  spring?: SpringConfig;
+}
+
+export type Animatable<T = number> = T | Keyframe<T>[];
+
+export type ShaderPreset =
+  | 'studio'
+  | 'cinema'
+  | 'anamorphic'
+  | 'tiltShift'
+  | 'editorial'
+  | 'retro'
+  | 'hd2d'
+  | 'crt16'
+  | 'gothic16'
+  | 'indiePixel'
+  | 'cel90s'
+  | 'manhwa'
+  | 'olympus'
+  | 'pixel16'
+  | 'pico8'
+  | 'gameboy'
+  | 'anime'
+  | 'animeNoir'
+  | 'clean';
+
+export type BokehShape = 'circle' | 'hex' | 'anamorphic' | 'tiltShift';
+export type ColorGrade = 'neutral' | 'warm' | 'cool' | 'mono';
+export type PixelPalette = 'none' | 'snes' | 'pico8' | 'gameboy' | 'amber';
+export type HalationTint = 'warm' | 'crimson' | 'cyan' | 'vermilion';
+
+export interface ShaderConfig {
+  preset?: ShaderPreset;
+  /** Optical bokeh aperture shape ('circle' | 'hex' | 'anamorphic' | 'tiltShift') */
+  bokehShape?: BokehShape;
+  /** Chromatic dispersion strength during fast whip-pans (0..1) */
+  chromatic?: number;
+  /** Peripheral optical depth-of-field strength (0..1) */
+  dof?: number;
+  /** Soft optical highlight bloom / halation (0..1) */
+  bloom?: number;
+  /** Organic 35mm monochrome film grain (0..1) */
+  grain?: number;
+  /** Subtle spherical barrel/pincushion lens distortion (-0.25..0.25) */
+  lensDistortion?: number;
+  /** Crisp hardware monitor micro-scanlines (0..1) */
+  scanlines?: number;
+  /** Studio color grade ('neutral' | 'warm' | 'cool' | 'mono') */
+  grade?: ColorGrade;
+  /** Subtle studio radial vignette strength (0..0.35) */
+  vignette?: number;
+  /** Micro-sharpening clarity for crisp zoomed typography (0..0.5) */
+  clarity?: number;
+  /** Automatic 3D inertial camera banking into fast pans (0..2, degrees multiplier) */
+  inertialTilt?: number;
+  /** Subtle glass specular sheen when stage is tilted in 3D (0..1) */
+  specular?: number;
+  /** Pixel Art virtual pixel block size in screen px (0 = off, 2..12 = retro pixel grid) */
+  pixelSize?: number;
+  /** Pixel Art color levels per channel when palette is 'none'/'snes' (3..32, default 10) */
+  pixelColors?: number;
+  /** Pixel Art 4x4 Bayer ordered dithering intensity (0..1) */
+  pixelDither?: number;
+  /** Pixel Art retro palette mapping ('none' | 'snes' | 'pico8' | 'gameboy' | 'amber') */
+  pixelPalette?: PixelPalette;
+  /** Pixel Art crisp dark sprite ink outline strength (0..1) */
+  pixelOutline?: number;
+  /** Anime / graphic-novel Sobel ink linework strength (0..1) */
+  animeInk?: number;
+  /** Anime cel-shading tone bands (0 = off, 3..8 = cel steps) */
+  animeBands?: number;
+  /** Atmospheric highlight halation / energy aura glow (0..1) */
+  animeHalation?: number;
+  /** Cel color vibrance & cool/warm shadow shift (0..1) */
+  animeVibrance?: number;
+  /** Volumetric diagonal screen-space god rays / light shafts (0..1, HD-2D & Gothic) */
+  godRays?: number;
+  /** Sony PVM / Trinitron RGB phosphor aperture grille mask (0..1) */
+  crtMask?: number;
+  /** Graphic-novel / dark-gothic black ink shadow crush (0..1) */
+  shadowInk?: number;
+  /** Halation color profile ('warm' | 'crimson' 90s film | 'cyan' manhwa aura | 'vermilion' underworld) */
+  halationTint?: HalationTint;
+}
+
+export interface CameraKeyframe {
+  /** Timestamp in seconds */
+  t: number;
+  /** Center of camera view in scene coordinates (default width/2) */
+  x: number;
+  /** Center of camera view in scene coordinates (default height/2) */
+  y: number;
+  /** Zoom factor (1 = 100%, 2 = 200%) */
+  zoom: number;
+  /** 2D roll rotation in degrees (default 0) */
+  rotate?: number;
+  /** 3D WebGPU perspective pitch in degrees (e.g. -10..10) */
+  tiltX?: number;
+  /** 3D WebGPU perspective yaw in degrees (e.g. -14..14) */
+  tiltY?: number;
+  /** Optical rack-focus blur radius (0 = tack-sharp, 1 = soft defocus) */
+  focusBlur?: number;
+  /** Peripheral depth-of-field bokeh intensity (0..1) */
+  dof?: number;
+  /** Normalized focal point X (0..1, default 0.5) for DoF */
+  focusX?: number;
+  /** Normalized focal point Y (0..1, default 0.5) for DoF */
+  focusY?: number;
+  easing?: EasingName;
+  spring?: SpringConfig;
+}
+
+export interface CameraState {
+  x: number;
+  y: number;
+  zoom: number;
+  rotate: number;
+  tiltX: number;
+  tiltY: number;
+  focusBlur: number;
+  dof: number;
+  focusX: number;
+  focusY: number;
+  /** Instantaneous velocity in scene px/s, zoom/s, deg/s for WebGPU optical shaders */
+  vx: number;
+  vy: number;
+  vZoom: number;
+  vRotate: number;
+}
+
+export interface ShadowSpec {
+  color: string;
+  blur: number;
+  offsetX?: number;
+  offsetY?: number;
+}
+
+export interface BaseLayer {
+  id: string;
+  /** Layer becomes visible at `from` seconds (default 0) */
+  from?: number;
+  /** Layer disappears after `to` seconds (default scene.duration) */
+  to?: number;
+  /** Screen-space fixed (HUD/watermark/caption) ignores camera zoom/pan */
+  fixed?: boolean;
+  x?: Animatable<number>;
+  y?: Animatable<number>;
+  scale?: Animatable<number>;
+  scaleX?: Animatable<number>;
+  scaleY?: Animatable<number>;
+  rotate?: Animatable<number>;
+  opacity?: Animatable<number>;
+  /** Optional clip reveal progress 0..1 */
+  reveal?: Animatable<number>;
+  revealDirection?: 'up' | 'down' | 'left' | 'right';
+}
+
+export interface GridLayer extends BaseLayer {
+  type: 'grid';
+  spacing: number;
+  color: string;
+  variant?: 'dots' | 'lines';
+  dotRadius?: number;
+  lineWidth?: number;
+}
+
+export interface CardLayer extends BaseLayer {
+  type: 'card';
+  width: Animatable<number>;
+  height: Animatable<number>;
+  radius?: number;
+  fill: string;
+  stroke?: string;
+  strokeWidth?: number;
+  shadow?: ShadowSpec;
+}
+
+export interface RectLayer extends BaseLayer {
+  type: 'rect';
+  width: Animatable<number>;
+  height: Animatable<number>;
+  radius?: number;
+  fill?: string;
+  stroke?: string;
+  strokeWidth?: number;
+  shadow?: ShadowSpec;
+}
+
+export interface CircleLayer extends BaseLayer {
+  type: 'circle';
+  radius: Animatable<number>;
+  fill?: string;
+  stroke?: string;
+  strokeWidth?: number;
+}
+
+export interface TextLayer extends BaseLayer {
+  type: 'text';
+  text: string;
+  fontSize: number;
+  fontWeight?: number | string;
+  fontFamily?: 'sans' | 'mono' | 'rounded';
+  color: string;
+  align?: 'left' | 'center' | 'right';
+  baseline?: 'top' | 'middle' | 'alphabetic';
+  letterSpacing?: number;
+  lineHeight?: number;
+  maxWidth?: number;
+  /** Kinetic stagger mode for multi-word/multi-line headlines */
+  stagger?: 'none' | 'word' | 'line' | 'char';
+  staggerDelay?: number;
+  staggerDuration?: number;
+  staggerOffsetY?: number;
+  /** Optional focus-resolve blur radius in px */
+  blur?: Animatable<number>;
+  /** Optional animated strikethrough progress 0..1 */
+  strikethrough?: Animatable<number>;
+  strikethroughColor?: string;
+}
+
+export interface CounterLayer extends BaseLayer {
+  type: 'counter';
+  value: Animatable<number>;
+  prefix?: string;
+  suffix?: string;
+  decimals?: number;
+  fontSize: number;
+  fontWeight?: number | string;
+  fontFamily?: 'sans' | 'mono' | 'rounded';
+  color: string;
+  align?: 'left' | 'center' | 'right';
+  letterSpacing?: number;
+}
+
+export interface BadgeLayer extends BaseLayer {
+  type: 'badge';
+  text: string;
+  fill: string;
+  color: string;
+  stroke?: string;
+  fontSize?: number;
+  fontWeight?: number | string;
+  dotColor?: string;
+  paddingX?: number;
+  paddingY?: number;
+  radius?: number;
+}
+
+export interface PathLayer extends BaseLayer {
+  type: 'path';
+  /** SVG path `d` string OR explicit polyline points */
+  d?: string;
+  points?: Array<[number, number]>;
+  /** Smooth orthogonal 90-degree rounded corners when using points */
+  cornerRadius?: number;
+  stroke: string;
+  strokeWidth?: number;
+  fill?: string;
+  lineCap?: CanvasLineCap;
+  lineJoin?: CanvasLineJoin;
+  dash?: number[];
+  /** Animated path drawing progress 0..1 */
+  draw?: Animatable<number>;
+  /** Optional moving pulse dot along the path 0..1 */
+  pulse?: Animatable<number>;
+  pulseColor?: string;
+  pulseRadius?: number;
+  arrowEnd?: boolean;
+  arrowSize?: number;
+}
+
+export interface SparklineLayer extends BaseLayer {
+  type: 'sparkline';
+  width: number;
+  height: number;
+  values: number[];
+  stroke: string;
+  strokeWidth?: number;
+  fillTop?: string;
+  fillBottom?: string;
+  draw?: Animatable<number>;
+  showEndDot?: boolean;
+  gridLines?: number;
+  gridColor?: string;
+}
+
+export interface BarChartLayer extends BaseLayer {
+  type: 'barChart';
+  width: number;
+  height: number;
+  bars: Array<{
+    label: string;
+    value: number;
+    max: number;
+    color: string;
+    valueLabel?: string;
+  }>;
+  progress?: Animatable<number>;
+  stagger?: number;
+  labelColor?: string;
+  trackColor?: string;
+  barHeight?: number;
+  gap?: number;
+}
+
+export interface ProgressRingLayer extends BaseLayer {
+  type: 'progressRing';
+  radius: number;
+  thickness: number;
+  progress: Animatable<number>;
+  color: string;
+  trackColor: string;
+  label?: string;
+  labelColor?: string;
+}
+
+export interface CodeLayer extends BaseLayer {
+  type: 'code';
+  width: number;
+  height: number;
+  title?: string;
+  lines: string[];
+  /** Character count revealed (for typing animation) */
+  visibleChars?: Animatable<number>;
+  /** 1-based line index to highlight with an accent bar */
+  highlightLine?: Animatable<number>;
+  /** Optional range of 1-based lines to focus (dims other lines) */
+  focusRange?: [number, number];
+  theme?: 'dark' | 'light';
+  fontSize?: number;
+  radius?: number;
+  showDots?: boolean;
+  shadow?: ShadowSpec;
+}
+
+export interface CursorWaypoint {
+  t: number;
+  x: number;
+  y: number;
+  click?: boolean;
+  drag?: boolean;
+  arc?: number;
+}
+
+export interface CursorLayer extends BaseLayer {
+  type: 'cursor';
+  waypoints: CursorWaypoint[];
+  size?: number;
+  fill?: string;
+  stroke?: string;
+  rippleColor?: string;
+}
+
+export interface CalloutLayer extends BaseLayer {
+  type: 'callout';
+  text: string;
+  subtext?: string;
+  fill?: string;
+  color?: string;
+  subColor?: string;
+  stroke?: string;
+  accent?: string;
+  pointer?: 'none' | 'left' | 'right' | 'top' | 'bottom';
+  shadow?: ShadowSpec;
+}
+
+export interface KeycapLayer extends BaseLayer {
+  type: 'keycap';
+  keys: string[];
+  pressed?: Animatable<number>;
+  theme?: 'light' | 'dark';
+}
+
+export interface MediaLayer extends BaseLayer {
+  type: 'media';
+  /** Asset key resolved via RenderAssets (image or video frame) */
+  assetId: string;
+  width: number;
+  height: number;
+  radius?: number;
+  stroke?: string;
+  strokeWidth?: number;
+  shadow?: ShadowSpec;
+  fit?: 'cover' | 'contain';
+  /** Start time offset into a video asset (seconds) */
+  mediaStart?: number;
+  /** Playback rate multiplier for video assets */
+  playbackRate?: number;
+  /** Optional browser window chrome bar */
+  chromeTitle?: string;
+  chromeTheme?: 'light' | 'dark';
+}
+
+export interface WipeLayer extends BaseLayer {
+  type: 'wipe';
+  beforeAssetId: string;
+  afterAssetId: string;
+  beforeLabel?: string;
+  afterLabel?: string;
+  width: number;
+  height: number;
+  /** Divider position 0..1 */
+  split: Animatable<number>;
+  radius?: number;
+  stroke?: string;
+  shadow?: ShadowSpec;
+  dividerColor?: string;
+}
+
+export interface HtmlLayer extends BaseLayer {
+  type: 'html';
+  /** Arbitrary HTML markup (Flexbox, CSS Grid, tables, inline SVGs, typography) */
+  html: string;
+  /** Optional scoped CSS rules injected inside the SVG foreignObject */
+  css?: string;
+  width: number;
+  height: number;
+  radius?: number;
+  shadow?: ShadowSpec;
+  /** Rasterization DPI multiplier (default 2 for crisp Retina rendering & zoom) */
+  dpr?: number;
+}
+
+export interface GroupLayer extends BaseLayer {
+  type: 'group';
+  children: Layer[];
+  /** Optional per-child stagger delay in seconds applied to child `from` times */
+  staggerDelay?: number;
+}
+
+export interface StackLayer extends BaseLayer {
+  type: 'stack';
+  direction?: 'row' | 'column';
+  gap?: number;
+  padding?: number;
+  /** Item sizes along the main axis (or inferred from child width/height) */
+  children: Layer[];
+  staggerDelay?: number;
+}
+
+export type Layer =
+  | GridLayer
+  | CardLayer
+  | RectLayer
+  | CircleLayer
+  | TextLayer
+  | CounterLayer
+  | BadgeLayer
+  | PathLayer
+  | SparklineLayer
+  | BarChartLayer
+  | ProgressRingLayer
+  | CodeLayer
+  | CursorLayer
+  | CalloutLayer
+  | KeycapLayer
+  | MediaLayer
+  | WipeLayer
+  | HtmlLayer
+  | GroupLayer
+  | StackLayer;
+
+export interface MotionScene {
+  id: string;
+  title: string;
+  description?: string;
+  width: number;
+  height: number;
+  fps: number;
+  duration: number;
+  background: string;
+  /** Shutter angle in degrees for WebGPU directional motion blur (0 = off, 180 = cinematic) */
+  shutterAngle?: number;
+  /** WebGPU optical post-processing configuration (preset + fine controls) */
+  shader?: ShaderConfig;
+  camera?: CameraKeyframe[];
+  layers: Layer[];
+  /** Asset manifest for standalone JSON portability (assetId -> relative URL or data URL) */
+  assets?: Record<string, string>;
+}
+
+/**
+ * Standardized capture artifact (`take/`) emitted by `bebou-motion capture` or `?record=1`.
+ */
+export interface TakeEvent {
+  t: number;
+  type: 'click' | 'dragStart' | 'dragMove' | 'dragEnd' | 'keyframe' | 'label';
+  x?: number;
+  y?: number;
+  label?: string;
+  keyframe?: string;
+  targetBox?: { x: number; y: number; w: number; h: number };
+}
+
+export interface TakeManifest {
+  version: 1;
+  app: string;
+  url: string;
+  width: number;
+  height: number;
+  dpr: number;
+  fps: number;
+  duration: number;
+  keyframes: Record<string, string>;
+  clips: Record<string, string>;
+  events: TakeEvent[];
+}
+
+export type RenderAssetSource =
+  | HTMLImageElement
+  | ImageBitmap
+  | HTMLCanvasElement
+  | HTMLVideoElement
+  | OffscreenCanvas;
+
+export interface RenderAssets {
+  images: Map<string, RenderAssetSource>;
+  /** Optional frame lookup for pre-decoded video frames or procedural clips */
+  videoFrameAt?: (assetId: string, timeSec: number) => RenderAssetSource | null;
+}
+
+export interface ExportMetrics {
+  frames: number;
+  durationSec: number;
+  encodeMs: number;
+  effectiveFps: number;
+  bytes: number;
+  usedWebGPU: boolean;
+}
