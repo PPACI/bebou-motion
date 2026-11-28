@@ -202,15 +202,15 @@ const SHADER_PRESET_BASE = {
         ...ZERO_STYLE,
         preset: 'crt16',
         bokehShape: 'circle',
-        chromatic: 0.26,
+        chromatic: 0.28,
         dof: 0,
-        bloom: 0.46,
+        bloom: 0.5,
         grain: 0.1,
-        lensDistortion: 0.08,
-        scanlines: 0.74,
+        lensDistortion: 0.12,
+        scanlines: 0.86,
         grade: 'warm',
         vignette: 0.24,
-        clarity: 0.1,
+        clarity: 0.12,
         inertialTilt: 0,
         specular: 0.25,
         pixelSize: 3,
@@ -218,7 +218,7 @@ const SHADER_PRESET_BASE = {
         pixelDither: 0.58,
         pixelPalette: 'snes',
         pixelOutline: 0.24,
-        crtMask: 0.78,
+        crtMask: 0.88,
     },
     gothic16: {
         ...ZERO_STYLE,
@@ -1316,11 +1316,29 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   outColor = applyColorGrade(outColor, gradeMode);
-  outColor = applyCrtPhosphor(outColor, in.uv, crtMask);
+
+  let lensK = u.u6.x;
+  let crtUv = select(in.uv, applyLensDistortion(in.uv, lensK), crtMask > 0.05 && abs(lensK) > 0.01);
+  outColor = applyCrtPhosphor(outColor, crtUv, crtMask);
 
   if (scanlines > 0.01) {
-    let scan = 0.5 + 0.5 * sin(in.uv.y * 240.0 * 6.2831853);
-    outColor = outColor * (1.0 - scan * 0.18 * scanlines);
+    let lumS = dot(outColor, vec3<f32>(0.299, 0.587, 0.114));
+    // Beam-width modulated 240p scanlines: deeper dark troughs in shadows, slight phosphor bloom on bright rows
+    let scanWave = 0.5 + 0.5 * sin(crtUv.y * 210.0 * 6.2831853);
+    let beamGap = pow(scanWave, 1.35) * mix(1.0, 0.62, smoothstep(0.45, 0.98, lumS));
+    outColor = clamp(outColor * (1.0 + scanlines * 0.11) * (1.0 - beamGap * 0.38 * scanlines), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+
+  // Subtle curved Sony PVM CRT glass bezel & corner roll-off when CRT phosphor + barrel curve are active
+  if (crtMask > 0.45 && lensK > 0.05) {
+    let c = (in.uv - vec2<f32>(0.5)) * 2.0;
+    let r2 = dot(c, c);
+    let curved = c * (1.0 + lensK * 0.42 * r2);
+    let dTube = sdRoundedBox(curved, vec2<f32>(1.055, 1.055), 0.13);
+    let tubeMask = 1.0 - smoothstep(-0.016, 0.008, dTube);
+    let edgeRoll = 1.0 - smoothstep(-0.085, 0.0, dTube) * 0.34;
+    let glassSheen = smoothstep(0.65, -0.35, in.uv.x * 0.65 + in.uv.y * 1.1) * 0.028 * crtMask;
+    outColor = (outColor * edgeRoll + vec3<f32>(glassSheen)) * tubeMask;
   }
 
   if (vignette > 0.001) {

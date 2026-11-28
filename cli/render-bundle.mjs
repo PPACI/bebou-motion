@@ -3768,15 +3768,15 @@ var SHADER_PRESET_BASE = {
     ...ZERO_STYLE,
     preset: "crt16",
     bokehShape: "circle",
-    chromatic: 0.26,
+    chromatic: 0.28,
     dof: 0,
-    bloom: 0.46,
+    bloom: 0.5,
     grain: 0.1,
-    lensDistortion: 0.08,
-    scanlines: 0.74,
+    lensDistortion: 0.12,
+    scanlines: 0.86,
     grade: "warm",
     vignette: 0.24,
-    clarity: 0.1,
+    clarity: 0.12,
     inertialTilt: 0,
     specular: 0.25,
     pixelSize: 3,
@@ -3784,7 +3784,7 @@ var SHADER_PRESET_BASE = {
     pixelDither: 0.58,
     pixelPalette: "snes",
     pixelOutline: 0.24,
-    crtMask: 0.78
+    crtMask: 0.88
   },
   gothic16: {
     ...ZERO_STYLE,
@@ -4859,11 +4859,29 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   outColor = applyColorGrade(outColor, gradeMode);
-  outColor = applyCrtPhosphor(outColor, in.uv, crtMask);
+
+  let lensK = u.u6.x;
+  let crtUv = select(in.uv, applyLensDistortion(in.uv, lensK), crtMask > 0.05 && abs(lensK) > 0.01);
+  outColor = applyCrtPhosphor(outColor, crtUv, crtMask);
 
   if (scanlines > 0.01) {
-    let scan = 0.5 + 0.5 * sin(in.uv.y * 240.0 * 6.2831853);
-    outColor = outColor * (1.0 - scan * 0.18 * scanlines);
+    let lumS = dot(outColor, vec3<f32>(0.299, 0.587, 0.114));
+    // Beam-width modulated 240p scanlines: deeper dark troughs in shadows, slight phosphor bloom on bright rows
+    let scanWave = 0.5 + 0.5 * sin(crtUv.y * 210.0 * 6.2831853);
+    let beamGap = pow(scanWave, 1.35) * mix(1.0, 0.62, smoothstep(0.45, 0.98, lumS));
+    outColor = clamp(outColor * (1.0 + scanlines * 0.11) * (1.0 - beamGap * 0.38 * scanlines), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+
+  // Subtle curved Sony PVM CRT glass bezel & corner roll-off when CRT phosphor + barrel curve are active
+  if (crtMask > 0.45 && lensK > 0.05) {
+    let c = (in.uv - vec2<f32>(0.5)) * 2.0;
+    let r2 = dot(c, c);
+    let curved = c * (1.0 + lensK * 0.42 * r2);
+    let dTube = sdRoundedBox(curved, vec2<f32>(1.055, 1.055), 0.13);
+    let tubeMask = 1.0 - smoothstep(-0.016, 0.008, dTube);
+    let edgeRoll = 1.0 - smoothstep(-0.085, 0.0, dTube) * 0.34;
+    let glassSheen = smoothstep(0.65, -0.35, in.uv.x * 0.65 + in.uv.y * 1.1) * 0.028 * crtMask;
+    outColor = (outColor * edgeRoll + vec3<f32>(glassSheen)) * tubeMask;
   }
 
   if (vignette > 0.001) {
@@ -41148,23 +41166,46 @@ function createFlagshipReelScene(assetOverrides) {
       { start: 0, preset: "clean", background: "#09090D", label: "Act 1 \xB7 Clean Cold Open (clean)" },
       {
         start: 8,
+        preset: "clean",
+        clarity: 0.14,
+        background: "#F5F5F7",
+        label: "Act 2a \xB7 Flat Code Authoring (clean)"
+      },
+      {
+        start: 12,
+        fade: 0.65,
         preset: "cinema",
-        dof: 0.24,
-        bloom: 0.1,
+        dof: 0.54,
+        bloom: 0.22,
+        chromatic: 0.28,
         grain: 0,
         scanlines: 0,
-        background: "#F5F5F7",
-        label: "Act 2 \xB7 Code + Inline HTML/CSS (cinema 3D)"
+        specular: 0.95,
+        background: "#EAEAF0",
+        label: "Act 2b \xB7 3D Shadows & Hex Bokeh (cinema)"
       },
       {
         start: 18.5,
-        preset: "cinema",
-        dof: 0.22,
-        bloom: 0.08,
-        grain: 0,
+        preset: "tiltShift",
+        dof: 0.78,
+        bloom: 0.14,
+        grain: 0.04,
+        chromatic: 0.12,
         scanlines: 0,
         background: "#F5F5F7",
-        label: "Act 3 \xB7 Live PR Diff & AI Review (cinema 3D)"
+        label: "Act 3a \xB7 Sweeping Focus Band (tiltShift)"
+      },
+      {
+        start: 24.8,
+        fade: 0.55,
+        preset: "editorial",
+        dof: 0.24,
+        bloom: 0.26,
+        grain: 0.36,
+        grade: "warm",
+        scanlines: 0,
+        background: "#F5F2EC",
+        label: "Act 3b \xB7 Warm 35mm Film Grade (editorial)"
       },
       {
         start: 29,
@@ -41179,29 +41220,37 @@ function createFlagshipReelScene(assetOverrides) {
       {
         start: 36,
         preset: "crt16",
-        crtMask: 0.8,
-        scanlines: 0.76,
+        crtMask: 0.92,
+        scanlines: 0.92,
+        lensDistortion: 0.13,
+        bloom: 0.52,
         background: "#08070C",
-        label: "Act 5a \xB7 16-Bit PVM (crt16)"
+        label: "Act 5a \xB7 Curved 16-Bit PVM CRT (crt16)"
       },
       {
         start: 39.5,
         presets: ["hd2d", "crt16"],
-        godRays: 0.72,
-        crtMask: 0.74,
-        scanlines: 0.64,
+        godRays: 0.78,
+        crtMask: 0.88,
+        scanlines: 0.86,
+        lensDistortion: 0.11,
+        bloom: 0.58,
         background: "#08070C",
         label: "Act 5b \xB7 Live Combined (hd2d + crt16)"
       },
       {
         start: 43.5,
-        preset: "cinema",
-        dof: 0.22,
-        bloom: 0.1,
-        grain: 0,
+        preset: "anamorphic",
+        dof: 0.44,
+        bloom: 0.34,
+        chromatic: 0.38,
+        grain: 0.08,
+        lensDistortion: 0.045,
+        grade: "cool",
+        specular: 0.95,
         scanlines: 0,
-        background: "#F5F5F7",
-        label: "Act 6 \xB7 Apple-Bento UI & 4K Telemetry (cinema 3D)"
+        background: "#E9ECF2",
+        label: "Act 6 \xB7 2:1 Anamorphic Optics (anamorphic)"
       },
       {
         start: 54,
@@ -41221,40 +41270,40 @@ function createFlagshipReelScene(assetOverrides) {
       { t: 1.1, x: 640, y: 360, zoom: 1, focusBlur: 0, easing: "easeOutCubic" },
       { t: 6.7, x: 640, y: 360, zoom: 1 },
       { t: 7.96, x: 890, y: 350, zoom: 1.32, easing: "easeInOutCubic" },
-      // Act 2 (8.0–18.5s): Clean cinematographic 3D Code + Live HTML/CSS integration
-      { t: 8.02, x: 640, y: 360, zoom: 1.08, tiltY: -9, tiltX: 4, focusBlur: 0.42, easing: "linear" },
-      { t: 9.3, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, easing: "springGentle" },
-      { t: 13.2, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0 },
-      { t: 14.5, x: 840, y: 365, zoom: 1.24, tiltY: 7.5, tiltX: -2.2, easing: "spring" },
-      { t: 17.1, x: 820, y: 375, zoom: 1.2, tiltY: 6, tiltX: -1.8, easing: "easeInOutCubic" },
-      { t: 18.42, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, easing: "springGentle" },
-      // Act 3 (18.5–29.0s): Clean cinematographic PR Diff & AI Code Review + Merge
-      { t: 18.52, x: 640, y: 360, zoom: 1.08, tiltY: 8.5, tiltX: 3.5, focusBlur: 0.38, easing: "linear" },
-      { t: 19.8, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, easing: "springGentle" },
-      { t: 20.8, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0 },
-      { t: 22.2, x: 520, y: 335, zoom: 1.18, tiltY: -6.5, tiltX: -1.8, easing: "spring" },
-      { t: 24.1, x: 520, y: 335, zoom: 1.18, tiltY: -6, tiltX: -1.6, easing: "easeInOutCubic" },
-      { t: 25.3, x: 865, y: 420, zoom: 1.22, tiltY: 6.5, tiltX: -2, easing: "spring" },
-      { t: 27.8, x: 865, y: 420, zoom: 1.2, tiltY: 5.5, tiltX: -1.6, easing: "easeInOutCubic" },
-      { t: 28.9, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, easing: "springGentle" },
+      // Act 2 (8.0–18.5s): Flat `clean` code typing -> bold 3D `cinema` lift with 2-tier floor shadows + hex bokeh rack-focus
+      { t: 8.02, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.32, focusY: 0.5, easing: "linear" },
+      { t: 12, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.5, focusY: 0.5 },
+      { t: 13.3, x: 760, y: 365, zoom: 1.16, tiltY: -13.5, tiltX: 6.5, focusBlur: 0.48, focusX: 0.68, focusY: 0.52, easing: "spring" },
+      { t: 14.7, x: 840, y: 368, zoom: 1.24, tiltY: 11.5, tiltX: -4.2, focusBlur: 0, focusX: 0.66, focusY: 0.56, easing: "springGentle" },
+      { t: 17.1, x: 825, y: 374, zoom: 1.2, tiltY: 9.5, tiltX: -3.2, focusBlur: 0, focusX: 0.66, focusY: 0.6, easing: "easeInOutCubic" },
+      { t: 18.42, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, easing: "springGentle" },
+      // Act 3 (18.5–29.0s): Centered `tiltShift` sweeping focal plane down WGSL diff -> warm 35mm `editorial` push on Merge
+      { t: 18.52, x: 640, y: 360, zoom: 1.05, tiltY: 0, tiltX: 2.2, focusBlur: 0.32, focusX: 0.5, focusY: 0.24, easing: "linear" },
+      { t: 19.6, x: 640, y: 360, zoom: 1.03, tiltY: 0, tiltX: 2, focusBlur: 0, focusX: 0.5, focusY: 0.28, easing: "easeOutCubic" },
+      { t: 21.6, x: 640, y: 360, zoom: 1.04, tiltY: 0, tiltX: 1.5, focusBlur: 0, focusX: 0.5, focusY: 0.49, easing: "easeInOutCubic" },
+      { t: 23.6, x: 640, y: 360, zoom: 1.04, tiltY: 0, tiltX: 1.5, focusBlur: 0, focusX: 0.5, focusY: 0.74, easing: "easeInOutCubic" },
+      { t: 24.7, x: 640, y: 360, zoom: 1.04, tiltY: 0, tiltX: 1.5, focusBlur: 0, focusX: 0.5, focusY: 0.74 },
+      { t: 25.6, x: 840, y: 410, zoom: 1.18, tiltY: 6.5, tiltX: -2, focusBlur: 0, focusX: 0.66, focusY: 0.64, easing: "springGentle" },
+      { t: 27.9, x: 840, y: 410, zoom: 1.16, tiltY: 5.5, tiltX: -1.6, focusBlur: 0, focusX: 0.66, focusY: 0.64, easing: "easeInOutCubic" },
+      { t: 28.9, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, easing: "springGentle" },
       // Act 4 (29.0–36.0s): HD-2D Cathedral rack-focus dolly (NO CRT)
       { t: 29.02, x: 590, y: 376, zoom: 1.24, tiltY: 0, tiltX: 0, focusBlur: 0.62, focusX: 0.48, focusY: 0.62, easing: "linear" },
       { t: 30.6, x: 635, y: 360, zoom: 1.06, focusBlur: 0, focusX: 0.52, focusY: 0.6, easing: "easeOutCubic" },
       { t: 35.95, x: 662, y: 348, zoom: 1.18, focusBlur: 0, focusX: 0.56, focusY: 0.55, easing: "easeInOutCubic" },
-      // Act 5 (36.0–43.5s): Boss Arena (3.5s pure CRT -> impact jolt -> 4.0s HD-2D + CRT combined)
+      // Act 5 (36.0–43.5s): Boss Arena (3.5s curved PVM CRT + scanlines -> impact jolt -> 4.0s HD-2D + CRT combined)
       { t: 36.02, x: 650, y: 362, zoom: 1.18, easing: "linear" },
       { t: 36.8, x: 640, y: 360, zoom: 1.05, easing: "springSnappy" },
       { t: 39.42, x: 660, y: 356, zoom: 1.12, easing: "easeInOutCubic" },
       { t: 39.56, x: 682, y: 346, zoom: 1.24, easing: "easeOutExpo" },
       { t: 40.2, x: 648, y: 356, zoom: 1.08, easing: "springSnappy" },
       { t: 43.45, x: 668, y: 348, zoom: 1.15, easing: "easeInOutCubic" },
-      // Act 6 (43.5–54.0s): Clean cinematographic Apple-Bento Web UI & 200 fps / 4K VSync telemetry
-      { t: 43.52, x: 640, y: 360, zoom: 1.08, tiltY: -9, tiltX: 4, focusBlur: 0.35, easing: "linear" },
-      { t: 44.8, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, easing: "springGentle" },
-      { t: 47.4, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0 },
-      { t: 48.7, x: 830, y: 270, zoom: 1.24, tiltY: 7, tiltX: -2.5, easing: "spring" },
-      { t: 51.6, x: 780, y: 325, zoom: 1.18, tiltY: 5, tiltX: -1.5, easing: "easeInOutCubic" },
-      { t: 53.9, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, easing: "springGentle" },
+      // Act 6 (43.5–54.0s): 2:1 `anamorphic` Cinema Optics — whip-bank + oval bokeh + cool grade onto 4K toggle & pipeline
+      { t: 43.52, x: 640, y: 360, zoom: 1.12, tiltY: -12, tiltX: 5, focusBlur: 0.52, focusX: 0.28, focusY: 0.35, easing: "linear" },
+      { t: 44.9, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.42, focusY: 0.42, easing: "springGentle" },
+      { t: 47.4, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.5, focusY: 0.45 },
+      { t: 48.7, x: 830, y: 270, zoom: 1.24, tiltY: 10.5, tiltX: -3.8, focusBlur: 0, focusX: 0.72, focusY: 0.34, easing: "spring" },
+      { t: 51.6, x: 780, y: 330, zoom: 1.18, tiltY: 8, tiltX: -2.5, focusBlur: 0, focusX: 0.68, focusY: 0.58, easing: "easeInOutCubic" },
+      { t: 53.9, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, easing: "springGentle" },
       // Act 7 (54.0–60.0s): Clean cinematographic lockup with calm 4.7s readable hold
       { t: 54.02, x: 640, y: 360, zoom: 1.08, tiltY: 0, tiltX: 0, focusBlur: 0.4, easing: "linear" },
       { t: 55.3, x: 640, y: 360, zoom: 1, focusBlur: 0, easing: "easeOutCubic" },
@@ -41421,16 +41470,16 @@ function createFlagshipReelScene(assetOverrides) {
           "duration = 60.0",
           "",
           "[[shaderCues]]",
-          "start = 8.0",
-          'preset = "cinema"       # Code + HTML/CSS',
+          "start = 12.0  # 3D shadows + hex bokeh",
+          'preset = "cinema"',
           "",
           "[[shaderCues]]",
-          "start = 29.0",
-          'preset = "hd2d"         # Living fire + rays',
+          "start = 18.5  # Sweeping macro focus",
+          'preset = "tiltShift"',
           "",
           "[[shaderCues]]",
-          "start = 39.5",
-          'presets = ["hd2d", "crt16"]  # Combine!'
+          "start = 39.5  # Stack HD-2D + CRT!",
+          'presets = ["hd2d", "crt16"]'
         ],
         visibleChars: [
           { t: 0.75, value: 0 },
@@ -41482,16 +41531,31 @@ function createFlagshipReelScene(assetOverrides) {
         staggerDelay: 0.055
       },
       {
-        id: "act2-pill",
+        id: "act2-pill-a",
         type: "badge",
+        fixed: true,
         from: 8.35,
-        to: 18.5,
-        x: 970,
-        y: 50,
-        text: 'preset = "cinema" \xB7 Clean 3D',
+        to: 12,
+        x: 948,
+        y: 16,
+        text: 'preset = "clean" \xB7 Flat 2D',
         fill: "#18181B",
         color: "#FFFFFF",
         dotColor: "#5CCB93",
+        fontSize: 13
+      },
+      {
+        id: "act2-pill-b",
+        type: "badge",
+        fixed: true,
+        from: 12,
+        to: 18.5,
+        x: 874,
+        y: 16,
+        text: 'preset = "cinema" \xB7 3D Shadows + Hex',
+        fill: "#18181B",
+        color: "#FFFFFF",
+        dotColor: "#FFD23F",
         fontSize: 13
       },
       {
@@ -41648,13 +41712,28 @@ function createFlagshipReelScene(assetOverrides) {
         staggerDelay: 0.055
       },
       {
-        id: "act3-pill",
+        id: "act3-pill-a",
         type: "badge",
+        fixed: true,
         from: 18.85,
+        to: 24.8,
+        x: 874,
+        y: 16,
+        text: 'preset = "tiltShift" \xB7 Focus Sweep',
+        fill: "#18181B",
+        color: "#FFFFFF",
+        dotColor: "#FF7EA7",
+        fontSize: 13
+      },
+      {
+        id: "act3-pill-b",
+        type: "badge",
+        fixed: true,
+        from: 24.8,
         to: 29,
-        x: 992,
-        y: 50,
-        text: "HTML + Canvas Hybrid",
+        x: 882,
+        y: 16,
+        text: 'preset = "editorial" \xB7 35mm Warm',
         fill: "#18181B",
         color: "#FFFFFF",
         dotColor: "#FFD23F",
@@ -41794,7 +41873,7 @@ function createFlagshipReelScene(assetOverrides) {
         to: 29,
         x: 860,
         y: 432,
-        text: "Ready to ship v0.8.3",
+        text: "Ready to ship v0.8.4",
         fontSize: 23,
         fontWeight: 800,
         color: "#FFFFFF",
@@ -42215,14 +42294,15 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "act6-hdr-badge",
         type: "badge",
-        from: 43.9,
+        fixed: true,
+        from: 43.8,
         to: 54,
-        x: 966,
-        y: 48,
-        text: "60\u2013340 Hz VSync \xB7 0 KB Video",
+        x: 868,
+        y: 16,
+        text: 'preset = "anamorphic" \xB7 2:1 Optics',
         fill: "#18181B",
         color: "#FFFFFF",
-        dotColor: "#FFD23F",
+        dotColor: "#38BDF8",
         fontSize: 13
       },
       {

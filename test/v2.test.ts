@@ -121,22 +121,30 @@ html = """<div style="display:flex">Hello</div>"""
 
     const flagship = demos[0];
     expect(flagship.duration).toBe(60.0);
-    expect(flagship.shaderCues?.length).toBeGreaterThanOrEqual(8);
+    expect(flagship.shaderCues?.length).toBeGreaterThanOrEqual(10);
 
-    // Verify per-act timeline shader resolution on the 60s Flagship Reel (75% clean code/HTML/UI, 25% game GPU)
+    // Verify per-act timeline shader resolution across all 7 distinct shader looks on the 60s Flagship Reel
     const act1Clean = resolveSceneShaderAtTime(flagship, 2.0);
     expect(act1Clean.shader.preset).toBe('clean');
     expect(act1Clean.shader.scanlines).toBe(0);
 
-    const act2HtmlCinema = resolveSceneShaderAtTime(flagship, 12.0);
-    expect(act2HtmlCinema.shader.preset).toBe('cinema');
-    expect(act2HtmlCinema.shader.scanlines).toBe(0);
-    expect(act2HtmlCinema.background).toBe('#F5F5F7');
+    const act2aClean = resolveSceneShaderAtTime(flagship, 10.0);
+    expect(act2aClean.shader.preset).toBe('clean');
+    expect(act2aClean.background).toBe('#F5F5F7');
 
-    const act3PrDiff = resolveSceneShaderAtTime(flagship, 23.0);
-    expect(act3PrDiff.shader.preset).toBe('cinema');
-    expect(act3PrDiff.shader.scanlines).toBe(0);
-    expect(act3PrDiff.background).toBe('#F5F5F7');
+    const act2bCinema = resolveSceneShaderAtTime(flagship, 15.0);
+    expect(act2bCinema.shader.preset).toBe('cinema');
+    expect(act2bCinema.shader.bokehShape).toBe('hex');
+    expect(act2bCinema.shader.scanlines).toBe(0);
+
+    const act3aTiltShift = resolveSceneShaderAtTime(flagship, 21.5);
+    expect(act3aTiltShift.shader.preset).toBe('tiltShift');
+    expect(act3aTiltShift.shader.bokehShape).toBe('tiltShift');
+    expect(act3aTiltShift.shader.dof).toBeGreaterThan(0.6);
+
+    const act3bEditorial = resolveSceneShaderAtTime(flagship, 27.0);
+    expect(act3bEditorial.shader.preset).toBe('editorial');
+    expect(act3bEditorial.shader.grade).toBe('warm');
 
     const act4Hd2d = resolveSceneShaderAtTime(flagship, 32.0);
     expect(act4Hd2d.shader.presets).toEqual(['hd2d']);
@@ -145,17 +153,19 @@ html = """<div style="display:flex">Hello</div>"""
 
     const act5Crt = resolveSceneShaderAtTime(flagship, 37.5);
     expect(act5Crt.shader.presets).toEqual(['crt16']);
-    expect(act5Crt.shader.crtMask).toBeGreaterThan(0.6);
+    expect(act5Crt.shader.crtMask).toBeGreaterThan(0.8);
+    expect(act5Crt.shader.scanlines).toBeGreaterThan(0.8);
 
     const act5Combined = resolveSceneShaderAtTime(flagship, 41.0);
     expect(act5Combined.shader.presets).toEqual(['hd2d', 'crt16']);
     expect(act5Combined.shader.godRays).toBeGreaterThan(0.6);
-    expect(act5Combined.shader.crtMask).toBeGreaterThan(0.6);
+    expect(act5Combined.shader.crtMask).toBeGreaterThan(0.8);
+    expect(act5Combined.shader.scanlines).toBeGreaterThan(0.8);
 
-    const act6Bento = resolveSceneShaderAtTime(flagship, 48.0);
-    expect(act6Bento.shader.preset).toBe('cinema');
-    expect(act6Bento.shader.scanlines).toBe(0);
-    expect(act6Bento.background).toBe('#F5F5F7');
+    const act6Anamorphic = resolveSceneShaderAtTime(flagship, 48.0);
+    expect(act6Anamorphic.shader.preset).toBe('anamorphic');
+    expect(act6Anamorphic.shader.bokehShape).toBe('anamorphic');
+    expect(act6Anamorphic.shader.scanlines).toBe(0);
 
     // Explicit override replaces cue presets cleanly
     const forced = resolveSceneShaderAtTime(flagship, 12.0, { presets: ['cel90s', 'retro'] });
