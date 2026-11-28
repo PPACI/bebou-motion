@@ -1,5 +1,5 @@
 import { clamp } from './math.js';
-import { renderScene2D } from './renderer2d.js';
+import { hasVisibleFixedLayers, renderScene2D } from './renderer2d.js';
 import { BOKEH_SHAPE_INDEX, COLOR_GRADE_INDEX, HALATION_TINT_INDEX, PIXEL_PALETTE_INDEX, parseHexRgb01, resolveSceneShaderAtTime, WebGPUPostProcessor, } from './webgpu.js';
 /**
  * Unified Compositor: renders the deterministic scene via Canvas 2D (with layered shadows
@@ -10,6 +10,8 @@ export class MotionCompositor {
     outputCanvas;
     stageCanvas;
     stageCtx;
+    hudCanvas = null;
+    hudCtx = null;
     outCtx;
     gpu = null;
     pixelScale;
@@ -62,8 +64,24 @@ export class MotionCompositor {
             this.stageCanvas.width = stageW;
             this.stageCanvas.height = stageH;
         }
-        const cam = renderScene2D(this.stageCtx, scene, tSec, assets, effectiveStageScale);
+        const hasHud = this.gpu !== null && hasVisibleFixedLayers(scene, tSec);
+        const cam = renderScene2D(this.stageCtx, scene, tSec, assets, effectiveStageScale, this.gpu ? 'world' : 'all');
         if (this.gpu) {
+            let activeHudCanvas = null;
+            if (hasHud) {
+                if (!this.hudCanvas) {
+                    this.hudCanvas = document.createElement('canvas');
+                    this.hudCtx = this.hudCanvas.getContext('2d');
+                }
+                if (this.hudCanvas && this.hudCtx) {
+                    if (this.hudCanvas.width !== outW || this.hudCanvas.height !== outH) {
+                        this.hudCanvas.width = outW;
+                        this.hudCanvas.height = outH;
+                    }
+                    renderScene2D(this.hudCtx, scene, tSec, assets, outW / Math.max(1, scene.width), 'fixed');
+                    activeHudCanvas = this.hudCanvas;
+                }
+            }
             const shutterSec = (shutter / 360) / Math.max(24, scene.fps);
             const blurX = (cam.vx * cam.zoom * shutterSec) / scene.width;
             const blurY = (cam.vy * cam.zoom * shutterSec) / scene.height;
@@ -125,7 +143,7 @@ export class MotionCompositor {
                 crtMask: shader.crtMask,
                 shadowInk: shader.shadowInk,
                 halationTint: HALATION_TINT_INDEX[shader.halationTint] ?? 0,
-            }, outW, outH);
+            }, outW, outH, activeHudCanvas);
         }
         else if (this.outCtx) {
             if (this.outputCanvas.width !== outW || this.outputCanvas.height !== outH) {

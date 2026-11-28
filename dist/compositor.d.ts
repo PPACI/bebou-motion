@@ -13,6 +13,8 @@ export declare class MotionCompositor {
     readonly outputCanvas: HTMLCanvasElement;
     private readonly stageCanvas;
     private readonly stageCtx;
+    private hudCanvas;
+    private hudCtx;
     private readonly outCtx;
     private gpu;
     private pixelScale;

@@ -90,12 +90,18 @@ export declare class WebGPUPostProcessor {
     private context;
     private pipeline;
     private sampler;
+    private emptyHudView;
     private uniformBuffer;
     private uniformData;
     private srcTexture;
+    private hudTexture;
+    private hudView;
+    private boundHudView;
     private bindGroup;
     private texWidth;
     private texHeight;
+    private hudWidth;
+    private hudHeight;
     private outWidth;
     private outHeight;
     private format;
@@ -103,7 +109,7 @@ export declare class WebGPUPostProcessor {
     private constructor();
     static create(canvas: HTMLCanvasElement): Promise<WebGPUPostProcessor | null>;
     private ensureBuffers;
-    render(sourceCanvas: HTMLCanvasElement, uniforms: OpticalUniforms, targetWidth?: number, targetHeight?: number): void;
+    render(sourceCanvas: HTMLCanvasElement, uniforms: OpticalUniforms, targetWidth?: number, targetHeight?: number, hudCanvas?: HTMLCanvasElement | null): void;
     dispose(): void;
 }
 //# sourceMappingURL=webgpu.d.ts.map

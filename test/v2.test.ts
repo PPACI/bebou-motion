@@ -122,7 +122,7 @@ html = """<div style="display:flex">Hello</div>"""
     expect(flagship.duration).toBe(30.0);
     expect(flagship.shaderCues?.length).toBeGreaterThanOrEqual(8);
 
-    // Verify per-act timeline shader resolution on the 30s Flagship Reel
+    // Verify per-act timeline shader resolution on the 30s Flagship Reel (75% clean code/HTML/UI, 25% game GPU)
     const act1Clean = resolveSceneShaderAtTime(flagship, 1.5);
     expect(act1Clean.shader.preset).toBe('clean');
     expect(act1Clean.shader.scanlines).toBe(0);
@@ -132,20 +132,20 @@ html = """<div style="display:flex">Hello</div>"""
     expect(act2HtmlCinema.shader.scanlines).toBe(0);
     expect(act2HtmlCinema.background).toBe('#F5F5F7');
 
-    const act3Hd2d = resolveSceneShaderAtTime(flagship, 11.0);
-    expect(act3Hd2d.shader.presets).toEqual(['hd2d']);
-    expect(act3Hd2d.shader.godRays).toBeGreaterThan(0.6);
-    expect(act3Hd2d.shader.scanlines).toBe(0);
+    const act3PrDiff = resolveSceneShaderAtTime(flagship, 11.5);
+    expect(act3PrDiff.shader.preset).toBe('cinema');
+    expect(act3PrDiff.shader.scanlines).toBe(0);
+    expect(act3PrDiff.background).toBe('#F5F5F7');
 
-    const act4Combined = resolveSceneShaderAtTime(flagship, 16.0);
-    expect(act4Combined.shader.presets).toEqual(['hd2d', 'crt16']);
-    expect(act4Combined.shader.godRays).toBeGreaterThan(0.6);
-    expect(act4Combined.shader.crtMask).toBeGreaterThan(0.6);
+    const act4Hd2d = resolveSceneShaderAtTime(flagship, 16.0);
+    expect(act4Hd2d.shader.presets).toEqual(['hd2d']);
+    expect(act4Hd2d.shader.godRays).toBeGreaterThan(0.6);
+    expect(act4Hd2d.shader.scanlines).toBe(0);
 
-    const act5Manhwa = resolveSceneShaderAtTime(flagship, 19.0);
-    expect(act5Manhwa.shader.presets).toEqual(['manhwa', 'anamorphic']);
-    expect(act5Manhwa.shader.bokehShape).toBe('anamorphic');
-    expect(act5Manhwa.shader.halationTint).toBe('cyan');
+    const act5Combined = resolveSceneShaderAtTime(flagship, 20.4);
+    expect(act5Combined.shader.presets).toEqual(['hd2d', 'crt16']);
+    expect(act5Combined.shader.godRays).toBeGreaterThan(0.6);
+    expect(act5Combined.shader.crtMask).toBeGreaterThan(0.6);
 
     const act6Bento = resolveSceneShaderAtTime(flagship, 24.0);
     expect(act6Bento.shader.preset).toBe('cinema');

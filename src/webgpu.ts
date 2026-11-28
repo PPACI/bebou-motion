@@ -758,6 +758,7 @@ struct Uniforms {
 @group(0) @binding(0) var samp: sampler;
 @group(0) @binding(1) var srcTex: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> u: Uniforms;
+@group(0) @binding(3) var hudTex: texture_2d<f32>;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -1421,6 +1422,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let filmNoise = (noise - 0.5) * (0.052 * grain * grainMask + (1.0 / 255.0));
   outColor = clamp(outColor + vec3<f32>(filmNoise), vec3<f32>(0.0), vec3<f32>(1.0));
 
+  // Composite native-resolution fixed HUD/title/subtitle layers crisply on top of the shaded world
+  // so text is never pixelated by pixelSize or blurred by tilt-shift / anime ink shaders.
+  let hud = textureSampleLevel(hudTex, samp, in.uv, 0.0);
+  outColor = clamp(outColor * (1.0 - hud.a) + hud.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+
   return vec4<f32>(outColor, 1.0);
 }
 `;
@@ -1429,6 +1435,7 @@ interface SharedGpuContext {
   device: any;
   pipeline: any;
   sampler: any;
+  emptyHudView: any;
   format: string;
 }
 
@@ -1463,10 +1470,22 @@ async function getSharedGpuContext(): Promise<SharedGpuContext | null> {
           addressModeU: 'clamp-to-edge',
           addressModeV: 'clamp-to-edge',
         });
+        const emptyHudTex = device.createTexture({
+          size: [1, 1, 1],
+          format: 'rgba8unorm',
+          usage: 0x04 | 0x02,
+        });
+        device.queue.writeTexture(
+          { texture: emptyHudTex },
+          new Uint8Array([0, 0, 0, 0]),
+          { bytesPerRow: 4 },
+          [1, 1, 1]
+        );
+        const emptyHudView = emptyHudTex.createView();
         device.lost?.then(() => {
           sharedGpuPromise = null;
         });
-        return { device, pipeline, sampler, format };
+        return { device, pipeline, sampler, emptyHudView, format };
       } catch {
         sharedGpuPromise = null;
         return null;
@@ -1481,12 +1500,18 @@ export class WebGPUPostProcessor {
   private context: any;
   private pipeline: any;
   private sampler: any;
+  private emptyHudView: any;
   private uniformBuffer: any;
   private uniformData = new Float32Array(40);
   private srcTexture: any = null;
+  private hudTexture: any = null;
+  private hudView: any = null;
+  private boundHudView: any = null;
   private bindGroup: any = null;
   private texWidth = 0;
   private texHeight = 0;
+  private hudWidth = 0;
+  private hudHeight = 0;
   private outWidth = 0;
   private outHeight = 0;
   private format: string;
@@ -1498,6 +1523,7 @@ export class WebGPUPostProcessor {
     context: any,
     pipeline: any,
     sampler: any,
+    emptyHudView: any,
     uniformBuffer: any,
     format: string
   ) {
@@ -1506,6 +1532,7 @@ export class WebGPUPostProcessor {
     this.context = context;
     this.pipeline = pipeline;
     this.sampler = sampler;
+    this.emptyHudView = emptyHudView;
     this.uniformBuffer = uniformBuffer;
     this.format = format;
   }
@@ -1537,6 +1564,7 @@ export class WebGPUPostProcessor {
         context,
         shared.pipeline,
         shared.sampler,
+        shared.emptyHudView,
         uniformBuffer,
         shared.format
       );
@@ -1545,7 +1573,14 @@ export class WebGPUPostProcessor {
     }
   }
 
-  private ensureBuffers(srcW: number, srcH: number, outW: number, outH: number): void {
+  private ensureBuffers(
+    srcW: number,
+    srcH: number,
+    outW: number,
+    outH: number,
+    hudW: number,
+    hudH: number
+  ): void {
     if (this.outWidth !== outW || this.outHeight !== outH || this.canvas.width !== outW || this.canvas.height !== outH) {
       this.canvas.width = outW;
       this.canvas.height = outH;
@@ -1559,32 +1594,61 @@ export class WebGPUPostProcessor {
       });
     }
 
-    if (this.srcTexture && this.texWidth === srcW && this.texHeight === srcH) return;
-    if (this.srcTexture) this.srcTexture.destroy();
+    let needBindGroup = !this.bindGroup;
 
-    this.srcTexture = this.device.createTexture({
-      size: [srcW, srcH, 1],
-      format: 'rgba8unorm',
-      usage: 0x04 | 0x02 | 0x10,
-    });
-    this.texWidth = srcW;
-    this.texHeight = srcH;
+    if (!this.srcTexture || this.texWidth !== srcW || this.texHeight !== srcH) {
+      if (this.srcTexture) this.srcTexture.destroy();
+      this.srcTexture = this.device.createTexture({
+        size: [srcW, srcH, 1],
+        format: 'rgba8unorm',
+        usage: 0x04 | 0x02 | 0x10,
+      });
+      this.texWidth = srcW;
+      this.texHeight = srcH;
+      needBindGroup = true;
+    }
 
-    this.bindGroup = this.device.createBindGroup({
-      layout: this.pipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: this.sampler },
-        { binding: 1, resource: this.srcTexture.createView() },
-        { binding: 2, resource: { buffer: this.uniformBuffer } },
-      ],
-    });
+    let activeHudView = this.emptyHudView;
+    if (hudW > 0 && hudH > 0) {
+      if (!this.hudTexture || this.hudWidth !== hudW || this.hudHeight !== hudH) {
+        if (this.hudTexture) this.hudTexture.destroy();
+        this.hudTexture = this.device.createTexture({
+          size: [hudW, hudH, 1],
+          format: 'rgba8unorm',
+          usage: 0x04 | 0x02 | 0x10,
+        });
+        this.hudView = this.hudTexture.createView();
+        this.hudWidth = hudW;
+        this.hudHeight = hudH;
+        needBindGroup = true;
+      }
+      activeHudView = this.hudView;
+    }
+
+    if (activeHudView !== this.boundHudView) {
+      needBindGroup = true;
+    }
+
+    if (needBindGroup) {
+      this.boundHudView = activeHudView;
+      this.bindGroup = this.device.createBindGroup({
+        layout: this.pipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: this.sampler },
+          { binding: 1, resource: this.srcTexture.createView() },
+          { binding: 2, resource: { buffer: this.uniformBuffer } },
+          { binding: 3, resource: activeHudView },
+        ],
+      });
+    }
   }
 
   render(
     sourceCanvas: HTMLCanvasElement,
     uniforms: OpticalUniforms,
     targetWidth?: number,
-    targetHeight?: number
+    targetHeight?: number,
+    hudCanvas?: HTMLCanvasElement | null
   ): void {
     const srcW = sourceCanvas.width;
     const srcH = sourceCanvas.height;
@@ -1592,13 +1656,22 @@ export class WebGPUPostProcessor {
 
     const outW = targetWidth && targetWidth > 0 ? targetWidth : srcW;
     const outH = targetHeight && targetHeight > 0 ? targetHeight : srcH;
-    this.ensureBuffers(srcW, srcH, outW, outH);
+    const hudW = hudCanvas && hudCanvas.width > 0 ? hudCanvas.width : 0;
+    const hudH = hudCanvas && hudCanvas.height > 0 ? hudCanvas.height : 0;
+    this.ensureBuffers(srcW, srcH, outW, outH, hudW, hudH);
 
     this.device.queue.copyExternalImageToTexture(
       { source: sourceCanvas },
       { texture: this.srcTexture },
       [srcW, srcH]
     );
+    if (hudCanvas && hudW > 0 && hudH > 0) {
+      this.device.queue.copyExternalImageToTexture(
+        { source: hudCanvas },
+        { texture: this.hudTexture, premultipliedAlpha: true },
+        [hudW, hudH]
+      );
+    }
 
     const d = this.uniformData;
     d[0] = uniforms.blurX;
@@ -1665,6 +1738,10 @@ export class WebGPUPostProcessor {
     try {
       this.srcTexture?.destroy();
       this.srcTexture = null;
+      this.hudTexture?.destroy();
+      this.hudTexture = null;
+      this.hudView = null;
+      this.boundHudView = null;
       this.uniformBuffer?.destroy();
       this.uniformBuffer = null;
       this.context?.unconfigure?.();

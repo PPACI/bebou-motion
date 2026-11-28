@@ -18,9 +18,15 @@ npx bebou-motion init demo.toml
 # 2. Sub-second GPU contact sheet (inspect spacing, alignment, camera framing, 3D tilt)
 npx bebou-motion inspect demo.toml --at 0.2,2.0,4.0,6.0 --cols 2 --out sheet.png
 
-# 3. Read sheet.png, fix any overlap/misalignment, re-inspect, then export final H.264 MP4
-npx bebou-motion render demo.toml --fps 60 --shader cinema --out clip.mp4
+# 3. Read sheet.png, fix any overlap/misalignment, re-inspect, then export final H.264 MP4 (720p / 1080p / 4K)
+npx github:PPACI/bebou-motion render demo.toml --fps 60 --resolution 4k --shader cinema --out clip.mp4
+
+# Built-in 30s 4K flagship reel or combined shaders (`+`)
+npx github:PPACI/bebou-motion render --demo motion-flagship-reel --resolution 4k --out flagship-4k.mp4
+npx github:PPACI/bebou-motion render --demo indie-game-trailer --resolution 4k --shader hd2d+crt16 --out game-combined.mp4
 ```
+
+Note: `fixed = true` layers (HUDs, titles, captions, Boss HP bars, letterboxes) composite natively at full output resolution (`1080p` / `4K`) on top of the WebGPU shader pass so text stays tack-sharp even over `hd2d`, `crt16`, `tiltShift`, or `olympus` worlds.
 
 Live interactive hot-reload studio:
 ```bash

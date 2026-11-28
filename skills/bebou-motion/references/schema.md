@@ -1,4 +1,4 @@
-# bebou-motion Scene Schema Reference (v0.5)
+# bebou-motion Scene Schema Reference (v0.8)
 
 Scenes can be authored in **TOML** (recommended for inline HTML/CSS via `"""..."""`) or **JSON**.
 
@@ -8,14 +8,15 @@ Scenes can be authored in **TOML** (recommended for inline HTML/CSS via `"""..."
 |---|---|---|---|
 | `id` | `string` | `"custom-scene"` | Used for default export filename |
 | `title` | `string` | `"Custom Scene"` | Display title |
-| `width` / `height` | `number` | `1280` / `720` | Even dimensions recommended for H.264 |
+| `width` / `height` | `number` | `1280` / `720` | Logical coordinate space (scales cleanly to `1080p` or `4K` via `--resolution 4k`) |
 | `fps` | `number` | `60` | Supports `60` and `120` |
 | `duration` | `number` | required | Total duration in seconds (`0.1..300`) |
 | `background` | `string` | `"#F5F5F7"` | Hex color; also tints 3D WebGPU floor backdrop |
-| `shutterAngle` | `number` | `180` | `0..360` degrees for 25-tap IGN motion blur |
-| `shader` | `ShaderConfig` | `{ preset: "studio" }` | Optical, Pixel Art, and Japanese Anime WGSL controls |
+| `shutterAngle` | `number` | `180` | `0..360` degrees for IGN motion blur |
+| `shader` | `ShaderConfig` | `{ preset: "studio" }` | Single `preset`, combined `presets = ["hd2d", "crt16"]`, + fine WGSL controls |
+| `shaderCues` | `ShaderCue[]` | none | Per-act `[[shaderCues]]` (`start`, `end?`, `fade?`, `background?`, plus any `ShaderConfig`) |
 | `camera` | `CameraKeyframe[]` | flat centered | `{ t, x, y, zoom, rotate?, tiltX?, tiltY?, focusBlur?, dof?, focusX?, focusY?, easing? }` |
-| `layers` | `Layer[]` | required | Bottom-to-top render order (`fixed = true` ignores camera) |
+| `layers` | `Layer[]` | required | Bottom-to-top render order (`fixed = true` composites at native 4K resolution over shaded world) |
 
 ## WebGPU Shader Presets & Controls (`[shader]`)
 
@@ -68,4 +69,6 @@ Easings: `linear`, `easeOutCubic`, `easeInOutCubic`, `easeOutExpo`, `easeInOutEx
 - **`sparkline` / `barChart` / `progressRing`**: animated data visualizations.
 - **`code`**: `{ width, height, title?, lines: string[], visibleChars?, highlightLine?, focusRange?, theme = "dark" | "light" }`
 - **`cursor`**: `{ waypoints: [{ t, x, y, click?, drag?, arc? }], size?, fill?, stroke?, rippleColor? }`
+- **`particles`**: `{ preset = "fire" | "smoke" | "embers" | "spores" | "aura" | "snow" | "rain", count?, spreadX?, spreadY?, speed?, windX?, size?, color?, colorEnd?, seed?, lifetime? }` — deterministic procedural VFX emitter.
+- **`light`**: `{ kind = "torch" | "beam" | "shadow", color?, radius?, length?, angle?, sway?, speed?, intensity?, seed? }` — flickering firelight, sweeping volumetric sunbeams, and drifting shadows.
 - **`media` / `wipe`**: captured PNG/SVG/MP4 assets and animated Before/After split wipes.

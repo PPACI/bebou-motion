@@ -100,10 +100,12 @@ async function runGpuJob(mode, args, positionals) {
     assetBaseDir = resolve(args.take);
   }
 
-  const demoId = args.demo ?? (!sceneJson ? 'webgpu-cinema' : null);
+  const demoId = args.demo ?? (!sceneJson ? 'motion-flagship-reel' : null);
   const fps = args.fps ? Number(args.fps) : undefined;
   const shutterAngle = args.shutter !== undefined ? Number(args.shutter) : undefined;
   const shaderPreset = args.shader ?? undefined;
+  const resolution = args.resolution ? String(args.resolution).toLowerCase() : undefined;
+  const scale = args.scale ? Number(args.scale) : undefined;
   const quality = args.quality === 'very-high' ? 'very-high' : 'high';
   const preferWebGPU = !args['no-webgpu'];
   const timestamps = args.at
@@ -130,6 +132,8 @@ async function runGpuJob(mode, args, positionals) {
     fps,
     shutterAngle,
     shaderPreset,
+    resolution,
+    scale,
     quality,
     preferWebGPU,
     timestamps,
@@ -254,9 +258,27 @@ async function run() {
     return;
   }
 
-  log('Rendering ' + scene.id + ' (' + scene.width + 'x' + scene.height + ')...');
+  const targetH =
+    job.resolution === '4k' || job.resolution === '2160p'
+      ? 2160
+      : job.resolution === '1080p'
+        ? 1080
+        : job.resolution === '720p'
+          ? 720
+          : null;
+  const pixelScale =
+    Number.isFinite(job.scale) && job.scale > 0
+      ? Math.min(4, Math.max(0.5, job.scale))
+      : targetH
+        ? Math.min(4, Math.max(0.5, targetH / Math.max(1, scene.height)))
+        : 1;
+  const outW = Math.max(2, Math.round((scene.width * pixelScale) / 2) * 2);
+  const outH = Math.max(2, Math.round((scene.height * pixelScale) / 2) * 2);
+
+  log('Rendering ' + scene.id + ' (' + outW + 'x' + outH + ')...');
   const result = await exportSceneToMp4(scene, {
     fps: job.fps,
+    pixelScale,
     shutterAngle: job.shutterAngle,
     shader: shaderOverride,
     quality: job.quality,
@@ -269,7 +291,7 @@ async function run() {
     method: 'POST',
     headers: {
       'Content-Type': 'video/mp4',
-      'X-Metrics': JSON.stringify(result.metrics),
+      'X-Metrics': JSON.stringify({ ...result.metrics, width: outW, height: outH }),
     },
     body: result.buffer,
   });
@@ -383,8 +405,9 @@ run().catch(async (err) => {
       );
     } else {
       const mb = ((m.bytes ?? 0) / (1024 * 1024)).toFixed(2);
+      const dims = m.width && m.height ? `, ${m.width}x${m.height}` : '';
       console.error(
-        `Rendered ${result.outPath} (${m.frames} frames, ${m.durationSec}s, ${mb} MB) in ${m.encodeMs} ms (${m.effectiveFps} fps, WebGPU=${m.usedWebGPU})`
+        `Rendered ${result.outPath} (${m.frames} frames, ${m.durationSec}s${dims}, ${mb} MB) in ${m.encodeMs} ms (${m.effectiveFps} fps, WebGPU=${m.usedWebGPU})`
       );
     }
     console.log(result.outPath);
@@ -540,12 +563,12 @@ requestAnimationFrame(loop);
 async function main() {
   const cmd = process.argv[2];
   if (!cmd || cmd === '--help' || cmd === '-h') {
-    console.log(`bebou-motion v0.7 — WebGPU + WebCodecs programmatic trailer & video CLI
+    console.log(`bebou-motion v0.8 — WebGPU + WebCodecs programmatic trailer & video CLI
 
 Usage:
   bebou-motion init [scene.toml]
-  bebou-motion inspect [scene.toml|json] [--demo <id>] [--at 0,2,4,6] [--cols 3] [--shader hd2d|gothic16|crt16|indiePixel|manhwa|cel90s|olympus|cinema|anamorphic|tiltShift|editorial|retro|studio|clean] [--out sheet.png]
-  bebou-motion render  [scene.toml|json] [--demo <id>] [--take <dir>] [--fps 60|120] [--shutter 180] [--shader hd2d|gothic16|crt16|indiePixel|manhwa|cel90s|olympus|cinema|...] [--out clip.mp4]
+  bebou-motion inspect [scene.toml|json] [--demo <id>] [--at 0,2,4,6] [--cols 3] [--shader hd2d+crt16|cinema|...] [--out sheet.png]
+  bebou-motion render  [scene.toml|json] [--demo <id>] [--take <dir>] [--fps 60|120] [--resolution 720p|1080p|4k] [--shutter 180] [--shader hd2d+crt16|cinema|...] [--out clip.mp4]
   bebou-motion preview [scene.toml|json] [--demo <id>] [--port 4410]
   bebou-motion demos`);
     return;
@@ -553,8 +576,9 @@ Usage:
 
   if (cmd === 'demos') {
     console.log(`Built-in demos:
-  indie-game-trailer  Ashen Crown — Steam Indie Game Promo Trailer (try --shader hd2d|gothic16|crt16|indiePixel, 14.0s)
-  anime-pv-trailer    Eclipse Protocol — Anime & Manhwa Action PV (try --shader manhwa|cel90s|olympus, 13.5s)
+  motion-flagship-reel Bebou Motion — 30s 7-Act Flagship Reel (Code + HTML/CSS, HD-2D, CRT stack, Manhwa, Apple-Bento, 30.0s)
+  indie-game-trailer  Ashen Crown — Steam Indie Game Promo Trailer (try --shader hd2d|hd2d+crt16|gothic16|indiePixel, 14.0s)
+  anime-pv-trailer    Eclipse Protocol — Anime & Manhwa Action PV (try --shader manhwa+anamorphic|cel90s|olympus, 13.5s)
   webgpu-cinema       3D perspective tilt, analytical floor shadows, rack-focus DoF, 25-tap IGN blur (11.5s)
   command-center      Multi-pane HTML/CSS Grid SaaS dashboard + live Canvas sparkline + ⌘K modal (12.0s)
   ai-pr-review        GitHub PR unified code diff + inline agent review + GPU benchmark + merge (11.5s)
@@ -578,6 +602,8 @@ Usage:
         demo: { type: 'string' },
         take: { type: 'string' },
         fps: { type: 'string' },
+        resolution: { type: 'string' },
+        scale: { type: 'string' },
         shutter: { type: 'string' },
         shader: { type: 'string' },
         quality: { type: 'string', default: 'high' },

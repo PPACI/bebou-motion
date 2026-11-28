@@ -1,5 +1,5 @@
 import { clamp } from './math.js';
-import { renderScene2D } from './renderer2d.js';
+import { hasVisibleFixedLayers, renderScene2D } from './renderer2d.js';
 import type { CameraState, MotionScene, RenderAssets, ShaderConfig } from './types.js';
 import {
   BOKEH_SHAPE_INDEX,
@@ -26,6 +26,8 @@ export class MotionCompositor {
   public readonly outputCanvas: HTMLCanvasElement;
   private readonly stageCanvas: HTMLCanvasElement;
   private readonly stageCtx: CanvasRenderingContext2D;
+  private hudCanvas: HTMLCanvasElement | null = null;
+  private hudCtx: CanvasRenderingContext2D | null = null;
   private readonly outCtx: CanvasRenderingContext2D | null;
   private gpu: WebGPUPostProcessor | null = null;
   private pixelScale: number;
@@ -103,9 +105,39 @@ export class MotionCompositor {
       this.stageCanvas.height = stageH;
     }
 
-    const cam = renderScene2D(this.stageCtx, scene, tSec, assets, effectiveStageScale);
+    const hasHud = this.gpu !== null && hasVisibleFixedLayers(scene, tSec);
+    const cam = renderScene2D(
+      this.stageCtx,
+      scene,
+      tSec,
+      assets,
+      effectiveStageScale,
+      this.gpu ? 'world' : 'all'
+    );
 
     if (this.gpu) {
+      let activeHudCanvas: HTMLCanvasElement | null = null;
+      if (hasHud) {
+        if (!this.hudCanvas) {
+          this.hudCanvas = document.createElement('canvas');
+          this.hudCtx = this.hudCanvas.getContext('2d');
+        }
+        if (this.hudCanvas && this.hudCtx) {
+          if (this.hudCanvas.width !== outW || this.hudCanvas.height !== outH) {
+            this.hudCanvas.width = outW;
+            this.hudCanvas.height = outH;
+          }
+          renderScene2D(
+            this.hudCtx,
+            scene,
+            tSec,
+            assets,
+            outW / Math.max(1, scene.width),
+            'fixed'
+          );
+          activeHudCanvas = this.hudCanvas;
+        }
+      }
       const shutterSec = (shutter / 360) / Math.max(24, scene.fps);
       const blurX = (cam.vx * cam.zoom * shutterSec) / scene.width;
       const blurY = (cam.vy * cam.zoom * shutterSec) / scene.height;
@@ -171,7 +203,7 @@ export class MotionCompositor {
         crtMask: shader.crtMask,
         shadowInk: shader.shadowInk,
         halationTint: HALATION_TINT_INDEX[shader.halationTint] ?? 0,
-      }, outW, outH);
+      }, outW, outH, activeHudCanvas);
     } else if (this.outCtx) {
       if (this.outputCanvas.width !== outW || this.outputCanvas.height !== outH) {
         this.outputCanvas.width = outW;

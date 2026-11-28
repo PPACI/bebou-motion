@@ -1780,21 +1780,50 @@ function drawSingleLayer(
 }
 
 /**
+ * Returns true if any screen-space `fixed` HUD/title layer is active at `tSec`.
+ */
+export function hasVisibleFixedLayers(scene: MotionScene, tSec: number): boolean {
+  const t = clamp(tSec, 0, scene.duration);
+  for (const layer of scene.layers) {
+    if (!layer.fixed) continue;
+    const from = layer.from ?? 0;
+    const to = layer.to ?? Number.POSITIVE_INFINITY;
+    if (t >= from && t <= to) return true;
+  }
+  return false;
+}
+
+/**
  * Renders a MotionScene deterministically at exact time `tSec` onto a Canvas 2D context.
- * Returns the evaluated camera state so the WebGPU post-processor can compute motion blur.
+ * `layerFilter`:
+ *  - `'all'` (default): renders world + fixed HUD layers onto one surface
+ *  - `'world'`: renders background + camera-transformed world layers only (fed into WebGPU pixel/blur shaders)
+ *  - `'fixed'`: clears transparent + renders `fixed: true` screen-space HUD/title layers at native 4K resolution
  */
 export function renderScene2D(
   ctx: CanvasRenderingContext2D,
   scene: MotionScene,
   tSec: number,
   assets?: RenderAssets,
-  pixelScale = 1
+  pixelScale = 1,
+  layerFilter: 'all' | 'world' | 'fixed' = 'all'
 ) {
   const t = clamp(tSec, 0, scene.duration);
   const cam = evalCamera(scene, t);
 
   ctx.save();
   ctx.setTransform(pixelScale, 0, 0, pixelScale, 0, 0);
+
+  if (layerFilter === 'fixed') {
+    ctx.clearRect(0, 0, scene.width, scene.height);
+    for (const layer of scene.layers) {
+      if (layer.fixed) {
+        drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets);
+      }
+    }
+    ctx.restore();
+    return cam;
+  }
 
   // Backdrop
   ctx.fillStyle = scene.background;
@@ -1814,10 +1843,12 @@ export function renderScene2D(
   }
   ctx.restore();
 
-  // Fixed HUD/watermark layers (screen space)
-  for (const layer of scene.layers) {
-    if (layer.fixed) {
-      drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets);
+  if (layerFilter === 'all') {
+    // Fixed HUD/watermark layers (screen space)
+    for (const layer of scene.layers) {
+      if (layer.fixed) {
+        drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets);
+      }
     }
   }
 
