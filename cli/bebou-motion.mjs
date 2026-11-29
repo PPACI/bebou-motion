@@ -5,6 +5,7 @@
  * Commands:
  *   bebou-motion init [scene.toml]                        Scaffold a TOML + HTML/CSS starter scene
  *   bebou-motion render [scene.toml|json] [options]       Hardware WebGPU + WebCodecs MP4 export
+ *   bebou-motion audio [scene.toml|json] [options]        Procedural GPU/WASM stereo WAV SFX export
  *   bebou-motion inspect [scene.toml|json] [options]      Sub-second GPU contact sheet PNG (agent QA)
  *   bebou-motion preview [scene.toml|json] [--port 4410]  Live hot-reloading WebGPU preview in Chrome
  *   bebou-motion demos                                    List built-in showcase demos
@@ -26,7 +27,12 @@ import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { exportSceneAudioToWav } from '../dist/exporter.js';
 import { parseSceneSource } from '../dist/format.js';
+import { parseAudioShaderPresetSpec } from '../dist/audioTimeline.js';
+import { getBuiltInDemos, createDiagramsShowcaseScene } from '../dist/demos/index.js';
+import { autoChoreographTake } from '../dist/take.js';
+import { parseShaderPresetSpec } from '../dist/webgpu.js';
 
 const CLI_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = resolve(CLI_DIR, '..');
@@ -43,6 +49,7 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
+  '.wav': 'audio/wav',
 };
 
 function findChrome() {
@@ -85,8 +92,12 @@ async function runGpuJob(mode, args, positionals) {
     throw new Error(`Missing ${BUNDLE_PATH}. Run "npm run build" first.`);
   }
 
-  const outPath = resolve(args.out ?? (mode === 'inspect' ? 'contact-sheet.png' : 'clip.mp4'));
+  const audioOnly = mode === 'audio' || Boolean(args['audio-only']);
+  const defaultOut = mode === 'inspect' ? 'contact-sheet.png' : audioOnly ? 'sfx.wav' : 'clip.mp4';
+  const outPath = resolve(args.out ?? (audioOnly && args['audio-out'] ? args['audio-out'] : defaultOut));
+  const audioOutPath = !audioOnly && args['audio-out'] ? resolve(args['audio-out']) : null;
   mkdirSync(dirname(outPath), { recursive: true });
+  if (audioOutPath) mkdirSync(dirname(audioOutPath), { recursive: true });
 
   let sceneJson = null;
   let assetBaseDir = process.cwd();
@@ -104,6 +115,18 @@ async function runGpuJob(mode, args, positionals) {
   const fps = args.fps ? Number(args.fps) : undefined;
   const shutterAngle = args.shutter !== undefined ? Number(args.shutter) : undefined;
   const shaderPreset = args.shader ?? undefined;
+  const audioShaderSpec = args['audio-shader'] ?? undefined;
+  const audioEngine =
+    args['audio-engine'] === 'wasm' || args['audio-engine'] === 'webgpu'
+      ? args['audio-engine']
+      : args['no-webgpu']
+        ? 'wasm'
+        : 'auto';
+  const audioFlag = args['no-audio']
+    ? false
+    : args.audio || Boolean(audioShaderSpec)
+      ? true
+      : undefined;
   const resolution = args.resolution ? String(args.resolution).toLowerCase() : undefined;
   const scale = args.scale ? Number(args.scale) : undefined;
   const quality = args.quality === 'very-high' ? 'very-high' : 'high';
@@ -124,14 +147,60 @@ async function runGpuJob(mode, args, positionals) {
     }
   }
 
+  // Fast direct Node path when rendering standalone WAV exclusively with WASM
+  if (audioOnly && audioEngine === 'wasm') {
+    let scene = sceneJson;
+    if (!scene && demoId) {
+      if (demoId === 'diagrams-showcase' && takeManifest) {
+        const evStart = takeManifest.events?.find((e) => e.type === 'dragStart');
+        const evEnd = takeManifest.events?.find((e) => e.type === 'dragEnd');
+        const drag = evStart && evEnd
+          ? { startX: evStart.x, startY: evStart.y, endX: evEnd.x, endY: evEnd.y, label: evStart.label }
+          : undefined;
+        scene = createDiagramsShowcaseScene(
+          { ...takeManifest.keyframes, ...takeManifest.clips },
+          drag
+        );
+      } else {
+        scene = getBuiltInDemos().find((d) => d.id === demoId);
+        if (!scene) throw new Error(`Unknown demo id: ${demoId}`);
+      }
+    } else if (!scene && takeManifest) {
+      scene = autoChoreographTake(takeManifest);
+    }
+    if (!scene) throw new Error('No scene or demo specified');
+
+    const shaderOverride = shaderPreset ? parseShaderPresetSpec(shaderPreset) : undefined;
+    const audioOverride = audioShaderSpec
+      ? { ...parseAudioShaderPresetSpec(audioShaderSpec), enabled: true }
+      : { enabled: true };
+    const wavRes = await exportSceneAudioToWav(scene, {
+      audio: audioOverride,
+      shader: shaderOverride,
+      audioEngine: 'wasm',
+    });
+    writeFileSync(outPath, Buffer.from(wavRes.buffer));
+    const m = wavRes.metrics;
+    const kb = (m.bytes / 1024).toFixed(1);
+    console.error(
+      `Synthesized ${outPath} (${m.sampleRate} Hz stereo WAV, ${m.durationSec}s, ${kb} KB) in ${m.renderMs} ms (backend=${m.backend}, events=${m.eventCount}, beds=${m.bedCount}, peak=${m.peak.toFixed(3)}, rms=${m.rms.toFixed(4)})`
+    );
+    console.log(outPath);
+    return;
+  }
+
   const jobPayload = {
-    mode,
+    mode: audioOnly ? 'audio' : mode,
     scene: sceneJson,
     demoId,
     takeManifest,
     fps,
     shutterAngle,
     shaderPreset,
+    audioShaderSpec,
+    audioEngine,
+    audioFlag,
+    wantSeparateAudioWav: Boolean(audioOutPath),
     resolution,
     scale,
     quality,
@@ -155,12 +224,14 @@ async function runGpuJob(mode, args, positionals) {
 <script type="module">
 import {
   exportSceneToMp4,
+  exportSceneAudioToWav,
   renderContactSheetPng,
   decodeVideoClip,
   getBuiltInDemos,
   autoChoreographTake,
   createDiagramsShowcaseScene,
   parseShaderPresetSpec,
+  parseAudioShaderPresetSpec,
 } from '/render-bundle.mjs';
 
 const logEl = document.getElementById('log');
@@ -205,6 +276,32 @@ async function run() {
   }
   if (!scene) throw new Error('No scene or demo specified');
 
+  const shaderOverride = job.shaderPreset ? parseShaderPresetSpec(job.shaderPreset) : undefined;
+  const audioShaderParsed = job.audioShaderSpec ? parseAudioShaderPresetSpec(job.audioShaderSpec) : undefined;
+
+  if (job.mode === 'audio') {
+    log('Synthesizing procedural SFX (' + job.audioEngine + ')...');
+    const audioOverride = audioShaderParsed
+      ? { ...audioShaderParsed, enabled: true }
+      : { enabled: true };
+    const wavRes = await exportSceneAudioToWav(scene, {
+      audio: audioOverride,
+      shader: shaderOverride,
+      audioEngine: job.audioEngine,
+    });
+    const resp = await fetch('/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'audio/wav',
+        'X-Metrics': JSON.stringify(wavRes.metrics),
+      },
+      body: wavRes.buffer,
+    });
+    if (!resp.ok) throw new Error('Upload failed: ' + resp.status);
+    log('Audio WAV ready!');
+    return;
+  }
+
   const images = new Map();
   const videoMap = new Map();
   for (const [key, relPath] of Object.entries(scene.assets ?? {})) {
@@ -223,7 +320,6 @@ async function run() {
     images,
     videoFrameAt: (assetId, timeSec) => videoMap.get(assetId)?.frameAt(timeSec) ?? null,
   };
-  const shaderOverride = job.shaderPreset ? parseShaderPresetSpec(job.shaderPreset) : undefined;
 
   if (job.mode === 'inspect') {
     const t0 = performance.now();
@@ -275,17 +371,39 @@ async function run() {
   const outW = Math.max(2, Math.round((scene.width * pixelScale) / 2) * 2);
   const outH = Math.max(2, Math.round((scene.height * pixelScale) / 2) * 2);
 
+  let audioOpt = undefined;
+  if (job.audioFlag === false) {
+    audioOpt = false;
+  } else if (job.audioFlag === true) {
+    audioOpt = audioShaderParsed ? { ...audioShaderParsed, enabled: true } : true;
+  } else if (audioShaderParsed) {
+    audioOpt = audioShaderParsed;
+  }
+
   log('Rendering ' + scene.id + ' (' + outW + 'x' + outH + ')...');
   const result = await exportSceneToMp4(scene, {
     fps: job.fps,
     pixelScale,
     shutterAngle: job.shutterAngle,
     shader: shaderOverride,
+    audio: audioOpt,
+    audioShader: audioShaderParsed,
+    audioEngine: job.audioEngine,
+    separateAudioWav: job.wantSeparateAudioWav,
     quality: job.quality,
     preferWebGPU: job.preferWebGPU,
     assets,
     onProgress: (p, f, total) => log('Encoding frame ' + f + '/' + total + ' (' + Math.round(p * 100) + '%)'),
   });
+
+  if (result.audioWav) {
+    const aResp = await fetch('/upload-audio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'audio/wav' },
+      body: result.audioWav.buffer,
+    });
+    if (!aResp.ok) throw new Error('Audio WAV upload failed: ' + aResp.status);
+  }
 
   const resp = await fetch('/upload', {
     method: 'POST',
@@ -343,6 +461,18 @@ run().catch(async (err) => {
       const ext = extname(abs).toLowerCase();
       res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream' });
       createReadStream(abs).pipe(res);
+      return;
+    }
+    if (urlPath === '/upload-audio' && req.method === 'POST') {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        if (audioOutPath) {
+          writeFileSync(audioOutPath, Buffer.concat(chunks));
+        }
+        res.writeHead(200);
+        res.end('OK');
+      });
       return;
     }
     if (urlPath === '/upload' && req.method === 'POST') {
@@ -403,12 +533,23 @@ run().catch(async (err) => {
       console.error(
         `Inspected ${result.outPath} (${m.tiles} tiles, ${m.width}x${m.height}) in ${m.elapsedMs} ms (WebGPU=${m.usedWebGPU})`
       );
+    } else if (audioOnly) {
+      const kb = ((m.bytes ?? 0) / 1024).toFixed(1);
+      console.error(
+        `Synthesized ${result.outPath} (${m.sampleRate} Hz stereo WAV, ${m.durationSec}s, ${kb} KB) in ${m.renderMs} ms (backend=${m.backend}, events=${m.eventCount}, beds=${m.bedCount}, peak=${Number(m.peak ?? 0).toFixed(3)}, rms=${Number(m.rms ?? 0).toFixed(4)})`
+      );
     } else {
       const mb = ((m.bytes ?? 0) / (1024 * 1024)).toFixed(2);
       const dims = m.width && m.height ? `, ${m.width}x${m.height}` : '';
+      const audioTag = m.audioBackend
+        ? `, audio=${m.audioBackend} (${m.audioRenderMs} ms, ${m.audioEvents} ev, ${m.audioBeds} beds)`
+        : ', audio=off';
       console.error(
-        `Rendered ${result.outPath} (${m.frames} frames, ${m.durationSec}s${dims}, ${mb} MB) in ${m.encodeMs} ms (${m.effectiveFps} fps, WebGPU=${m.usedWebGPU})`
+        `Rendered ${result.outPath} (${m.frames} frames, ${m.durationSec}s${dims}, ${mb} MB) in ${m.encodeMs} ms (${m.effectiveFps} fps, WebGPU=${m.usedWebGPU}${audioTag})`
       );
+      if (audioOutPath && m.audioBytes) {
+        console.error(`Separated WAV SFX written to ${audioOutPath} (${(m.audioBytes / 1024).toFixed(1)} KB)`);
+      }
     }
     console.log(result.outPath);
   } finally {
@@ -563,12 +704,13 @@ requestAnimationFrame(loop);
 async function main() {
   const cmd = process.argv[2];
   if (!cmd || cmd === '--help' || cmd === '-h') {
-    console.log(`bebou-motion v0.8 — WebGPU + WebCodecs programmatic trailer & video CLI
+    console.log(`bebou-motion v0.9 — WebGPU + WebCodecs programmatic trailer, video & procedural audio shader CLI
 
 Usage:
   bebou-motion init [scene.toml]
   bebou-motion inspect [scene.toml|json] [--demo <id>] [--at 0,2,4,6] [--cols 3] [--shader hd2d+crt16|cinema|...] [--out sheet.png]
-  bebou-motion render  [scene.toml|json] [--demo <id>] [--take <dir>] [--fps 60|120] [--resolution 720p|1080p|4k] [--shutter 180] [--shader hd2d+crt16|cinema|...] [--out clip.mp4]
+  bebou-motion render  [scene.toml|json] [--demo <id>] [--take <dir>] [--fps 60|120] [--resolution 720p|1080p|4k] [--shutter 180] [--shader hd2d+crt16|cinema|...] [--audio|--no-audio] [--audio-shader auto|cinema|...] [--audio-engine auto|webgpu|wasm] [--audio-out sfx.wav] [--audio-only] [--out clip.mp4]
+  bebou-motion audio   [scene.toml|json] [--demo <id>] [--shader ...] [--audio-shader auto|cinema|crt16|...] [--audio-engine auto|webgpu|wasm] [--out sfx.wav]
   bebou-motion preview [scene.toml|json] [--demo <id>] [--port 4410]
   bebou-motion demos`);
     return;
@@ -594,7 +736,7 @@ Usage:
     return;
   }
 
-  if (cmd === 'render' || cmd === 'inspect') {
+  if (cmd === 'render' || cmd === 'inspect' || cmd === 'audio') {
     const { values, positionals } = parseArgs({
       args: process.argv.slice(3),
       allowPositionals: true,
@@ -606,6 +748,12 @@ Usage:
         scale: { type: 'string' },
         shutter: { type: 'string' },
         shader: { type: 'string' },
+        audio: { type: 'boolean' },
+        'no-audio': { type: 'boolean' },
+        'audio-shader': { type: 'string' },
+        'audio-engine': { type: 'string' },
+        'audio-out': { type: 'string' },
+        'audio-only': { type: 'boolean', default: false },
         quality: { type: 'string', default: 'high' },
         out: { type: 'string' },
         at: { type: 'string' },

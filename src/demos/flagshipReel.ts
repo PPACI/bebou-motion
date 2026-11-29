@@ -81,19 +81,19 @@ function shaderTagPill(
 }
 
 /**
- * "BEBOU MOTION — 60s 4K Multi-Scene Flagship Trailer"
+ * "BEBOU MOTION — 73s 4K Multi-Scene Flagship Trailer"
  *
  * Paced for comfortable human on-screen reading (~130–160 WPM + visual scan holds),
- * 75% clean cinematographic developer & product motion design (Code, inline HTML/CSS, PR diff,
- * Apple-Bento telemetry, 3D WebGPU optics) + 25% peak Game-GPU showcase (HD-2D burning cathedral
- * & live stacked `hd2d + crt16` boss fight) with native-4K HUD & built-in pixel-art bitmap font:
+ * showcasing clean cinematographic developer & product motion design, Game-GPU HD-2D & CRT,
+ * and Procedural Audio Shaders with separated 48 kHz WAV SFX stem export:
  *   Act 1 (0.0–8.0s)    Clean cold open + live-typing `flagship.toml` (`clean`)
  *   Act 2 (8.0–18.5s)   Clean Code + Native Inline HTML/CSS Release Card (`cinema` 3D)
- *   Act 3 (18.5–29.0s)  Clean Live GitHub PR Diff, AI Code Review & Merge (`cinema` 3D)
+ *   Act 3 (18.5–29.0s)  Clean Live GitHub PR Diff, AI Code Review & Merge (`tiltShift` -> `editorial`)
  *   Act 4 (29.0–36.0s)  Indie Game HD-2D Cathedral with burning fire, smoke & sunbeams (`hd2d`)
  *   Act 5 (36.0–43.5s)  16-Bit Sony PVM CRT -> live combined stack (`crt16` -> `["hd2d", "crt16"]`)
- *   Act 6 (43.5–54.0s)  Clean Apple-Bento Web UI, 4K VSync cursor & 200 fps benchmarks (`cinema` 3D)
- *   Act 7 (54.0–60.0s)  Clean cinematographic `motion.bebou.app` closing lockup (`cinema`)
+ *   Act 6 (43.5–54.0s)  Clean Apple-Bento Web UI, 4K VSync cursor & 200 fps benchmarks (`anamorphic`)
+ *   Act 7 (54.0–67.0s)  Procedural Audio Shaders & Separate SFX WAV Stem (`clean` -> `cinema`)
+ *   Act 8 (67.0–73.0s)  Clean cinematographic `motion.bebou.app` closing lockup (`cinema`)
  */
 export function createFlagshipReelScene(assetOverrides?: Record<string, string>): MotionScene {
   const assets = { ...DEFAULT_FLAGSHIP_REEL_ASSETS, ...assetOverrides };
@@ -258,6 +258,124 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
     }
     .agent-ms { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: #5CCB93; font-weight: 700; }
     .agent-msg { font-size: 13px; line-height: 1.45; color: #E4E4E7; }
+  `;
+
+  // Act 7: Inline HTML/CSS Separate Audio FX Track & Multi-Stem Export Board (Apple-Bento light mode)
+  const audioStemMarkup = `
+    <div class="board">
+      <div class="top">
+        <div class="brand">
+          <span class="dot"></span>
+          <span>GPU WGSL Compute · 20 ms</span>
+        </div>
+        <span class="pill">Zero Pre-Recorded Audio</span>
+      </div>
+      <div class="title">Export SFX separately to layer music later.</div>
+      <div class="tracks">
+        <div class="trk">
+          <div class="trk-h">
+            <span class="trk-name">TRACK 1 · video.mp4</span>
+            <span class="trk-meta">4K · 60 fps · Silent or Muxed</span>
+          </div>
+          <div class="clips">
+            <span class="c c1">Code</span>
+            <span class="c c2">PR Diff</span>
+            <span class="c c3">HD-2D + CRT</span>
+            <span class="c c4">Bento</span>
+            <span class="c c5">Audio</span>
+          </div>
+        </div>
+        <div class="trk dark">
+          <div class="trk-h">
+            <span class="trk-name gold">TRACK 2 · sfx.wav (Procedural Stem)</span>
+            <span class="trk-meta light">48 kHz Stereo · GPU / WASM</span>
+          </div>
+          <div class="wave">
+            <i style="height:26%"></i><i style="height:68%"></i><i style="height:42%"></i><i style="height:88%"></i>
+            <i style="height:34%"></i><i style="height:56%"></i><i style="height:28%"></i><i style="height:76%"></i>
+            <i style="height:95%"></i><i style="height:52%"></i><i style="height:30%"></i><i style="height:64%"></i>
+            <i style="height:82%"></i><i style="height:44%"></i><i style="height:24%"></i><i style="height:70%"></i>
+            <i style="height:92%"></i><i style="height:60%"></i><i style="height:38%"></i><i style="height:84%"></i>
+            <i style="height:48%"></i><i style="height:66%"></i><i style="height:32%"></i><i style="height:54%"></i>
+          </div>
+          <div class="tags">
+            <span>MECH KEYS</span>
+            <span>CLICKS</span>
+            <span>SHADERS</span>
+            <span>PARTICLES</span>
+            <span>3D MOTION</span>
+          </div>
+        </div>
+        <div class="trk dashed">
+          <div class="trk-h">
+            <span class="trk-name muted">TRACK 3 · music.wav (Optional External)</span>
+            <span class="trk-meta">No music baked in</span>
+          </div>
+          <div class="slot">Drop your own score in FFmpeg or any DAW — clean -3 dBFS foley headroom</div>
+        </div>
+      </div>
+      <div class="modes">
+        <div class="m"><b>MP4 + SFX</b><code>--audio</code></div>
+        <div class="m"><b>Silent MP4</b><code>--no-audio</code></div>
+        <div class="m primary"><b>SFX Stem WAV</b><code>--audio-out sfx.wav</code></div>
+      </div>
+    </div>
+  `;
+
+  const audioStemCss = `
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif; }
+    body { margin: 0; background: transparent; }
+    .board {
+      width: 592px; height: 486px; background: #FFFFFF; border: 1px solid #E4E4E7;
+      border-radius: 20px; padding: 22px 24px; display: flex; flex-direction: column; gap: 14px;
+      color: #18181B;
+    }
+    .top { display: flex; align-items: center; justify-content: space-between; }
+    .brand { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 700; color: #52525B; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+    .dot { width: 9px; height: 9px; border-radius: 99px; background: #17754A; display: inline-block; }
+    .pill {
+      font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; font-weight: 700;
+      padding: 4px 10px; border-radius: 99px; background: #F5F5F7; color: #18181B; border: 1px solid #E4E4E7;
+    }
+    .title { font-size: 22px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.18; color: #18181B; }
+    .tracks { display: flex; flex-direction: column; gap: 10px; }
+    .trk {
+      background: #F5F5F7; border: 1px solid #E4E4E7; border-radius: 14px; padding: 11px 14px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .trk.dark { background: #1D1D1F; border-color: #27272A; color: #FFFFFF; }
+    .trk.dashed { background: #FAFAFC; border: 1.5px dashed #D4D4D8; }
+    .trk-h { display: flex; align-items: center; justify-content: space-between; }
+    .trk-name { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; font-weight: 800; letter-spacing: 0.05em; color: #18181B; }
+    .trk-name.gold { color: #FFD23F; }
+    .trk-name.muted { color: #52525B; }
+    .trk-meta { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10.5px; font-weight: 600; color: #71717A; }
+    .trk-meta.light { color: #A1A1AA; }
+    .clips { display: grid; grid-template-columns: 1fr 1fr 1.4fr 1fr 1.1fr; gap: 6px; }
+    .c {
+      text-align: center; font-size: 11px; font-weight: 700; padding: 6px 4px; border-radius: 7px;
+      background: #FFFFFF; border: 1px solid #E4E4E7; color: #18181B;
+    }
+    .c5 { background: #FFD23F; border-color: #EAB308; color: #2B1A10; }
+    .wave { display: flex; align-items: center; gap: 5px; height: 34px; padding: 2px 0; }
+    .wave i { flex: 1; border-radius: 99px; background: #FF7EA7; display: block; }
+    .wave i:nth-child(3n) { background: #FFD23F; }
+    .wave i:nth-child(4n) { background: #5CCB93; }
+    .tags { display: flex; gap: 6px; flex-wrap: nowrap; }
+    .tags span {
+      font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 9.5px; font-weight: 800;
+      letter-spacing: 0.05em; padding: 3px 7px; border-radius: 6px; background: #2A2A30; color: #E4E4E7;
+    }
+    .slot { font-size: 12px; font-weight: 500; color: #71717A; }
+    .modes { margin-top: auto; display: grid; grid-template-columns: 0.9fr 0.9fr 1.35fr; gap: 8px; }
+    .m {
+      background: #F5F5F7; border: 1px solid #E4E4E7; border-radius: 11px; padding: 9px 11px;
+      display: flex; flex-direction: column; gap: 2px;
+    }
+    .m.primary { background: #FFD23F; border-color: #EAB308; color: #2B1A10; }
+    .m b { font-size: 12px; font-weight: 800; }
+    .m code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10.5px; color: #52525B; font-weight: 700; }
+    .m.primary code { color: #2B1A10; }
   `;
 
   // Act 4: Living HD-2D Cathedral fire, smoke, spores, sweeping sunbeams & drifting shadows
@@ -585,13 +703,13 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
 
   return {
     id: 'motion-flagship-reel',
-    title: 'Bebou Motion — 60s 4K Flagship Reel',
+    title: 'Bebou Motion — 73s 4K Flagship Reel',
     description:
-      '60s WPM-paced flagship showcase: clean cinematographic Code + live inline HTML/CSS, GitHub PR diff + AI code review, Apple-Bento 4K performance telemetry, plus HD-2D burning cathedral and live-stacked hd2d+crt16 boss fight with native-4K pixel-art HUD.',
+      '73s WPM-paced flagship showcase: clean cinematographic Code + live inline HTML/CSS, GitHub PR diff + AI code review, HD-2D burning cathedral & live-stacked hd2d+crt16 boss fight with pixel-art HUD, Apple-Bento 4K performance telemetry, plus Procedural Audio Shaders with separate 48 kHz SFX WAV stem export.',
     width: 1280,
     height: 720,
     fps: 60,
-    duration: 60.0,
+    duration: 73.0,
     background: '#09090D',
     shutterAngle: 170,
     shader: { preset: 'clean' },
@@ -687,13 +805,33 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
       },
       {
         start: 54.0,
+        preset: 'clean',
+        clarity: 0.12,
+        background: '#F5F5F7',
+        label: 'Act 7a · Procedural Audio Shaders (clean)',
+      },
+      {
+        start: 59.5,
+        fade: 0.55,
+        preset: 'cinema',
+        dof: 0.34,
+        bloom: 0.16,
+        chromatic: 0.18,
+        grain: 0,
+        scanlines: 0,
+        specular: 0.88,
+        background: '#EAEAF0',
+        label: 'Act 7b · Separate SFX WAV Stem (cinema)',
+      },
+      {
+        start: 67.0,
         preset: 'cinema',
         dof: 0.18,
         bloom: 0.18,
         grain: 0,
         scanlines: 0,
         background: '#09090D',
-        label: 'Act 7 · motion.bebou.app Lockup (cinema)',
+        label: 'Act 8 · motion.bebou.app Lockup (cinema)',
       },
     ],
     assets,
@@ -743,10 +881,18 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
       { t: 51.6, x: 780, y: 330, zoom: 1.18, tiltY: 8.0, tiltX: -2.5, focusBlur: 0.0, focusX: 0.68, focusY: 0.58, easing: 'easeInOutCubic' },
       { t: 53.9, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0.0, easing: 'springGentle' },
 
-      // Act 7 (54.0–60.0s): Clean cinematographic lockup with calm 4.7s readable hold
-      { t: 54.02, x: 640, y: 360, zoom: 1.08, tiltY: 0, tiltX: 0, focusBlur: 0.4, easing: 'linear' },
-      { t: 55.3, x: 640, y: 360, zoom: 1.0, focusBlur: 0.0, easing: 'easeOutCubic' },
-      { t: 60.0, x: 640, y: 360, zoom: 1.0, focusBlur: 0.0 },
+      // Act 7 (54.0–67.0s): Procedural Audio Shaders & Separate 48 kHz SFX WAV Stem (clean -> 3D cinema focus on 3-track board)
+      { t: 54.02, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0.0, focusX: 0.32, focusY: 0.5, easing: 'linear' },
+      { t: 59.4, x: 640, y: 360, zoom: 1.0, tiltY: 0, tiltX: 0, focusBlur: 0.0, focusX: 0.5, focusY: 0.5 },
+      { t: 60.8, x: 760, y: 368, zoom: 1.12, tiltY: 6.5, tiltX: -1.8, focusBlur: 0.28, focusX: 0.7, focusY: 0.55, easing: 'springGentle' },
+      { t: 62.0, x: 760, y: 368, zoom: 1.12, tiltY: 6.0, tiltX: -1.6, focusBlur: 0.0, focusX: 0.72, focusY: 0.58, easing: 'easeOutCubic' },
+      { t: 65.4, x: 745, y: 364, zoom: 1.09, tiltY: 4.8, tiltX: -1.2, focusBlur: 0.0, focusX: 0.7, focusY: 0.55, easing: 'easeInOutCubic' },
+      { t: 66.9, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0.0, easing: 'springGentle' },
+
+      // Act 8 (67.0–73.0s): Clean cinematographic lockup with calm 4.7s readable hold
+      { t: 67.02, x: 640, y: 360, zoom: 1.08, tiltY: 0, tiltX: 0, focusBlur: 0.4, easing: 'linear' },
+      { t: 68.3, x: 640, y: 360, zoom: 1.0, focusBlur: 0.0, easing: 'easeOutCubic' },
+      { t: 73.0, x: 640, y: 360, zoom: 1.0, focusBlur: 0.0 },
     ],
     layers: [
       // =========================================================================
@@ -901,24 +1047,24 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
         radius: 16,
         theme: 'dark',
         fontSize: 15,
-        title: 'flagship.toml — 7 acts, clean 3D to game GPU',
+        title: 'flagship.toml — 8 acts, 4K GPU + Audio Shaders',
         showDots: true,
         shadow: { color: 'rgba(0, 0, 0, 0.45)', blur: 36, offsetY: 16 },
         lines: [
           'id = "motion-flagship-reel"',
-          'duration = 60.0',
+          'duration = 73.0',
           '',
           '[[shaderCues]]',
           'start = 12.0  # 3D shadows + hex bokeh',
           'preset = "cinema"',
           '',
           '[[shaderCues]]',
-          'start = 18.5  # Sweeping macro focus',
-          'preset = "tiltShift"',
-          '',
-          '[[shaderCues]]',
           'start = 39.5  # Stack HD-2D + CRT!',
           'presets = ["hd2d", "crt16"]',
+          '',
+          '[audio]       # Optional procedural SFX',
+          'enabled = true',
+          'preset = "auto"',
         ],
         visibleChars: [
           { t: 0.75, value: 0 },
@@ -1803,7 +1949,7 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
         to: 54.0,
         x: 96,
         y: 254,
-        text: 'WebGPU + WebCodecs · 60s 4K hardware',
+        text: 'WebGPU + WebCodecs · 4K 60 fps hardware',
         fontSize: 14,
         fontWeight: 500,
         color: '#D4D4D8',
@@ -2374,13 +2520,216 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
       },
 
       // =========================================================================
-      // ACT 7 (54.0s – 60.0s): CLEAN CINEMATOGRAPHIC `motion.bebou.app` LOCKUP
+      // ACT 7 (54.0s – 67.0s): PROCEDURAL AUDIO SHADERS & SEPARATE SFX WAV STEM
+      // =========================================================================
+      {
+        id: 'act7-audio-bg',
+        type: 'rect',
+        from: 54.0,
+        to: 67.02,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fill: '#F5F5F7',
+      },
+      {
+        id: 'act7-audio-grid',
+        type: 'grid',
+        from: 54.0,
+        to: 67.02,
+        spacing: 40,
+        color: '#E6E6EC',
+        variant: 'lines',
+        lineWidth: 1,
+      },
+      {
+        id: 'act7-audio-hdr',
+        type: 'text',
+        from: 54.15,
+        to: 67.0,
+        x: 68,
+        y: 46,
+        text: 'Audio Shaders — Separate Procedural SFX Track',
+        fontSize: 30,
+        fontWeight: 800,
+        letterSpacing: -0.9,
+        color: '#18181B',
+        stagger: 'word',
+        staggerDelay: 0.055,
+      },
+      {
+        id: 'act7-pill-a',
+        type: 'badge',
+        fixed: true,
+        from: 54.25,
+        to: 59.5,
+        x: 916,
+        y: 16,
+        text: 'audio = "webgpu" · Zero samples',
+        fill: '#18181B',
+        color: '#FFFFFF',
+        dotColor: '#5CCB93',
+        fontSize: 13,
+      },
+      {
+        id: 'act7-pill-b',
+        type: 'badge',
+        fixed: true,
+        from: 59.5,
+        to: 67.0,
+        x: 892,
+        y: 16,
+        text: 'stem = "sfx.wav" · Ready for music',
+        fill: '#18181B',
+        color: '#FFFFFF',
+        dotColor: '#FFD23F',
+        fontSize: 13,
+      },
+      {
+        id: 'act7-code',
+        type: 'code',
+        from: 54.2,
+        to: 67.0,
+        x: 68,
+        y: springTo(54.2, 152, 112, { easing: 'springSnappy' }),
+        width: 510,
+        height: 414,
+        radius: 18,
+        theme: 'dark',
+        fontSize: 13.5,
+        title: 'audio-stem.toml — optional foley, zero music',
+        showDots: true,
+        shadow: { color: 'rgba(15, 23, 42, 0.14)', blur: 30, offsetY: 12 },
+        lines: [
+          '[audio]',
+          'enabled = true     # Off by default',
+          'preset = "auto"    # Tracks [shader] cues',
+          '',
+          '# Export silent 4K MP4 + lossless WAV stem:',
+          '# $ bebou-motion render scene.toml \\',
+          '#     --no-audio --audio-out sfx.wav',
+          '',
+          '# Mix external music later with FFmpeg:',
+          '# $ ffmpeg -i video.mp4 -i sfx.wav \\',
+          '#     -i music.wav -filter_complex amix out.mp4',
+        ],
+        visibleChars: [
+          { t: 54.35, value: 0 },
+          { t: 58.6, value: 365, easing: 'linear' },
+        ],
+        highlightLine: [
+          { t: 54.8, value: 2 },
+          { t: 56.4, value: 7 },
+          { t: 59.8, value: 11 },
+        ],
+      },
+      {
+        id: 'act7-keycap-hint',
+        type: 'text',
+        from: 55.0,
+        to: 67.0,
+        x: 68,
+        y: 562,
+        text: 'Toggle live GPU foley in Studio:',
+        fontSize: 14.5,
+        fontWeight: 700,
+        color: '#52525B',
+      },
+      {
+        id: 'act7-keycap-m',
+        type: 'keycap',
+        from: 55.0,
+        to: 67.0,
+        x: 332,
+        y: 544,
+        keys: ['M', 'Sound'],
+        theme: 'light',
+        pressed: [
+          { t: 59.65, value: 0 },
+          { t: 59.72, value: 1 },
+          { t: 59.98, value: 1 },
+          { t: 60.05, value: 0 },
+        ],
+      },
+      {
+        id: 'act7-bridge',
+        type: 'path',
+        from: 58.2,
+        to: 67.0,
+        points: [
+          [574, 344],
+          [616, 344],
+        ],
+        stroke: '#27272A',
+        strokeWidth: 2.5,
+        arrowEnd: true,
+        draw: [
+          { t: 58.2, value: 0 },
+          { t: 58.85, value: 1, easing: 'easeOutCubic' },
+        ],
+        pulse: [
+          { t: 59.0, value: 0 },
+          { t: 61.5, value: 1, easing: 'linear' },
+          { t: 61.51, value: 0 },
+          { t: 64.2, value: 1, easing: 'linear' },
+        ],
+        pulseColor: '#C42C61',
+        pulseRadius: 5,
+      },
+      {
+        id: 'act7-stem-html',
+        type: 'html',
+        from: 54.45,
+        to: 67.0,
+        x: 620,
+        y: springTo(54.45, 152, 112, { easing: 'springSnappy' }),
+        width: 592,
+        height: 486,
+        radius: 20,
+        dpr: 3,
+        shadow: { color: 'rgba(15, 23, 42, 0.12)', blur: 32, offsetY: 14 },
+        html: audioStemMarkup,
+        css: audioStemCss,
+      },
+      {
+        id: 'act7-foot-note',
+        type: 'text',
+        from: 55.0,
+        to: 67.0,
+        x: 68,
+        y: 638,
+        text: '100% procedural WebGPU WGSL Compute + Rust WASM · Mechanical keys, clicks, shaders & particles · Zero music',
+        fontSize: 15,
+        fontWeight: 600,
+        color: '#52525B',
+      },
+      {
+        id: 'act7-cursor',
+        type: 'cursor',
+        from: 59.2,
+        to: 66.6,
+        size: 26,
+        fill: '#18181B',
+        stroke: '#FFFFFF',
+        rippleColor: '#C42C61',
+        waypoints: [
+          { t: 59.2, x: 420, y: 500 },
+          { t: 61.3, x: 1096, y: 546, arc: -36 },
+          { t: 61.85, x: 1096, y: 546, click: true },
+          { t: 63.9, x: 920, y: 365, arc: 24 },
+          { t: 66.3, x: 920, y: 365 },
+        ],
+      },
+
+      // =========================================================================
+      // ACT 8 (67.0s – 73.0s): CLEAN CINEMATOGRAPHIC `motion.bebou.app` LOCKUP
       // =========================================================================
       {
         id: 'act7-bg',
         type: 'rect',
-        from: 54.0,
-        to: 60.0,
+        from: 67.0,
+        to: 73.0,
         x: 0,
         y: 0,
         width: 1280,
@@ -2390,8 +2739,8 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
       {
         id: 'act7-grid',
         type: 'grid',
-        from: 54.0,
-        to: 60.0,
+        from: 67.0,
+        to: 73.0,
         spacing: 48,
         color: '#171722',
         variant: 'lines',
@@ -2401,14 +2750,14 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
         id: 'act7-lockup',
         type: 'group',
         fixed: true,
-        from: 54.1,
-        to: 60.0,
+        from: 67.1,
+        to: 73.0,
         x: 640,
         y: 344,
         opacity: [
-          { t: 54.1, value: 0 },
-          { t: 54.8, value: 1, easing: 'easeOutCubic' },
-          { t: 60.0, value: 1 },
+          { t: 67.1, value: 0 },
+          { t: 67.8, value: 1, easing: 'easeOutCubic' },
+          { t: 73.0, value: 1 },
         ],
         children: [
           {
@@ -2416,7 +2765,7 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
             type: 'text',
             x: 0,
             y: -92,
-            text: 'OPEN-SOURCE 4K WEBGPU MOTION ENGINE',
+            text: 'OPEN-SOURCE 4K WEBGPU MOTION & AUDIO ENGINE',
             fontSize: 15,
             fontWeight: 800,
             letterSpacing: 5.0,
@@ -2427,7 +2776,7 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
           {
             id: 'a7-title',
             type: 'text',
-            from: 54.1,
+            from: 67.1,
             x: 0,
             y: -26,
             text: 'BEBOU MOTION',
@@ -2438,8 +2787,8 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
             align: 'center',
             baseline: 'middle',
             blur: [
-              { t: 54.1, value: 14 },
-              { t: 55.1, value: 0, easing: 'easeOutCubic' },
+              { t: 67.1, value: 14 },
+              { t: 68.1, value: 0, easing: 'easeOutCubic' },
             ],
           },
           {
@@ -2451,8 +2800,8 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
             height: 3,
             fill: '#FFD23F',
             scaleX: [
-              { t: 54.5, value: 0 },
-              { t: 55.4, value: 1, easing: 'easeOutExpo' },
+              { t: 67.5, value: 0 },
+              { t: 68.4, value: 1, easing: 'easeOutExpo' },
             ],
           },
           {
@@ -2465,8 +2814,8 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
             radius: 12,
             fill: '#FFD23F',
             opacity: [
-              { t: 54.8, value: 0 },
-              { t: 55.3, value: 1, easing: 'springSnappy' },
+              { t: 67.8, value: 0 },
+              { t: 68.3, value: 1, easing: 'springSnappy' },
             ],
           },
           {
@@ -2482,8 +2831,8 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
             align: 'center',
             baseline: 'middle',
             opacity: [
-              { t: 54.8, value: 0 },
-              { t: 55.3, value: 1, easing: 'springSnappy' },
+              { t: 67.8, value: 0 },
+              { t: 68.3, value: 1, easing: 'springSnappy' },
             ],
           },
           {
@@ -2491,7 +2840,7 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
             type: 'text',
             x: 0,
             y: 128,
-            text: 'CODE + INLINE HTML/CSS  ·  CLEAN 3D CINEMA  ·  HD-2D & STACKABLE SHADERS',
+            text: 'CODE + INLINE HTML/CSS  ·  STACKABLE GPU SHADERS  ·  SEPARATE SFX WAV STEM',
             fontSize: 13.5,
             fontWeight: 700,
             letterSpacing: 2.0,
@@ -2499,8 +2848,8 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
             align: 'center',
             baseline: 'middle',
             opacity: [
-              { t: 55.2, value: 0 },
-              { t: 55.8, value: 1, easing: 'easeOutCubic' },
+              { t: 68.2, value: 0 },
+              { t: 68.8, value: 1, easing: 'easeOutCubic' },
             ],
           },
           {
@@ -2508,7 +2857,7 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
             type: 'text',
             x: 0,
             y: 162,
-            text: 'npx github:PPACI/bebou-motion render --demo motion-flagship-reel --resolution 4k',
+            text: 'npx github:PPACI/bebou-motion render --demo motion-flagship-reel --resolution 4k --audio',
             fontSize: 13.5,
             fontWeight: 600,
             fontFamily: 'mono',
@@ -2516,8 +2865,8 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
             align: 'center',
             baseline: 'middle',
             opacity: [
-              { t: 55.6, value: 0 },
-              { t: 56.2, value: 1, easing: 'easeOutCubic' },
+              { t: 68.6, value: 0 },
+              { t: 69.2, value: 1, easing: 'easeOutCubic' },
             ],
           },
         ],
@@ -2633,16 +2982,33 @@ export function createFlagshipReelScene(assetOverrides?: Record<string, string>)
         type: 'rect',
         fixed: true,
         from: 53.92,
-        to: 54.24,
+        to: 54.22,
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 720,
+        fill: '#FFFFFF',
+        opacity: [
+          { t: 53.92, value: 0 },
+          { t: 54.02, value: 0.8 },
+          { t: 54.22, value: 0, easing: 'easeOutCubic' },
+        ],
+      },
+      {
+        id: 'flash-8',
+        type: 'rect',
+        fixed: true,
+        from: 66.92,
+        to: 67.24,
         x: 0,
         y: 0,
         width: 1280,
         height: 720,
         fill: '#FFF4D6',
         opacity: [
-          { t: 53.92, value: 0 },
-          { t: 54.02, value: 0.76 },
-          { t: 54.24, value: 0, easing: 'easeOutCubic' },
+          { t: 66.92, value: 0 },
+          { t: 67.02, value: 0.76 },
+          { t: 67.24, value: 0, easing: 'easeOutCubic' },
         ],
       },
     ],

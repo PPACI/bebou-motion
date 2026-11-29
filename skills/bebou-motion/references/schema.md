@@ -15,6 +15,7 @@ Scenes can be authored in **TOML** (recommended for inline HTML/CSS via `"""..."
 | `shutterAngle` | `number` | `180` | `0..360` degrees for IGN motion blur |
 | `shader` | `ShaderConfig` | `{ preset: "studio" }` | Single `preset`, combined `presets = ["hd2d", "crt16"]`, + fine WGSL controls |
 | `shaderCues` | `ShaderCue[]` | none | Per-act `[[shaderCues]]` (`start`, `end?`, `fade?`, `background?`, plus any `ShaderConfig`) |
+| `audio` | `AudioShaderConfig` | disabled | Optional zero-asset procedural foley (`enabled`, `preset = "auto"`, gains, DSP overrides). Strictly no music. |
 | `camera` | `CameraKeyframe[]` | flat centered | `{ t, x, y, zoom, rotate?, tiltX?, tiltY?, focusBlur?, dof?, focusX?, focusY?, easing? }` |
 | `layers` | `Layer[]` | required | Bottom-to-top render order (`fixed = true` composites at native 4K resolution over shaded world) |
 
@@ -72,3 +73,20 @@ Easings: `linear`, `easeOutCubic`, `easeInOutCubic`, `easeOutExpo`, `easeInOutEx
 - **`particles`**: `{ preset = "fire" | "smoke" | "embers" | "spores" | "aura" | "snow" | "rain", count?, spreadX?, spreadY?, speed?, windX?, size?, color?, colorEnd?, seed?, lifetime? }` — deterministic procedural VFX emitter.
 - **`light`**: `{ kind = "torch" | "beam" | "shadow", color?, radius?, length?, angle?, sway?, speed?, intensity?, seed? }` — flickering firelight, sweeping volumetric sunbeams, and drifting shadows.
 - **`media` / `wipe`**: captured PNG/SVG/MP4 assets and animated Before/After split wipes.
+
+## Procedural Audio Shaders (`[audio]`)
+
+Audio synthesis is strictly optional (off by default), 100% procedural (zero audio files), and foley-only (strictly no music, chords, or melodies). Runs on a WebGPU WGSL Compute Shader (`@compute @workgroup_size(256)`) or compiled Rust WASM (`wasm32-unknown-unknown`).
+
+| Field | Type / Range | Default | Notes |
+|---|---|---|---|
+| `enabled` | `boolean` | `false` | Enables procedural SFX in `[audio]` (or override via CLI `--audio` / `--no-audio`). |
+| `preset` / `presets` | `AudioShaderPreset` | `"auto"` | `"auto"` tracks `[shader]` & `[[shaderCues]]`. Presets: `clean`, `cinema`, `tiltShift`, `editorial`, `hd2d`, `crt16`, `gothic16`, `anamorphic`, `manhwa`, `cel90s`, `olympus`, `retro`. |
+| `masterGain` | `0.0 – 1.5` | `0.85` | Master output trim (passed through soft limiter). |
+| `shaderGain` | `0.0 – 1.5` | `1.0` | Acoustic room/shader presence, `tiltShift` focus sweeps, CRT/film air. |
+| `clickGain` | `0.0 – 1.5` | `1.0` | Cursor switch down/up clicks and drag ticks. |
+| `keyboardGain` | `0.0 – 1.5` | `1.0` | Code typing keystrokes (space, return, char) and `keycap` presses. |
+| `particleGain` | `0.0 – 1.5` | `1.0` | Stereo-panned `fire`, `smoke`, `embers`, `spores`, `aura`, `rain`, `snow`, and `torch` beds. |
+| `motionGain` | `0.0 – 1.5` | `1.0` | Camera/3D-tilt aerodynamic whooshes, fast `path` slashes, flash impacts, pixel HUD ticks. |
+| `warmth` / `bitcrush` / `reverb` | `0.0 – 1.0` | preset | Analog `tanh` saturation, 16-bit sample-hold crush, stereo early-reflections room mix. |
+| `lowpassHz` / `stereoWidth` / `sampleRate` | `1200–20000` / `0–1.5` / `48000` | preset | Tone cutoff, M/S width multiplier, and WAV/PCM sample rate. |

@@ -1513,6 +1513,14 @@ async function getSharedGpuContext(): Promise<SharedGpuContext | null> {
   return sharedGpuPromise;
 }
 
+/**
+ * Returns the shared WebGPU GPUDevice if WebGPU is available in the current environment.
+ */
+export async function getSharedWebGPUDevice(): Promise<any | null> {
+  const ctx = await getSharedGpuContext();
+  return ctx?.device ?? null;
+}
+
 export class WebGPUPostProcessor {
   private device: any;
   private context: any;

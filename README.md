@@ -28,12 +28,26 @@ npx github:PPACI/bebou-motion render demo.toml --fps 60 --shader cinema --out cl
 
 # Built-in showcases
 npx github:PPACI/bebou-motion render --demo motion-flagship-reel --resolution 4k --out flagship-60s-4k.mp4
+npx github:PPACI/bebou-motion render --demo motion-flagship-reel --audio --out flagship-sfx.mp4
 npx github:PPACI/bebou-motion render --demo indie-game-trailer --resolution 4k --shader hd2d+crt16 --out ashen-crown-combined.mp4
 npx github:PPACI/bebou-motion render --demo indie-game-trailer --shader hd2d --out ashen-crown-hd2d.mp4
 npx github:PPACI/bebou-motion render --demo anime-pv-trailer --shader manhwa+anamorphic --out eclipse-manhwa.mp4
 npx github:PPACI/bebou-motion render --demo anime-pv-trailer --shader cel90s+tiltShift --out eclipse-90s-cel.mp4
 npx github:PPACI/bebou-motion render --demo webgpu-cinema --out cinema.mp4
+
+# Procedural Audio Shaders (zero assets, no music — separated WAV or muxed AAC)
+npx github:PPACI/bebou-motion audio --demo motion-flagship-reel --out sfx.wav
+npx github:PPACI/bebou-motion render --demo motion-flagship-reel --no-audio --audio-out sfx.wav --out video-silent.mp4
 ```
+
+## Procedural Audio Shaders (WebGPU Compute + Rust WASM)
+
+`bebou-motion` synthesizes **100% procedural foley & tactile SFX** (zero audio files, zero samples, **strictly no music/melodies**) directly on a **WebGPU WGSL Compute Shader** (`@compute @workgroup_size(256)`) or compiled **Rust WebAssembly DSP** backend:
+
+- **Strictly optional**: disabled by default unless `[audio] enabled = true`, `--audio`, or the Studio `Sound` toggle is active.
+- **Coupled to visual `[shader]` & `[[shaderCues]]` (`preset = "auto"`)**: automatically mirrors visual cues (`clean`, `cinema`, `tiltShift`, `editorial`, `hd2d`, `crt16`, `gothic16`, `anamorphic`, `manhwa`, `cel90s`, `olympus`, `retro`) and combines stacked presets (`hd2d+crt16`).
+- **Scene-driven foley**: cursor clicks/drags, realistic thinned typing & keycaps, fast slashes, cut flashes, pixel-HUD UI ticks, camera/3D-tilt aerodynamics, and continuous stereo-panned particle/light beds (`fire`, `smoke`, `embers`, `spores`, `aura`, `rain`, `snow`, `torch`).
+- **Separated WAV workflow**: pass `--audio-out sfx.wav` alongside `--no-audio` to export a silent MP4 plus a lossless 48 kHz 16-bit stereo WAV SFX track ready for downstream music mixing.
 
 ## WebGPU Optical, Game-GPU & Anime-Film Pipeline (v0.8)
 

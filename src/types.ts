@@ -54,6 +54,56 @@ export type ShaderPreset =
   | 'animeNoir'
   | 'clean';
 
+export type AudioShaderPreset =
+  | 'auto'
+  | 'clean'
+  | 'cinema'
+  | 'tiltShift'
+  | 'editorial'
+  | 'hd2d'
+  | 'crt16'
+  | 'gothic16'
+  | 'anamorphic'
+  | 'manhwa'
+  | 'cel90s'
+  | 'olympus'
+  | 'retro';
+
+export type AudioEnginePreference = 'auto' | 'webgpu' | 'wasm';
+
+export interface AudioShaderConfig {
+  /** Strictly optional: defaults to false unless enabled in [audio], --audio, or Studio Sound toggle */
+  enabled?: boolean;
+  /** Audio shader preset ('auto' tracks active visual [shader] and [[shaderCues]]) */
+  preset?: AudioShaderPreset;
+  /** Combinable audio shader presets (mirroring visual shader stacking) */
+  presets?: AudioShaderPreset[];
+  /** Master output gain (0..1.5, default 0.85) */
+  masterGain?: number;
+  /** Acoustic room/shader texture, focus sweeps, CRT/film air (0..1.5) */
+  shaderGain?: number;
+  /** Cursor clicks & drags (0..1.5) */
+  clickGain?: number;
+  /** Code typing & keycap presses (0..1.5) */
+  keyboardGain?: number;
+  /** Fire, smoke, embers, spores, aura, rain, snow, lights (0..1.5) */
+  particleGain?: number;
+  /** Camera velocity / 3D tilt whooshes, slashes, cut flashes, UI ticks (0..1.5) */
+  motionGain?: number;
+  /** Analog warmth / saturation drive (0..1) */
+  warmth?: number;
+  /** Retro 16-bit/arcade sample-and-hold bitcrush (0..1) */
+  bitcrush?: number;
+  /** Tone low-pass cutoff frequency in Hz (1200..20000) */
+  lowpassHz?: number;
+  /** Algorithmic early-reflections room air mix (0..1) */
+  reverb?: number;
+  /** Stereo width multiplier (0..1.5) */
+  stereoWidth?: number;
+  /** Sample rate in Hz (default 48000) */
+  sampleRate?: number;
+}
+
 export type BokehShape = 'circle' | 'hex' | 'anamorphic' | 'tiltShift';
 export type ColorGrade = 'neutral' | 'warm' | 'cool' | 'mono';
 export type PixelPalette = 'none' | 'snes' | 'pico8' | 'gameboy' | 'amber';
@@ -573,6 +623,8 @@ export interface MotionScene {
   shader?: ShaderConfig;
   /** Optional timeline shader cues so multi-scene trailers can switch or combine shaders per act */
   shaderCues?: ShaderCue[];
+  /** Optional procedural zero-asset Audio Shader config (strictly foley/SFX, no music, off by default) */
+  audio?: AudioShaderConfig;
   camera?: CameraKeyframe[];
   layers: Layer[];
   /** Asset manifest for standalone JSON portability (assetId -> relative URL or data URL) */
@@ -626,4 +678,9 @@ export interface ExportMetrics {
   effectiveFps: number;
   bytes: number;
   usedWebGPU: boolean;
+  audioBackend?: 'webgpu' | 'wasm';
+  audioRenderMs?: number;
+  audioEvents?: number;
+  audioBeds?: number;
+  audioBytes?: number;
 }

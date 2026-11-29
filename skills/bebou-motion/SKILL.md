@@ -24,6 +24,12 @@ npx github:PPACI/bebou-motion render demo.toml --fps 60 --resolution 4k --shader
 # Built-in 60s 4K flagship reel or combined shaders (`+`)
 npx github:PPACI/bebou-motion render --demo motion-flagship-reel --resolution 4k --out flagship-60s-4k.mp4
 npx github:PPACI/bebou-motion render --demo indie-game-trailer --resolution 4k --shader hd2d+crt16 --out game-combined.mp4
+
+# Optional procedural Audio Shaders (0 audio files, pure foley SFX — no music!)
+npx github:PPACI/bebou-motion audio --demo motion-flagship-reel --out sfx.wav
+npx github:PPACI/bebou-motion render demo.toml --audio --audio-shader auto --out clip-sfx.mp4
+# Export silent MP4 + separated 48 kHz lossless WAV SFX track for downstream music mixing
+npx github:PPACI/bebou-motion render demo.toml --no-audio --audio-out sfx.wav --out clip-silent.mp4
 ```
 
 Note: `fixed = true` layers (HUDs, titles, captions, Boss HP bars, letterboxes) composite natively at full output resolution (`1080p` / `4K`) on top of the WebGPU shader pass so text stays tack-sharp even over `hd2d`, `crt16`, `tiltShift`, or `olympus` worlds. For pixel-art, HD-2D, and CRT game scenes, set `fontFamily = "pixel"` on `text` layers to render the built-in crisp 7×7 SNES/Arcade RPG bitmap font with drop shadow (zero external font loading).
@@ -84,6 +90,17 @@ tiltY = -10.0    # 3D yaw (degrees)
 focusBlur = 0.85 # Rack-focus blur pulling crisply to 0.0
 dof = 0.15       # Vogel disk peripheral bokeh
 ```
+
+## Optional Procedural Audio Shaders (`[audio]`)
+
+Sound is **off by default**, contains **zero pre-recorded files**, and has **strictly no music** (no melodies, chords, or scales — pure foley, UI tactile clicks/typing, motion aerodynamics, particle beds, and shader acoustic textures so you can mix external music cleanly):
+```toml
+[audio]
+enabled = true
+preset = "auto"  # Tracks [shader] & [[shaderCues]] automatically (or stack: presets = ["hd2d", "crt16"])
+masterGain = 0.85
+```
+Synthesized via WebGPU WGSL compute shader (`--audio-engine webgpu`) or compiled Rust WASM (`--audio-engine wasm`). Export muxed AAC (`--audio`) or a standalone lossless 48 kHz stereo WAV (`bebou-motion audio` / `--no-audio --audio-out sfx.wav`).
 
 ## Anti-AI-Slop Craft Rules
 

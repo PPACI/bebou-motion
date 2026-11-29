@@ -104,7 +104,7 @@ html = """<div style="display:flex">Hello</div>"""
     ]);
   });
 
-  it('exposes all 10 built-in demos including the 60s Flagship Reel, pixel bitmap font, and V8 WebGPU shaders', () => {
+  it('exposes all 10 built-in demos including the 73s Flagship Reel, pixel bitmap font, and V8 WebGPU shaders', () => {
     const demos = getBuiltInDemos();
     expect(demos.map((d) => d.id)).toEqual([
       'motion-flagship-reel',
@@ -120,8 +120,8 @@ html = """<div style="display:flex">Hello</div>"""
     ]);
 
     const flagship = demos[0];
-    expect(flagship.duration).toBe(60.0);
-    expect(flagship.shaderCues?.length).toBeGreaterThanOrEqual(10);
+    expect(flagship.duration).toBe(73.0);
+    expect(flagship.shaderCues?.length).toBeGreaterThanOrEqual(12);
 
     // Verify per-act timeline shader resolution across all 7 distinct shader looks on the 60s Flagship Reel
     const act1Clean = resolveSceneShaderAtTime(flagship, 2.0);
@@ -175,7 +175,7 @@ html = """<div style="display:flex">Hello</div>"""
     const flagshipToml = stringifySceneToml(flagship);
     expect(flagshipToml).toContain('fontFamily = "pixel"');
     const reparsedFlagship = parseSceneSource(flagshipToml, 'toml');
-    expect(reparsedFlagship.duration).toBe(60.0);
+    expect(reparsedFlagship.duration).toBe(73.0);
     expect(reparsedFlagship.shaderCues?.length).toBe(flagship.shaderCues?.length);
 
     // Built-in proportional 7x7 pixel bitmap font measures deterministically

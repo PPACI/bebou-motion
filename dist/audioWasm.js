@@ -1,0 +1,84 @@
+import { AUDIO_WASM_BASE64 } from './audioWasmBinary.js';
+const WASM_CHUNK_SAMPLES = 65536;
+let wasmInstancePromise = null;
+function decodeBase64ToBytes(b64) {
+    if (typeof Buffer !== 'undefined') {
+        const buf = Buffer.from(b64, 'base64');
+        const out = new Uint8Array(buf.byteLength);
+        out.set(buf);
+        return out;
+    }
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+        out[i] = bin.charCodeAt(i);
+    }
+    return out;
+}
+async function getWasmExports() {
+    if (!wasmInstancePromise) {
+        wasmInstancePromise = (async () => {
+            const bytes = decodeBase64ToBytes(AUDIO_WASM_BASE64);
+            const { instance } = await WebAssembly.instantiate(bytes, {});
+            return instance.exports;
+        })().catch((err) => {
+            wasmInstancePromise = null;
+            throw err;
+        });
+    }
+    return wasmInstancePromise;
+}
+/**
+ * Renders a compiled MotionScene audio timeline using the pure `#![no_std]` Rust WebAssembly
+ * Audio Shader DSP backend (`audio-wasm`).
+ */
+export async function renderAudioWasm(compiled) {
+    const wasm = await getWasmExports();
+    const { totalSamples, header, controls, events, beds, binMeta, binIndices } = compiled;
+    const haloSamples = Math.max(1024, Math.round(header[16]));
+    const chunkCap = Math.min(WASM_CHUNK_SAMPLES, totalSamples);
+    wasm.wasm_reset_arena();
+    const hdrPtr = wasm.wasm_alloc(header.byteLength, 16);
+    const ctrlPtr = wasm.wasm_alloc(controls.byteLength, 16);
+    const evPtr = wasm.wasm_alloc(events.byteLength, 16);
+    const bedPtr = wasm.wasm_alloc(beds.byteLength, 16);
+    const binMetaPtr = wasm.wasm_alloc(binMeta.byteLength, 8);
+    const binIdxPtr = wasm.wasm_alloc(binIndices.byteLength, 4);
+    const pass1Ptr = wasm.wasm_alloc((haloSamples + chunkCap) * 2 * 4, 16);
+    const outLPtr = wasm.wasm_alloc(chunkCap * 4, 16);
+    const outRPtr = wasm.wasm_alloc(chunkCap * 4, 16);
+    if (!hdrPtr ||
+        !ctrlPtr ||
+        !evPtr ||
+        !bedPtr ||
+        !binMetaPtr ||
+        !binIdxPtr ||
+        !pass1Ptr ||
+        !outLPtr ||
+        !outRPtr) {
+        throw new Error('WASM audio arena out of memory.');
+    }
+    // Acquire typed views AFTER all wasm_alloc() calls (in case memory.grow detached prior buffers)
+    const memBuf = wasm.memory.buffer;
+    const hdrView = new Float32Array(memBuf, hdrPtr, header.length);
+    hdrView.set(header);
+    new Float32Array(memBuf, ctrlPtr, controls.length).set(controls);
+    new Float32Array(memBuf, evPtr, events.length).set(events);
+    new Float32Array(memBuf, bedPtr, beds.length).set(beds);
+    new Uint32Array(memBuf, binMetaPtr, binMeta.length).set(binMeta);
+    new Uint32Array(memBuf, binIdxPtr, binIndices.length).set(binIndices);
+    const outLView = new Float32Array(memBuf, outLPtr, chunkCap);
+    const outRView = new Float32Array(memBuf, outRPtr, chunkCap);
+    const left = new Float32Array(totalSamples);
+    const right = new Float32Array(totalSamples);
+    for (let start = 0; start < totalSamples; start += chunkCap) {
+        const count = Math.min(chunkCap, totalSamples - start);
+        hdrView[14] = start;
+        hdrView[15] = count;
+        wasm.wasm_audio_render_chunk(hdrPtr, ctrlPtr, evPtr, bedPtr, binMetaPtr, binIdxPtr, pass1Ptr, outLPtr, outRPtr);
+        left.set(outLView.subarray(0, count), start);
+        right.set(outRView.subarray(0, count), start);
+    }
+    return { left, right };
+}
+//# sourceMappingURL=audioWasm.js.map

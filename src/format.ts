@@ -46,6 +46,7 @@ export function parseSceneSource(
     shutterAngle: typeof parsed.shutterAngle === 'number' ? parsed.shutterAngle : 180,
     shader: parsed.shader && typeof parsed.shader === 'object' ? parsed.shader : undefined,
     shaderCues: Array.isArray(parsed.shaderCues) ? parsed.shaderCues : undefined,
+    audio: parsed.audio && typeof parsed.audio === 'object' ? parsed.audio : undefined,
     camera: Array.isArray(parsed.camera) ? parsed.camera : undefined,
     layers: parsed.layers,
     assets: parsed.assets && typeof parsed.assets === 'object' ? parsed.assets : undefined,

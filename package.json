@@ -1,7 +1,7 @@
 {
   "name": "bebou-motion",
-  "version": "0.8.4",
-  "description": "80/20 agent-first programmatic video engine: TOML/JSON + inline HTML/CSS + WebGPU 3D/optical shaders + WebCodecs MP4 export.",
+  "version": "0.9.0",
+  "description": "80/20 agent-first programmatic video & procedural audio shader engine: TOML/JSON + inline HTML/CSS + WebGPU 3D/optical shaders + GPU/WASM foley + WebCodecs MP4 export.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -30,6 +30,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/bundle-cli.mjs",
+    "build:wasm": "node scripts/build-audio-wasm.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "ci": "npm run typecheck && npm test && npm run build"

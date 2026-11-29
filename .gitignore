@@ -2,6 +2,8 @@ node_modules/
 .DS_Store
 *.mp4
 *.webm
+*.wav
 *.png
 !assets/**
 tmp/
+audio-wasm/target/

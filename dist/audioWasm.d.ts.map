@@ -1,0 +1,1 @@
+{"version":3,"file":"audioWasm.d.ts","sourceRoot":"","sources":["../src/audioWasm.ts"],"names":[],"mappings":"AAAA,OAAO,KAAK,EAAE,kBAAkB,EAAE,MAAM,oBAAoB,CAAC;AAqD7D;;;GAGG;AACH,wBAAsB,eAAe,CACnC,QAAQ,EAAE,kBAAkB,GAC3B,OAAO,CAAC;IAAE,IAAI,EAAE,YAAY,CAAC;IAAC,KAAK,EAAE,YAAY,CAAA;CAAE,CAAC,CAsEtD"}

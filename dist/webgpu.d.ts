@@ -85,6 +85,10 @@ export declare function resolveSceneShaderAtTime(scene: MotionScene, tSec: numbe
     cueLabel?: string;
 };
 export declare function parseHexRgb01(hex: string): [number, number, number];
+/**
+ * Returns the shared WebGPU GPUDevice if WebGPU is available in the current environment.
+ */
+export declare function getSharedWebGPUDevice(): Promise<any | null>;
 export declare class WebGPUPostProcessor {
     private device;
     private context;

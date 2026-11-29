@@ -1,5 +1,7 @@
 import {
   ALL_FORMATS,
+  AudioSample,
+  AudioSampleSource,
   BlobSource,
   BufferTarget,
   CanvasSink,
@@ -11,14 +13,28 @@ import {
   QUALITY_VERY_HIGH,
   UrlSource,
 } from 'mediabunny';
+import { renderSceneAudio, type AudioRenderResult } from './audio.js';
+import { isSceneAudioEnabled } from './audioTimeline.js';
+import { encodeWavPcm16 } from './audioWav.js';
 import { MotionCompositor } from './compositor.js';
 import { prepareSceneHtmlAssets } from './htmlRaster.js';
-import type { ExportMetrics, MotionScene, RenderAssets, ShaderConfig } from './types.js';
+import type {
+  AudioEnginePreference,
+  AudioShaderConfig,
+  ExportMetrics,
+  MotionScene,
+  RenderAssets,
+  ShaderConfig,
+} from './types.js';
 
 export interface ExportOptions {
   fps?: number;
   shutterAngle?: number;
   shader?: ShaderConfig;
+  audio?: boolean | AudioShaderConfig;
+  audioShader?: AudioShaderConfig;
+  audioEngine?: AudioEnginePreference;
+  separateAudioWav?: boolean;
   pixelScale?: number;
   quality?: 'high' | 'very-high';
   bitrate?: number;
@@ -32,6 +48,66 @@ export interface ExportResult {
   buffer: ArrayBuffer;
   blob: Blob;
   metrics: ExportMetrics;
+  audioWav?: { buffer: ArrayBuffer; blob: Blob; bytes: number; sampleRate: number };
+}
+
+export interface AudioExportOptions {
+  audio?: boolean | AudioShaderConfig;
+  shader?: ShaderConfig;
+  audioEngine?: AudioEnginePreference;
+}
+
+export interface AudioExportResult {
+  buffer: ArrayBuffer;
+  blob: Blob;
+  metrics: {
+    sampleRate: number;
+    channels: 2;
+    durationSec: number;
+    frames: number;
+    bytes: number;
+    backend: 'webgpu' | 'wasm';
+    renderMs: number;
+    eventCount: number;
+    bedCount: number;
+    peak: number;
+    rms: number;
+    enabled: boolean;
+  };
+}
+
+/**
+ * Synthesizes a standalone lossless 48 kHz 16-bit stereo WAV SFX track for a MotionScene
+ * using the WebGPU Compute or Rust WASM Audio Shader Engine (zero pre-recorded assets).
+ */
+export async function exportSceneAudioToWav(
+  scene: MotionScene,
+  options: AudioExportOptions = {}
+): Promise<AudioExportResult> {
+  const res = await renderSceneAudio(scene, {
+    audio: options.audio,
+    shader: options.shader,
+    engine: options.audioEngine,
+  });
+  const wav = encodeWavPcm16(res.left, res.right, res.sampleRate);
+  return {
+    buffer: wav.buffer,
+    blob: wav.blob,
+    metrics: {
+      sampleRate: wav.sampleRate,
+      channels: 2,
+      durationSec: res.durationSec,
+      frames: wav.frames,
+      bytes: wav.bytes,
+      backend: res.backend,
+      renderMs: res.renderMs,
+      eventCount: res.eventCount,
+      bedCount: res.bedCount,
+      peak: res.peak,
+      rms: res.rms,
+      enabled: res.enabled,
+    },
+  };
 }
 
 /**
@@ -70,6 +146,39 @@ export async function exportSceneToMp4(
     minDpr: Math.min(4, Math.max(2, Math.ceil(pixelScale))),
   });
 
+  const audioCfgOverride: boolean | AudioShaderConfig | undefined =
+    options.audio !== undefined ? options.audio : options.audioShader;
+  const muxAudio = isSceneAudioEnabled(renderScene, audioCfgOverride);
+  const wantSeparateWav = Boolean(options.separateAudioWav);
+
+  let audioRes: AudioRenderResult | null = null;
+  let audioWav: ExportResult['audioWav'] | undefined;
+
+  if (muxAudio || wantSeparateWav) {
+    const synthConfig: boolean | AudioShaderConfig | undefined = muxAudio
+      ? audioCfgOverride
+      : {
+          ...(renderScene.audio ?? {}),
+          ...(typeof options.audio === 'object' && options.audio !== null ? options.audio : {}),
+          ...(options.audioShader ?? {}),
+          enabled: true,
+        };
+    audioRes = await renderSceneAudio(renderScene, {
+      audio: synthConfig,
+      shader: options.shader,
+      engine: options.audioEngine ?? (options.preferWebGPU === false ? 'wasm' : 'auto'),
+    });
+    if (wantSeparateWav) {
+      const wav = encodeWavPcm16(audioRes.left, audioRes.right, audioRes.sampleRate);
+      audioWav = {
+        buffer: wav.buffer,
+        blob: wav.blob,
+        bytes: wav.bytes,
+        sampleRate: wav.sampleRate,
+      };
+    }
+  }
+
   const target = new BufferTarget();
   const output = new Output({
     format: new Mp4OutputFormat({ fastStart: 'in-memory' }),
@@ -86,9 +195,46 @@ export async function exportSceneToMp4(
 
   output.addVideoTrack(videoSource, { frameRate: fps });
 
+  let audioSource: AudioSampleSource | null = null;
+  if (muxAudio && audioRes && typeof AudioEncoder !== 'undefined') {
+    audioSource = new AudioSampleSource({
+      codec: 'aac',
+      bitrate: 192_000,
+    });
+    output.addAudioTrack(audioSource);
+  }
+
   const totalFrames = Math.max(1, Math.round(renderScene.duration * fps));
   const frameDuration = 1 / fps;
   const t0 = performance.now();
+
+  const audioChunkFrames = audioRes ? Math.max(1024, Math.round(audioRes.sampleRate * 0.25)) : 12000;
+  let audioCursor = 0;
+
+  const pushAudioUpTo = async (targetTimeSec: number): Promise<void> => {
+    if (!audioSource || !audioRes) return;
+    const totalAudioFrames = Math.min(audioRes.left.length, audioRes.right.length);
+    const targetFrame = Math.min(totalAudioFrames, Math.ceil(targetTimeSec * audioRes.sampleRate));
+    while (audioCursor < targetFrame) {
+      const count = Math.min(audioChunkFrames, totalAudioFrames - audioCursor);
+      const planar = new Float32Array(count * 2);
+      planar.set(audioRes.left.subarray(audioCursor, audioCursor + count), 0);
+      planar.set(audioRes.right.subarray(audioCursor, audioCursor + count), count);
+      const sample = new AudioSample({
+        data: planar,
+        format: 'f32-planar',
+        numberOfChannels: 2,
+        sampleRate: audioRes.sampleRate,
+        timestamp: audioCursor / audioRes.sampleRate,
+      });
+      try {
+        await audioSource.add(sample);
+      } finally {
+        sample.close();
+      }
+      audioCursor += count;
+    }
+  };
 
   try {
     await output.start();
@@ -106,12 +252,19 @@ export async function exportSceneToMp4(
       await videoSource.add(timestamp, frameDuration, {
         keyFrame: i === 0 || i % Math.round(fps * 2) === 0,
       });
+      if (audioSource) {
+        await pushAudioUpTo(timestamp + frameDuration);
+      }
 
       if (options.onProgress && (i % 4 === 0 || i === totalFrames - 1)) {
         options.onProgress((i + 1) / totalFrames, i + 1, totalFrames);
       }
     }
 
+    if (audioSource) {
+      await pushAudioUpTo(renderScene.duration + 1);
+      audioSource.close();
+    }
     videoSource.close();
     await output.finalize();
 
@@ -123,6 +276,7 @@ export async function exportSceneToMp4(
     return {
       buffer,
       blob,
+      audioWav,
       metrics: {
         frames: totalFrames,
         durationSec: renderScene.duration,
@@ -130,6 +284,11 @@ export async function exportSceneToMp4(
         effectiveFps: Math.round((totalFrames / (encodeMs / 1000)) * 10) / 10,
         bytes: buffer.byteLength,
         usedWebGPU: compositor.usingWebGPU,
+        audioBackend: audioRes?.backend,
+        audioRenderMs: audioRes?.renderMs,
+        audioEvents: audioRes?.eventCount,
+        audioBeds: audioRes?.bedCount,
+        audioBytes: audioWav?.bytes,
       },
     };
   } finally {
