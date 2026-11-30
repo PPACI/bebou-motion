@@ -32,6 +32,7 @@ import { parseSceneSource } from '../dist/format.js';
 import { parseAudioShaderPresetSpec } from '../dist/audioTimeline.js';
 import { getBuiltInDemos, createDiagramsShowcaseScene } from '../dist/demos/index.js';
 import { autoChoreographTake } from '../dist/take.js';
+import { resolveSceneTimeRange } from '../dist/timeline.js';
 import { parseShaderPresetSpec } from '../dist/webgpu.js';
 
 const CLI_DIR = dirname(fileURLToPath(import.meta.url));
@@ -72,6 +73,50 @@ function loadSceneFromPath(scenePath) {
   return parseSceneSource(raw, ext === '.toml' ? 'toml' : ext === '.json' ? 'json' : 'auto');
 }
 
+function parseOptionalFiniteNumber(raw, flagName) {
+  if (raw === undefined) return undefined;
+  const trimmed = String(raw).trim();
+  if (!trimmed) {
+    throw new Error(`Invalid --${flagName} value: "${raw}". Expected seconds as a finite number.`);
+  }
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) {
+    throw new Error(`Invalid --${flagName} value: "${raw}". Expected seconds as a finite number.`);
+  }
+  return n;
+}
+
+function resolveSceneInNode(sceneJson, demoId, takeManifest) {
+  if (sceneJson) return sceneJson;
+  if (demoId) {
+    if (demoId === 'diagrams-showcase' && takeManifest) {
+      const evStart = takeManifest.events?.find((e) => e.type === 'dragStart');
+      const evEnd = takeManifest.events?.find((e) => e.type === 'dragEnd');
+      const drag =
+        evStart && evEnd
+          ? {
+              startX: evStart.x,
+              startY: evStart.y,
+              endX: evEnd.x,
+              endY: evEnd.y,
+              label: evStart.label,
+            }
+          : undefined;
+      return createDiagramsShowcaseScene(
+        { ...takeManifest.keyframes, ...takeManifest.clips },
+        drag
+      );
+    }
+    const demo = getBuiltInDemos().find((d) => d.id === demoId);
+    if (!demo) throw new Error(`Unknown demo id: ${demoId}`);
+    return demo;
+  }
+  if (takeManifest) {
+    return autoChoreographTake(takeManifest);
+  }
+  return null;
+}
+
 function runInit(positionals) {
   const target = resolve(positionals[0] ?? 'scene.toml');
   if (existsSync(target)) {
@@ -93,11 +138,11 @@ async function runGpuJob(mode, args, positionals) {
   }
 
   const audioOnly = mode === 'audio' || Boolean(args['audio-only']);
+  const fromSec = parseOptionalFiniteNumber(args.from, 'from');
+  const toSec = parseOptionalFiniteNumber(args.to, 'to');
   const defaultOut = mode === 'inspect' ? 'contact-sheet.png' : audioOnly ? 'sfx.wav' : 'clip.mp4';
   const outPath = resolve(args.out ?? (audioOnly && args['audio-out'] ? args['audio-out'] : defaultOut));
   const audioOutPath = !audioOnly && args['audio-out'] ? resolve(args['audio-out']) : null;
-  mkdirSync(dirname(outPath), { recursive: true });
-  if (audioOutPath) mkdirSync(dirname(audioOutPath), { recursive: true });
 
   let sceneJson = null;
   let assetBaseDir = process.cwd();
@@ -147,37 +192,28 @@ async function runGpuJob(mode, args, positionals) {
     }
   }
 
+  const nodeScene = resolveSceneInNode(sceneJson, demoId, takeManifest);
+  if ((mode === 'render' || mode === 'audio') && nodeScene) {
+    resolveSceneTimeRange(nodeScene.duration, fromSec, toSec);
+  }
+
+  mkdirSync(dirname(outPath), { recursive: true });
+  if (audioOutPath) mkdirSync(dirname(audioOutPath), { recursive: true });
+
   // Fast direct Node path when rendering standalone WAV exclusively with WASM
   if (audioOnly && audioEngine === 'wasm') {
-    let scene = sceneJson;
-    if (!scene && demoId) {
-      if (demoId === 'diagrams-showcase' && takeManifest) {
-        const evStart = takeManifest.events?.find((e) => e.type === 'dragStart');
-        const evEnd = takeManifest.events?.find((e) => e.type === 'dragEnd');
-        const drag = evStart && evEnd
-          ? { startX: evStart.x, startY: evStart.y, endX: evEnd.x, endY: evEnd.y, label: evStart.label }
-          : undefined;
-        scene = createDiagramsShowcaseScene(
-          { ...takeManifest.keyframes, ...takeManifest.clips },
-          drag
-        );
-      } else {
-        scene = getBuiltInDemos().find((d) => d.id === demoId);
-        if (!scene) throw new Error(`Unknown demo id: ${demoId}`);
-      }
-    } else if (!scene && takeManifest) {
-      scene = autoChoreographTake(takeManifest);
-    }
-    if (!scene) throw new Error('No scene or demo specified');
+    if (!nodeScene) throw new Error('No scene or demo specified');
 
     const shaderOverride = shaderPreset ? parseShaderPresetSpec(shaderPreset) : undefined;
     const audioOverride = audioShaderSpec
       ? { ...parseAudioShaderPresetSpec(audioShaderSpec), enabled: true }
       : { enabled: true };
-    const wavRes = await exportSceneAudioToWav(scene, {
+    const wavRes = await exportSceneAudioToWav(nodeScene, {
       audio: audioOverride,
       shader: shaderOverride,
       audioEngine: 'wasm',
+      from: fromSec,
+      to: toSec,
     });
     writeFileSync(outPath, Buffer.from(wavRes.buffer));
     const m = wavRes.metrics;
@@ -195,6 +231,8 @@ async function runGpuJob(mode, args, positionals) {
     demoId,
     takeManifest,
     fps,
+    fromSec,
+    toSec,
     shutterAngle,
     shaderPreset,
     audioShaderSpec,
@@ -288,6 +326,8 @@ async function run() {
       audio: audioOverride,
       shader: shaderOverride,
       audioEngine: job.audioEngine,
+      from: job.fromSec,
+      to: job.toSec,
     });
     const resp = await fetch('/upload', {
       method: 'POST',
@@ -383,6 +423,8 @@ async function run() {
   log('Rendering ' + scene.id + ' (' + outW + 'x' + outH + ')...');
   const result = await exportSceneToMp4(scene, {
     fps: job.fps,
+    from: job.fromSec,
+    to: job.toSec,
     pixelScale,
     shutterAngle: job.shutterAngle,
     shader: shaderOverride,
@@ -701,16 +743,30 @@ requestAnimationFrame(loop);
   console.log(`Live WebGPU preview running at http://127.0.0.1:${port}${scenePath ? ` (watching ${scenePath})` : ''}`);
 }
 
+function normalizeCliArgs(argv) {
+  const out = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if ((arg === '--from' || arg === '--to') && i + 1 < argv.length && /^-(?:\d+(?:\.\d*)?|\.\d+)$/.test(argv[i + 1])) {
+      out.push(`${arg}=${argv[i + 1]}`);
+      i++;
+    } else {
+      out.push(arg);
+    }
+  }
+  return out;
+}
+
 async function main() {
   const cmd = process.argv[2];
   if (!cmd || cmd === '--help' || cmd === '-h') {
-    console.log(`bebou-motion v0.9 — WebGPU + WebCodecs programmatic trailer, video & procedural audio shader CLI
+    console.log(`bebou-motion v0.9.1 — WebGPU + WebCodecs programmatic trailer, video & procedural audio shader CLI
 
 Usage:
   bebou-motion init [scene.toml]
   bebou-motion inspect [scene.toml|json] [--demo <id>] [--at 0,2,4,6] [--cols 3] [--shader hd2d+crt16|cinema|...] [--out sheet.png]
-  bebou-motion render  [scene.toml|json] [--demo <id>] [--take <dir>] [--fps 60|120] [--resolution 720p|1080p|4k] [--shutter 180] [--shader hd2d+crt16|cinema|...] [--audio|--no-audio] [--audio-shader auto|cinema|...] [--audio-engine auto|webgpu|wasm] [--audio-out sfx.wav] [--audio-only] [--out clip.mp4]
-  bebou-motion audio   [scene.toml|json] [--demo <id>] [--shader ...] [--audio-shader auto|cinema|crt16|...] [--audio-engine auto|webgpu|wasm] [--out sfx.wav]
+  bebou-motion render  [scene.toml|json] [--demo <id>] [--take <dir>] [--fps 60|120] [--from <sec>] [--to <sec>] [--resolution 720p|1080p|4k] [--shutter 180] [--shader hd2d+crt16|cinema|...] [--audio|--no-audio] [--audio-shader auto|cinema|...] [--audio-engine auto|webgpu|wasm] [--audio-out sfx.wav] [--audio-only] [--out clip.mp4]
+  bebou-motion audio   [scene.toml|json] [--demo <id>] [--from <sec>] [--to <sec>] [--shader ...] [--audio-shader auto|cinema|crt16|...] [--audio-engine auto|webgpu|wasm] [--out sfx.wav]
   bebou-motion preview [scene.toml|json] [--demo <id>] [--port 4410]
   bebou-motion demos`);
     return;
@@ -719,6 +775,7 @@ Usage:
   if (cmd === 'demos') {
     console.log(`Built-in demos:
   motion-flagship-reel Bebou Motion — 60s 4K 7-Act Flagship Reel (Code + HTML/CSS, PR diff, HD-2D, CRT stack, Apple-Bento, 60.0s)
+  gpu-particles       WebGPU Compute Particles — 100k shards vortex, kinetic typography morph & shader fusion (9.5s)
   indie-game-trailer  Ashen Crown — Steam Indie Game Promo Trailer (try --shader hd2d|hd2d+crt16|gothic16|indiePixel, 14.0s)
   anime-pv-trailer    Eclipse Protocol — Anime & Manhwa Action PV (try --shader manhwa+anamorphic|cel90s|olympus, 13.5s)
   webgpu-cinema       3D perspective tilt, analytical floor shadows, rack-focus DoF, 25-tap IGN blur (11.5s)
@@ -738,12 +795,14 @@ Usage:
 
   if (cmd === 'render' || cmd === 'inspect' || cmd === 'audio') {
     const { values, positionals } = parseArgs({
-      args: process.argv.slice(3),
+      args: normalizeCliArgs(process.argv.slice(3)),
       allowPositionals: true,
       options: {
         demo: { type: 'string' },
         take: { type: 'string' },
         fps: { type: 'string' },
+        from: { type: 'string' },
+        to: { type: 'string' },
         resolution: { type: 'string' },
         scale: { type: 'string' },
         shutter: { type: 'string' },

@@ -90,3 +90,7 @@ Audio synthesis is strictly optional (off by default), 100% procedural (zero aud
 | `motionGain` | `0.0 – 1.5` | `1.0` | Camera/3D-tilt aerodynamic whooshes, fast `path` slashes, flash impacts, pixel HUD ticks. |
 | `warmth` / `bitcrush` / `reverb` | `0.0 – 1.0` | preset | Analog `tanh` saturation, 16-bit sample-hold crush, stereo early-reflections room mix. |
 | `lowpassHz` / `stereoWidth` / `sampleRate` | `1200–20000` / `0–1.5` / `48000` | preset | Tone cutoff, M/S width multiplier, and WAV/PCM sample rate. |
+
+## Export Time-Range Slicing (`from` / `to`)
+
+`exportSceneToMp4`, `exportSceneAudioToWav`, `renderSceneAudio`, and CLI `render` / `audio` (`--from <sec> --to <sec>`) slice any time window out of a full scene while preserving full-timeline camera derivatives, particle continuity, shader cues, and 125 ms audio causality, emitting output tracks starting at `t = 0` with `durationSec = toSec - fromSec`.

@@ -2,6 +2,7 @@ import { compileAudioTimeline, isSceneAudioEnabled, mergeAudioConfig, } from './
 import { renderAudioWasm } from './audioWasm.js';
 import { renderAudioWebGPU } from './audioWebgpu.js';
 import { clamp } from './math.js';
+import { resolveSceneTimeRange } from './timeline.js';
 function isExplicitlyDisabled(scene, options) {
     if (options.audio === false)
         return true;
@@ -52,17 +53,21 @@ function computeAudioStats(left, right) {
  * WebGPU WGSL Compute Shader (primary GPU engine) or compiled Rust WebAssembly DSP.
  */
 export async function renderSceneAudio(scene, options = {}) {
+    const range = resolveSceneTimeRange(scene.duration, options.from, options.to);
     const cfg = mergeAudioConfig(scene, options.audio);
     const sampleRate = cfg.sampleRate;
-    const durationSec = Math.max(0.05, scene.duration);
-    const totalSamples = Math.max(1, Math.round(durationSec * sampleRate));
+    const fullDurationSec = Math.max(0.05, scene.duration);
+    const fullTotalSamples = Math.max(1, Math.round(fullDurationSec * sampleRate));
+    const startSample = clamp(Math.round(range.fromSec * sampleRate), 0, Math.max(0, fullTotalSamples - 1));
+    const endSample = clamp(Math.round(range.toSec * sampleRate), startSample + 1, fullTotalSamples);
+    const sampleCount = endSample - startSample;
     const engine = options.engine ?? 'auto';
     if (isExplicitlyDisabled(scene, options)) {
         return {
-            left: new Float32Array(totalSamples),
-            right: new Float32Array(totalSamples),
+            left: new Float32Array(sampleCount),
+            right: new Float32Array(sampleCount),
             sampleRate,
-            durationSec,
+            durationSec: range.durationSec,
             backend: engine === 'webgpu' ? 'webgpu' : 'wasm',
             renderMs: 0,
             eventCount: 0,
@@ -77,10 +82,11 @@ export async function renderSceneAudio(scene, options = {}) {
         audio: options.audio,
         shader: options.shader,
     });
+    const slice = { startSample, sampleCount };
     let backend = 'wasm';
     let pcm = null;
     if (engine === 'webgpu' || engine === 'auto') {
-        pcm = await renderAudioWebGPU(compiled);
+        pcm = await renderAudioWebGPU(compiled, slice);
         if (pcm) {
             backend = 'webgpu';
         }
@@ -89,20 +95,49 @@ export async function renderSceneAudio(scene, options = {}) {
         }
     }
     if (!pcm) {
-        pcm = await renderAudioWasm(compiled);
+        pcm = await renderAudioWasm(compiled, slice);
         backend = 'wasm';
     }
+    if (startSample > 0 || endSample < fullTotalSamples) {
+        const cutFadeSamples = Math.min(Math.round(compiled.sampleRate * 0.01), Math.floor(sampleCount * 0.25));
+        if (startSample > 0 && cutFadeSamples > 0) {
+            pcm.left[0] = 0;
+            pcm.right[0] = 0;
+            for (let k = 1; k < cutFadeSamples; k++) {
+                const f = 0.5 - 0.5 * Math.cos((Math.PI * k) / cutFadeSamples);
+                pcm.left[k] *= f;
+                pcm.right[k] *= f;
+            }
+        }
+        if (endSample < fullTotalSamples && cutFadeSamples > 0) {
+            const last = sampleCount - 1;
+            pcm.left[last] = 0;
+            pcm.right[last] = 0;
+            for (let rem = 1; rem < cutFadeSamples; rem++) {
+                const idx = last - rem;
+                const f = 0.5 - 0.5 * Math.cos((Math.PI * rem) / cutFadeSamples);
+                pcm.left[idx] *= f;
+                pcm.right[idx] *= f;
+            }
+        }
+    }
+    const eventCount = range.isSliced
+        ? compiled.discreteEvents.filter((ev) => ev.startSec < range.toSec && ev.startSec + ev.durationSec > range.fromSec).length
+        : compiled.eventCount;
+    const bedCount = range.isSliced
+        ? compiled.bedSpecs.filter((bed) => bed.fromSec < range.toSec && bed.toSec > range.fromSec).length
+        : compiled.bedCount;
     const renderMs = Math.max(0.1, Math.round((performance.now() - t0) * 10) / 10);
     const { peak, rms } = computeAudioStats(pcm.left, pcm.right);
     return {
         left: pcm.left,
         right: pcm.right,
         sampleRate: compiled.sampleRate,
-        durationSec: compiled.durationSec,
+        durationSec: range.durationSec,
         backend,
         renderMs,
-        eventCount: compiled.eventCount,
-        bedCount: compiled.bedCount,
+        eventCount,
+        bedCount,
         peak,
         rms,
         enabled: true,

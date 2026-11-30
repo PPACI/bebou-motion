@@ -1,19 +1,29 @@
+import { GpuParticlesEngine } from './gpuParticlesEngine.js';
 import { clamp } from './math.js';
 import { hasVisibleFixedLayers, renderScene2D } from './renderer2d.js';
 import { BOKEH_SHAPE_INDEX, COLOR_GRADE_INDEX, HALATION_TINT_INDEX, PIXEL_PALETTE_INDEX, parseHexRgb01, resolveSceneShaderAtTime, WebGPUPostProcessor, } from './webgpu.js';
+function isLayerActiveAt(from, to, t) {
+    const f = from ?? 0;
+    const e = to ?? Number.POSITIVE_INFINITY;
+    return t >= f && t <= e;
+}
 /**
  * Unified Compositor: renders the deterministic scene via Canvas 2D (with layered shadows
- * & 2x HiDPI cached HTML/CSS textures) and runs the V3 WebGPU optical pipeline
- * (3D tilt + analytical shadows + 25-tap IGN shutter blur + DoF + clarity + dither).
+ * & 2x HiDPI cached HTML/CSS textures), executes physical WebGPU compute particle layers
+ * directly onto the GPU stage texture with zero CPU readback, and runs the V7 WebGPU optical
+ * pipeline (3D tilt + analytical shadows + 25-tap IGN shutter blur + DoF + clarity + dither).
  */
 export class MotionCompositor {
     outputCanvas;
     stageCanvas;
     stageCtx;
+    fgCanvas = null;
+    fgCtx = null;
     hudCanvas = null;
     hudCtx = null;
     outCtx;
     gpu = null;
+    gpuParticles = null;
     pixelScale;
     frameCounter = 0;
     constructor(outputCanvas, stageCanvas, stageCtx, gpu, pixelScale) {
@@ -48,11 +58,13 @@ export class MotionCompositor {
         this.pixelScale = clamp(scale, 0.5, 4);
     }
     renderFrame(scene, tSec, assets, shutterOrOpts) {
+        const tClamped = clamp(tSec, 0, scene.duration);
         const outW = Math.max(2, Math.round((scene.width * this.pixelScale) / 2) * 2);
         const outH = Math.max(2, Math.round((scene.height * this.pixelScale) / 2) * 2);
         const opts = typeof shutterOrOpts === 'number' ? { shutterAngle: shutterOrOpts } : shutterOrOpts ?? {};
         const shutter = opts.shutterAngle ?? scene.shutterAngle ?? 180;
-        const { shader, background: activeBg } = resolveSceneShaderAtTime(scene, tSec, opts.shader);
+        const deterministic = opts.deterministic === true;
+        const { shader, background: activeBg } = resolveSceneShaderAtTime(scene, tClamped, opts.shader);
         // In Pixel Art / HD-2D / CRT modes, virtual pixels are much coarser than 4K — cap the intermediate
         // Canvas 2D upload to 1080p (4x less upload bandwidth) while keeping the WebGPU output native 4K!
         const maxStageH = this.gpu && shader.pixelSize >= 1.5 ? 1080 : outH;
@@ -64,9 +76,52 @@ export class MotionCompositor {
             this.stageCanvas.width = stageW;
             this.stageCanvas.height = stageH;
         }
-        const hasHud = this.gpu !== null && hasVisibleFixedLayers(scene, tSec);
-        const cam = renderScene2D(this.stageCtx, scene, tSec, assets, effectiveStageScale, this.gpu ? 'world' : 'all');
+        // Partition world layers around visible `gpuParticles` layers when WebGPU is active
+        const visibleGpuParticles = [];
+        let firstGpuIdx = -1;
+        let hasTrailingWorld2D = false;
         if (this.gpu) {
+            for (let i = 0; i < scene.layers.length; i++) {
+                const layer = scene.layers[i];
+                if (!isLayerActiveAt(layer.from, layer.to, tClamped))
+                    continue;
+                if (layer.type === 'gpuParticles') {
+                    visibleGpuParticles.push(layer);
+                    if (firstGpuIdx < 0)
+                        firstGpuIdx = i;
+                }
+                else if (firstGpuIdx >= 0 && !layer.fixed) {
+                    hasTrailingWorld2D = true;
+                }
+            }
+        }
+        const hasHud = this.gpu !== null && hasVisibleFixedLayers(scene, tClamped);
+        const cam = renderScene2D(this.stageCtx, scene, tClamped, assets, effectiveStageScale, this.gpu ? 'world' : 'all', this.gpu
+            ? {
+                layerRange: firstGpuIdx >= 0 ? [0, firstGpuIdx] : undefined,
+                skipGpuParticles: true,
+            }
+            : undefined);
+        if (this.gpu) {
+            let activeFgCanvas = null;
+            if (hasTrailingWorld2D && firstGpuIdx >= 0) {
+                if (!this.fgCanvas) {
+                    this.fgCanvas = document.createElement('canvas');
+                    this.fgCtx = this.fgCanvas.getContext('2d');
+                }
+                if (this.fgCanvas && this.fgCtx) {
+                    if (this.fgCanvas.width !== stageW || this.fgCanvas.height !== stageH) {
+                        this.fgCanvas.width = stageW;
+                        this.fgCanvas.height = stageH;
+                    }
+                    renderScene2D(this.fgCtx, scene, tClamped, assets, effectiveStageScale, 'world', {
+                        layerRange: [firstGpuIdx + 1, scene.layers.length],
+                        clearTransparent: true,
+                        skipGpuParticles: true,
+                    });
+                    activeFgCanvas = this.fgCanvas;
+                }
+            }
             let activeHudCanvas = null;
             if (hasHud) {
                 if (!this.hudCanvas) {
@@ -78,9 +133,36 @@ export class MotionCompositor {
                         this.hudCanvas.width = outW;
                         this.hudCanvas.height = outH;
                     }
-                    renderScene2D(this.hudCtx, scene, tSec, assets, outW / Math.max(1, scene.width), 'fixed');
+                    renderScene2D(this.hudCtx, scene, tClamped, assets, outW / Math.max(1, scene.width), 'fixed', { skipGpuParticles: true });
                     activeHudCanvas = this.hudCanvas;
                 }
+            }
+            let gpuOverlay;
+            if (visibleGpuParticles.length > 0) {
+                if (!this.gpuParticles) {
+                    this.gpuParticles = new GpuParticlesEngine(this.gpu.getDevice());
+                }
+                const particleEngine = this.gpuParticles;
+                const activePointer = deterministic ? null : opts.pointer ?? null;
+                gpuOverlay = {
+                    fgCanvas: activeFgCanvas,
+                    encodeBeforeOptical: (encoder, srcTextureView, srcW, srcH) => {
+                        for (const gpLayer of visibleGpuParticles) {
+                            particleEngine.encodeLayer(encoder, {
+                                scene,
+                                layer: gpLayer,
+                                tSec: tClamped,
+                                cam,
+                                srcTextureView,
+                                srcW,
+                                srcH,
+                                assets,
+                                pointer: activePointer,
+                                deterministic,
+                            });
+                        }
+                    },
+                };
             }
             const shutterSec = (shutter / 360) / Math.max(24, scene.fps);
             const blurX = (cam.vx * cam.zoom * shutterSec) / scene.width;
@@ -100,7 +182,7 @@ export class MotionCompositor {
                 : clamp((cam.zoom - 1.16) * 0.75, 0, 1) * shader.dof;
             const effectiveDof = Math.max(cam.dof, zoomDofBoost);
             const [bgR, bgG, bgB] = parseHexRgb01(activeBg);
-            const frameIndex = opts.frameIndex ?? Math.round(tSec * scene.fps);
+            const frameIndex = opts.frameIndex ?? Math.round(tClamped * scene.fps);
             this.frameCounter = frameIndex;
             this.gpu.render(this.stageCanvas, {
                 blurX,
@@ -143,7 +225,7 @@ export class MotionCompositor {
                 crtMask: shader.crtMask,
                 shadowInk: shader.shadowInk,
                 halationTint: HALATION_TINT_INDEX[shader.halationTint] ?? 0,
-            }, outW, outH, activeHudCanvas);
+            }, outW, outH, activeHudCanvas, gpuOverlay);
         }
         else if (this.outCtx) {
             if (this.outputCanvas.width !== outW || this.outputCanvas.height !== outH) {
@@ -156,6 +238,8 @@ export class MotionCompositor {
         return cam;
     }
     dispose() {
+        this.gpuParticles?.dispose();
+        this.gpuParticles = null;
         this.gpu?.dispose();
         this.gpu = null;
     }

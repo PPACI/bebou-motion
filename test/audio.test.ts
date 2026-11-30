@@ -269,5 +269,147 @@ waypoints = [
     expect(exported.metrics.backend).toBe('wasm');
     expect(exported.metrics.rms).toBeGreaterThan(0.002);
     expect(exported.buffer.byteLength).toBe(exported.metrics.bytes);
-  });
+  }, 15_000);
+
+  it('slices audio sample-accurately with cut-boundary de-clicks, interior bit-identity, and multi-chunk WASM seams', async () => {
+    const flagship = getBuiltInDemos()[0];
+    const full = await renderSceneAudio(flagship, { audio: true, engine: 'wasm' });
+    const cutFade = Math.round(full.sampleRate * 0.01);
+
+    // Explicit [0, duration] must remain bit-identical to unsliced render
+    const explicitFull = await renderSceneAudio(flagship, {
+      audio: true,
+      engine: 'wasm',
+      from: 0,
+      to: flagship.duration,
+    });
+    expect(explicitFull.durationSec).toBe(flagship.duration);
+    expect(explicitFull.left.length).toBe(full.left.length);
+    expect(explicitFull.eventCount).toBe(full.eventCount);
+    expect(explicitFull.bedCount).toBe(full.bedCount);
+    let maxFullDiff = 0;
+    for (let i = 0; i < full.left.length; i++) {
+      maxFullDiff = Math.max(
+        maxFullDiff,
+        Math.abs(explicitFull.left[i] - full.left[i]),
+        Math.abs(explicitFull.right[i] - full.right[i])
+      );
+    }
+    expect(maxFullDiff).toBe(0);
+
+    // Multi-act interior slice [30.0, 36.0] (6s = 288,000 samples)
+    const multiAct = await renderSceneAudio(flagship, {
+      audio: true,
+      engine: 'wasm',
+      from: 30.0,
+      to: 36.0,
+    });
+    expect(multiAct.durationSec).toBe(6.0);
+    expect(multiAct.left.length).toBe(288_000);
+    expect(multiAct.right.length).toBe(288_000);
+    expect(multiAct.left[0]).toBe(0);
+    expect(multiAct.right[0]).toBe(0);
+    expect(multiAct.left[multiAct.left.length - 1]).toBe(0);
+    expect(multiAct.right[multiAct.right.length - 1]).toBe(0);
+    expect(multiAct.eventCount).toBeGreaterThan(0);
+    expect(multiAct.eventCount).toBeLessThan(full.eventCount);
+    expect(multiAct.bedCount).toBeGreaterThan(0);
+    expect(multiAct.bedCount).toBeLessThan(full.bedCount);
+
+    const start30 = Math.round(30.0 * full.sampleRate);
+    let maxInteriorDiff = 0;
+    for (let k = cutFade; k < multiAct.left.length - cutFade; k++) {
+      maxInteriorDiff = Math.max(
+        maxInteriorDiff,
+        Math.abs(multiAct.left[k] - full.left[start30 + k]),
+        Math.abs(multiAct.right[k] - full.right[start30 + k])
+      );
+    }
+    expect(maxInteriorDiff).toBe(0);
+
+    // Multi-chunk WASM seam test (> 65536 samples: 2.5s = 120,000 samples starting at 29.5s)
+    const seamSlice = await renderSceneAudio(flagship, {
+      audio: true,
+      engine: 'wasm',
+      from: 29.5,
+      to: 32.0,
+    });
+    expect(seamSlice.durationSec).toBe(2.5);
+    expect(seamSlice.left.length).toBe(120_000);
+    expect(seamSlice.left[0]).toBe(0);
+    expect(seamSlice.left[seamSlice.left.length - 1]).toBe(0);
+    const start295 = Math.round(29.5 * full.sampleRate);
+    let maxSeamDiff = 0;
+    for (let k = cutFade; k < seamSlice.left.length - cutFade; k++) {
+      maxSeamDiff = Math.max(
+        maxSeamDiff,
+        Math.abs(seamSlice.left[k] - full.left[start295 + k]),
+        Math.abs(seamSlice.right[k] - full.right[start295 + k])
+      );
+    }
+    expect(maxSeamDiff).toBe(0);
+
+    // Prefix slice [0, 3.0]: no redundant fade-in at start; cut fade-out at end
+    const prefix = await renderSceneAudio(flagship, {
+      audio: true,
+      engine: 'wasm',
+      from: 0,
+      to: 3.0,
+    });
+    expect(prefix.left.length).toBe(144_000);
+    expect(prefix.left[prefix.left.length - 1]).toBe(0);
+    let maxPrefixDiff = 0;
+    for (let k = 0; k < prefix.left.length - cutFade; k++) {
+      maxPrefixDiff = Math.max(
+        maxPrefixDiff,
+        Math.abs(prefix.left[k] - full.left[k]),
+        Math.abs(prefix.right[k] - full.right[k])
+      );
+    }
+    expect(maxPrefixDiff).toBe(0);
+
+    // Suffix slice [70.0, 73.0]: cut fade-in at start; no redundant fade-out at end
+    const suffix = await renderSceneAudio(flagship, {
+      audio: true,
+      engine: 'wasm',
+      from: 70.0,
+      to: 73.0,
+    });
+    expect(suffix.left.length).toBe(144_000);
+    expect(suffix.left[0]).toBe(0);
+    const start70 = Math.round(70.0 * full.sampleRate);
+    let maxSuffixDiff = 0;
+    for (let k = cutFade; k < suffix.left.length; k++) {
+      maxSuffixDiff = Math.max(
+        maxSuffixDiff,
+        Math.abs(suffix.left[k] - full.left[start70 + k]),
+        Math.abs(suffix.right[k] - full.right[start70 + k])
+      );
+    }
+    expect(maxSuffixDiff).toBe(0);
+
+    // exportSceneAudioToWav slicing (5s slice => 44 + 240,000 * 4 = 960,044 bytes)
+    const wavSlice = await exportSceneAudioToWav(flagship, {
+      audio: true,
+      audioEngine: 'wasm',
+      from: 29,
+      to: 34,
+    });
+    expect(wavSlice.metrics.durationSec).toBe(5);
+    expect(wavSlice.metrics.frames).toBe(240_000);
+    expect(wavSlice.metrics.bytes).toBe(44 + 240_000 * 4);
+    expect(wavSlice.buffer.byteLength).toBe(960_044);
+
+    // Explicitly disabled slice returns silent sliced buffer of exact duration
+    const disabledSlice = await renderSceneAudio(flagship, {
+      audio: false,
+      engine: 'wasm',
+      from: 2,
+      to: 5,
+    });
+    expect(disabledSlice.enabled).toBe(false);
+    expect(disabledSlice.durationSec).toBe(3);
+    expect(disabledSlice.left.length).toBe(144_000);
+    expect(disabledSlice.peak).toBe(0);
+  }, 20_000);
 });

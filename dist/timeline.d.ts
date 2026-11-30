@@ -26,4 +26,14 @@ export declare function springTo(fromT: number, fromVal: number, toVal: number, 
     easing?: Keyframe['easing'];
     spring?: Keyframe['spring'];
 }): Keyframe<number>[];
+export interface SceneTimeRange {
+    fromSec: number;
+    toSec: number;
+    durationSec: number;
+    isSliced: boolean;
+}
+/**
+ * Validates, clamps, and normalizes an optional `[from, to]` seconds slice against `duration`.
+ */
+export declare function resolveSceneTimeRange(duration: number, from?: number, to?: number): SceneTimeRange;
 //# sourceMappingURL=timeline.d.ts.map

@@ -18,6 +18,7 @@ import { isSceneAudioEnabled } from './audioTimeline.js';
 import { encodeWavPcm16 } from './audioWav.js';
 import { MotionCompositor } from './compositor.js';
 import { prepareSceneHtmlAssets } from './htmlRaster.js';
+import { resolveSceneTimeRange } from './timeline.js';
 import type {
   AudioEnginePreference,
   AudioShaderConfig,
@@ -29,6 +30,8 @@ import type {
 
 export interface ExportOptions {
   fps?: number;
+  from?: number;
+  to?: number;
   shutterAngle?: number;
   shader?: ShaderConfig;
   audio?: boolean | AudioShaderConfig;
@@ -55,6 +58,8 @@ export interface AudioExportOptions {
   audio?: boolean | AudioShaderConfig;
   shader?: ShaderConfig;
   audioEngine?: AudioEnginePreference;
+  from?: number;
+  to?: number;
 }
 
 export interface AudioExportResult {
@@ -88,6 +93,8 @@ export async function exportSceneAudioToWav(
     audio: options.audio,
     shader: options.shader,
     engine: options.audioEngine,
+    from: options.from,
+    to: options.to,
   });
   const wav = encodeWavPcm16(res.left, res.right, res.sampleRate);
   return {
@@ -118,6 +125,7 @@ export async function exportSceneToMp4(
   scene: MotionScene,
   options: ExportOptions = {}
 ): Promise<ExportResult> {
+  const range = resolveSceneTimeRange(scene.duration, options.from, options.to);
   if (typeof VideoEncoder === 'undefined') {
     throw new Error('WebCodecs VideoEncoder is not available in this browser.');
   }
@@ -167,6 +175,8 @@ export async function exportSceneToMp4(
       audio: synthConfig,
       shader: options.shader,
       engine: options.audioEngine ?? (options.preferWebGPU === false ? 'wasm' : 'auto'),
+      from: range.fromSec,
+      to: range.toSec,
     });
     if (wantSeparateWav) {
       const wav = encodeWavPcm16(audioRes.left, audioRes.right, audioRes.sampleRate);
@@ -204,7 +214,7 @@ export async function exportSceneToMp4(
     output.addAudioTrack(audioSource);
   }
 
-  const totalFrames = Math.max(1, Math.round(renderScene.duration * fps));
+  const totalFrames = Math.max(1, Math.round(range.durationSec * fps));
   const frameDuration = 1 / fps;
   const t0 = performance.now();
 
@@ -244,10 +254,13 @@ export async function exportSceneToMp4(
         throw new DOMException('Export cancelled', 'AbortError');
       }
       const timestamp = i * frameDuration;
-      compositor.renderFrame(renderScene, timestamp, resolvedAssets, {
+      const sceneTime = Math.min(range.toSec, range.fromSec + timestamp);
+      compositor.renderFrame(renderScene, sceneTime, resolvedAssets, {
         shutterAngle: options.shutterAngle,
         shader: options.shader,
-        frameIndex: i,
+        frameIndex: Math.round(sceneTime * fps),
+        pointer: null,
+        deterministic: true,
       });
       await videoSource.add(timestamp, frameDuration, {
         keyFrame: i === 0 || i % Math.round(fps * 2) === 0,
@@ -262,7 +275,7 @@ export async function exportSceneToMp4(
     }
 
     if (audioSource) {
-      await pushAudioUpTo(renderScene.duration + 1);
+      await pushAudioUpTo(range.durationSec + 1);
       audioSource.close();
     }
     videoSource.close();
@@ -279,7 +292,7 @@ export async function exportSceneToMp4(
       audioWav,
       metrics: {
         frames: totalFrames,
-        durationSec: renderScene.duration,
+        durationSec: range.durationSec,
         encodeMs: Math.round(encodeMs),
         effectiveFps: Math.round((totalFrames / (encodeMs / 1000)) * 10) / 10,
         bytes: buffer.byteLength,
@@ -450,6 +463,8 @@ export async function renderContactSheetPng(
         shutterAngle: options.shutterAngle,
         shader: options.shader,
         frameIndex: Math.round(t * scene.fps),
+        pointer: null,
+        deterministic: true,
       });
       const col = i % cols;
       const row = Math.floor(i / cols);

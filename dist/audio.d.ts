@@ -5,6 +5,10 @@ export interface AudioRenderOptions {
     engine?: AudioEnginePreference;
     /** When true, emits pure zeroed silence unless audio is explicitly enabled in scene or options. */
     onlyWhenEnabled?: boolean;
+    /** Optional start time in seconds to slice audio output from. */
+    from?: number;
+    /** Optional end time in seconds to slice audio output to. */
+    to?: number;
 }
 export interface AudioRenderResult {
     left: Float32Array;

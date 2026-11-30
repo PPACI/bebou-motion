@@ -463,6 +463,163 @@ export interface ParticlesLayer extends BaseLayer {
     /** Particle lifetime in seconds */
     lifetime?: number;
 }
+export type GpuParticlePreset = 'shards' | 'vortex' | 'nebula' | 'fireworks' | 'swarm' | 'dissolve';
+export type GpuParticleShape = 'spark' | 'dot' | 'soft' | 'tri' | 'square' | 'diamond' | 'ring' | 'cross';
+export type GpuParticleColorMode = 'palette' | 'source' | 'velocity';
+export type GpuParticleBlendMode = 'additive' | 'alpha';
+export type GpuParticleTargetKind = 'field' | 'vortex' | 'ring' | 'figure8' | 'text' | 'image' | 'html';
+export type GpuParticleTransition = 'morph' | 'shatter' | 'swirl';
+export type GpuParticlePointerMode = 'repel' | 'attract' | 'vortex' | 'swirl';
+export interface GpuParticleTarget {
+    /** Timestamp in seconds (relative to scene time) when this formation begins */
+    at: number;
+    /** Target formation kind */
+    kind: GpuParticleTargetKind;
+    /** Transition style into this formation (default 'morph') */
+    transition?: GpuParticleTransition;
+    /** Seconds to ramp spring force / transition envelope (default 0.9) */
+    transitionDuration?: number;
+    /** Seconds to hold formation cleanly before releasing to ambient field (optional; default holds until next target) */
+    hold?: number;
+    /** Center X override in layer/scene px (defaults to layer center) */
+    offsetX?: number;
+    /** Center Y override in layer/scene px (defaults to layer center) */
+    offsetY?: number;
+    /** Target bounding width in scene px (defaults to layer width or 0.78 * scene.width) */
+    width?: number;
+    /** Target bounding height in scene px (defaults to layer height or 0.78 * scene.height) */
+    height?: number;
+    /** Optional palette override active during this target (2-5 hex colors) */
+    palette?: string[];
+    /** Optional shard palette override active during this target */
+    shardPalette?: string[];
+    /** Optional colorMode override active during this target */
+    colorMode?: GpuParticleColorMode;
+    /** Impulse strength override for 'shatter' / 'swirl' transitions (scene px/s) */
+    burstImpulse?: number;
+    /** Primary ring / vortex / figure8 radius in scene px */
+    radius?: number;
+    /** Inner void radius for 'ring' / 'vortex' (scene px) */
+    innerRadius?: number;
+    /** Horizontal lobe spread multiplier for 'figure8' (default 1.35) */
+    lobeSpread?: number;
+    text?: string;
+    fontSize?: number;
+    fontWeight?: number | string;
+    fontFamily?: 'sans' | 'mono' | 'rounded' | 'pixel';
+    letterSpacing?: number;
+    lineHeight?: number;
+    align?: 'left' | 'center' | 'right';
+    maxWidth?: number;
+    /** Key resolved from scene.assets / RenderAssets.images */
+    assetId?: string;
+    fit?: 'cover' | 'contain';
+    html?: string;
+    css?: string;
+    /** Logical CSS width/height before rasterization via htmlRaster.ts */
+    htmlWidth?: number;
+    htmlHeight?: number;
+    dpr?: number;
+    /** Sobel edge boost weight (0..4; default 1.8 for text/html, 1.0 for image) */
+    edgeWeight?: number;
+    /** Minimum alpha/luma threshold to accept a pixel (0..1; default 0.08) */
+    sampleThreshold?: number;
+    /** When false (default for html), drops uniform outer backdrop fill so UI ink/cards pop */
+    keepBackground?: boolean;
+}
+export interface GpuParticleInteractiveConfig {
+    /** Enable live pointer physics in interactive web playback (always ignored in MP4 export & CLI inspect) */
+    enabled?: boolean;
+    /** Force field mode around cursor (default 'vortex') */
+    mode?: GpuParticlePointerMode;
+    /** Pointer influence radius in scene px (default 180) */
+    radius?: number;
+    /** Force magnitude in scene px/s^2 (default 1800) */
+    strength?: number;
+    /** Extra force multiplier while mouse/touch button is pressed (default 2.2) */
+    dragBoost?: number;
+}
+export interface GpuParticlesLayer extends BaseLayer {
+    type: 'gpuParticles';
+    /** Base preset supplying physics, palette, shape, and shard defaults (default 'shards') */
+    preset?: GpuParticlePreset;
+    /** Simulation bounds width/height in scene px (defaults to scene.width / scene.height) */
+    width?: number;
+    height?: number;
+    /** Total GPU particles (1_000..250_000; default 80_000; capped to 4_000 in Canvas 2D fallback) */
+    count?: number;
+    /** Primary micro-particle shape (default 'spark') */
+    shape?: GpuParticleShape;
+    /** Fraction of particles rendered as crisp hollow wireframe shards (0..0.35; default 0.035 for 'shards', 0 otherwise) */
+    shardRatio?: number;
+    /** Wireframe shard shape pool (default ['tri', 'square', 'diamond', 'ring']) */
+    shardShapes?: GpuParticleShape[];
+    /** Base micro-particle radius in scene px (default 1.8) */
+    size?: number;
+    /** Base wireframe shard radius in scene px (default 7.5) */
+    shardSize?: number;
+    /** Velocity streak elongation multiplier for 'spark' (0..6; default 2.4) */
+    stretch?: number;
+    /** Hollow stroke thickness ratio for wireframe shards (0.06..0.35; default 0.14) */
+    shardStroke?: number;
+    /** 2-5 hex colors interpolated by speed, curl phase, or shard index */
+    palette?: string[];
+    /** Optional contrasting hex colors dedicated to wireframe shards */
+    shardPalette?: string[];
+    /** Color mapping mode (default 'palette') */
+    colorMode?: GpuParticleColorMode;
+    /** Compositing blend mode (default 'additive') */
+    blend?: GpuParticleBlendMode;
+    /** HDR accumulation exposure before soft-shoulder tone-map (0.2..4.0; default 1.15) */
+    exposure?: number;
+    /** Curl-noise flow field acceleration in scene px/s^2 */
+    curlStrength?: number;
+    /** Spatial frequency of curl noise in 1/scene-px (default 0.0028) */
+    curlScale?: number;
+    /** Tangential swirl torque around center (positive = CCW, negative = CW) */
+    vortex?: number;
+    /** Central dark void repeller radius in scene px (0 = off) */
+    repellerRadius?: number;
+    /** Outward radial force inside repellerRadius (scene px/s^2) */
+    repellerStrength?: number;
+    /** Vertical gravity in scene px/s^2 (+down, -up; default 0) */
+    gravity?: number;
+    /** Velocity damping factor per second (0.2..12; applied as exp(-drag * dt)) */
+    drag?: number;
+    /** Spring stiffness pulling particles to active target positions (default 28) */
+    springStiffness?: number;
+    /** Spring velocity damping ratio (0.1..2.0; default 0.78) */
+    springDamping?: number;
+    /** High-frequency jitter / micro-turbulence acceleration (scene px/s^2) */
+    turbulence?: number;
+    /** Default radial/curl burst impulse on 'shatter' / 'fireworks' (scene px/s) */
+    burstImpulse?: number;
+    /** Deterministic PRNG seed (default 1337) */
+    seed?: number;
+    targets?: GpuParticleTarget[];
+    interactive?: GpuParticleInteractiveConfig;
+}
+export interface PointerInteractionState {
+    /** Normalized stage coordinates [0..1] (0,0 = top-left) */
+    x: number;
+    y: number;
+    /** Pointer velocity in normalized units/sec */
+    vx: number;
+    vy: number;
+    /** True while pointer is inside canvas */
+    active: boolean;
+    /** True while primary button / touch is held */
+    down: boolean;
+}
+export interface RenderFrameOverrides {
+    shutterAngle?: number;
+    shader?: ShaderConfig;
+    frameIndex?: number;
+    /** Live interactive pointer state; strictly ignored when deterministic=true */
+    pointer?: PointerInteractionState | null;
+    /** Force pure deterministic simulation (always true in exporter & CLI inspect) */
+    deterministic?: boolean;
+}
 export type LightKind = 'torch' | 'beam' | 'shadow';
 export interface LightLayer extends BaseLayer {
     type: 'light';
@@ -499,7 +656,7 @@ export interface StackLayer extends BaseLayer {
     children: Layer[];
     staggerDelay?: number;
 }
-export type Layer = GridLayer | CardLayer | RectLayer | CircleLayer | TextLayer | CounterLayer | BadgeLayer | PathLayer | SparklineLayer | BarChartLayer | ProgressRingLayer | CodeLayer | CursorLayer | CalloutLayer | KeycapLayer | MediaLayer | WipeLayer | HtmlLayer | ParticlesLayer | LightLayer | GroupLayer | StackLayer;
+export type Layer = GridLayer | CardLayer | RectLayer | CircleLayer | TextLayer | CounterLayer | BadgeLayer | PathLayer | SparklineLayer | BarChartLayer | ProgressRingLayer | CodeLayer | CursorLayer | CalloutLayer | KeycapLayer | MediaLayer | WipeLayer | HtmlLayer | ParticlesLayer | GpuParticlesLayer | LightLayer | GroupLayer | StackLayer;
 export interface MotionScene {
     id: string;
     title: string;

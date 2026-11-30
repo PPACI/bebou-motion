@@ -26,8 +26,9 @@ npx github:PPACI/bebou-motion inspect demo.toml --out sheet.png
 npx github:PPACI/bebou-motion preview demo.toml --port 4410
 npx github:PPACI/bebou-motion render demo.toml --fps 60 --shader cinema --out clip.mp4
 
-# Built-in showcases
+# Built-in showcases (or export any time slice in seconds with --from / --to)
 npx github:PPACI/bebou-motion render --demo motion-flagship-reel --resolution 4k --out flagship-60s-4k.mp4
+npx github:PPACI/bebou-motion render --demo motion-flagship-reel --from 29 --to 34 --audio --out act4-slice.mp4
 npx github:PPACI/bebou-motion render --demo motion-flagship-reel --audio --out flagship-sfx.mp4
 npx github:PPACI/bebou-motion render --demo indie-game-trailer --resolution 4k --shader hd2d+crt16 --out ashen-crown-combined.mp4
 npx github:PPACI/bebou-motion render --demo indie-game-trailer --shader hd2d --out ashen-crown-hd2d.mp4
@@ -37,6 +38,7 @@ npx github:PPACI/bebou-motion render --demo webgpu-cinema --out cinema.mp4
 
 # Procedural Audio Shaders (zero assets, no music — separated WAV or muxed AAC)
 npx github:PPACI/bebou-motion audio --demo motion-flagship-reel --out sfx.wav
+npx github:PPACI/bebou-motion audio --demo motion-flagship-reel --from 29 --to 34 --out act4-sfx.wav
 npx github:PPACI/bebou-motion render --demo motion-flagship-reel --no-audio --audio-out sfx.wav --out video-silent.mp4
 ```
 

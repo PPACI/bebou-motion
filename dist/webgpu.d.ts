@@ -85,6 +85,12 @@ export declare function resolveSceneShaderAtTime(scene: MotionScene, tSec: numbe
     cueLabel?: string;
 };
 export declare function parseHexRgb01(hex: string): [number, number, number];
+export interface WebGpuOverlayHooks {
+    /** Encode GPU compute/render passes directly onto `srcTexture` before foreground blit & OPTICAL_WGSL */
+    encodeBeforeOptical?: (encoder: any, srcTextureView: any, srcW: number, srcH: number) => void;
+    /** Optional transparent foreground world canvas alpha-composited onto `srcTexture` after GPU overlays */
+    fgCanvas?: HTMLCanvasElement | null;
+}
 /**
  * Returns the shared WebGPU GPUDevice if WebGPU is available in the current environment.
  */
@@ -93,11 +99,17 @@ export declare class WebGPUPostProcessor {
     private device;
     private context;
     private pipeline;
+    private fgBlitPipeline;
     private sampler;
     private emptyHudView;
     private uniformBuffer;
     private uniformData;
     private srcTexture;
+    private srcView;
+    private fgTexture;
+    private fgBindGroup;
+    private fgWidth;
+    private fgHeight;
     private hudTexture;
     private hudView;
     private boundHudView;
@@ -111,9 +123,10 @@ export declare class WebGPUPostProcessor {
     private format;
     readonly canvas: HTMLCanvasElement;
     private constructor();
+    getDevice(): any;
     static create(canvas: HTMLCanvasElement): Promise<WebGPUPostProcessor | null>;
     private ensureBuffers;
-    render(sourceCanvas: HTMLCanvasElement, uniforms: OpticalUniforms, targetWidth?: number, targetHeight?: number, hudCanvas?: HTMLCanvasElement | null): void;
+    render(sourceCanvas: HTMLCanvasElement, uniforms: OpticalUniforms, targetWidth?: number, targetHeight?: number, hudCanvas?: HTMLCanvasElement | null, overlay?: WebGpuOverlayHooks): void;
     dispose(): void;
 }
 //# sourceMappingURL=webgpu.d.ts.map

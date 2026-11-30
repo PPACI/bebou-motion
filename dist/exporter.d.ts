@@ -1,6 +1,8 @@
 import type { AudioEnginePreference, AudioShaderConfig, ExportMetrics, MotionScene, RenderAssets, ShaderConfig } from './types.js';
 export interface ExportOptions {
     fps?: number;
+    from?: number;
+    to?: number;
     shutterAngle?: number;
     shader?: ShaderConfig;
     audio?: boolean | AudioShaderConfig;
@@ -30,6 +32,8 @@ export interface AudioExportOptions {
     audio?: boolean | AudioShaderConfig;
     shader?: ShaderConfig;
     audioEngine?: AudioEnginePreference;
+    from?: number;
+    to?: number;
 }
 export interface AudioExportResult {
     buffer: ArrayBuffer;

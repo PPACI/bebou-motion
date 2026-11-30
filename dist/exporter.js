@@ -4,6 +4,7 @@ import { isSceneAudioEnabled } from './audioTimeline.js';
 import { encodeWavPcm16 } from './audioWav.js';
 import { MotionCompositor } from './compositor.js';
 import { prepareSceneHtmlAssets } from './htmlRaster.js';
+import { resolveSceneTimeRange } from './timeline.js';
 /**
  * Synthesizes a standalone lossless 48 kHz 16-bit stereo WAV SFX track for a MotionScene
  * using the WebGPU Compute or Rust WASM Audio Shader Engine (zero pre-recorded assets).
@@ -13,6 +14,8 @@ export async function exportSceneAudioToWav(scene, options = {}) {
         audio: options.audio,
         shader: options.shader,
         engine: options.audioEngine,
+        from: options.from,
+        to: options.to,
     });
     const wav = encodeWavPcm16(res.left, res.right, res.sampleRate);
     return {
@@ -39,6 +42,7 @@ export async function exportSceneAudioToWav(scene, options = {}) {
  * WebGPU motion blur + WebCodecs hardware encoding + Mediabunny MP4 muxing.
  */
 export async function exportSceneToMp4(scene, options = {}) {
+    const range = resolveSceneTimeRange(scene.duration, options.from, options.to);
     if (typeof VideoEncoder === 'undefined') {
         throw new Error('WebCodecs VideoEncoder is not available in this browser.');
     }
@@ -79,6 +83,8 @@ export async function exportSceneToMp4(scene, options = {}) {
             audio: synthConfig,
             shader: options.shader,
             engine: options.audioEngine ?? (options.preferWebGPU === false ? 'wasm' : 'auto'),
+            from: range.fromSec,
+            to: range.toSec,
         });
         if (wantSeparateWav) {
             const wav = encodeWavPcm16(audioRes.left, audioRes.right, audioRes.sampleRate);
@@ -110,7 +116,7 @@ export async function exportSceneToMp4(scene, options = {}) {
         });
         output.addAudioTrack(audioSource);
     }
-    const totalFrames = Math.max(1, Math.round(renderScene.duration * fps));
+    const totalFrames = Math.max(1, Math.round(range.durationSec * fps));
     const frameDuration = 1 / fps;
     const t0 = performance.now();
     const audioChunkFrames = audioRes ? Math.max(1024, Math.round(audioRes.sampleRate * 0.25)) : 12000;
@@ -148,10 +154,13 @@ export async function exportSceneToMp4(scene, options = {}) {
                 throw new DOMException('Export cancelled', 'AbortError');
             }
             const timestamp = i * frameDuration;
-            compositor.renderFrame(renderScene, timestamp, resolvedAssets, {
+            const sceneTime = Math.min(range.toSec, range.fromSec + timestamp);
+            compositor.renderFrame(renderScene, sceneTime, resolvedAssets, {
                 shutterAngle: options.shutterAngle,
                 shader: options.shader,
-                frameIndex: i,
+                frameIndex: Math.round(sceneTime * fps),
+                pointer: null,
+                deterministic: true,
             });
             await videoSource.add(timestamp, frameDuration, {
                 keyFrame: i === 0 || i % Math.round(fps * 2) === 0,
@@ -164,7 +173,7 @@ export async function exportSceneToMp4(scene, options = {}) {
             }
         }
         if (audioSource) {
-            await pushAudioUpTo(renderScene.duration + 1);
+            await pushAudioUpTo(range.durationSec + 1);
             audioSource.close();
         }
         videoSource.close();
@@ -180,7 +189,7 @@ export async function exportSceneToMp4(scene, options = {}) {
             audioWav,
             metrics: {
                 frames: totalFrames,
-                durationSec: renderScene.duration,
+                durationSec: range.durationSec,
                 encodeMs: Math.round(encodeMs),
                 effectiveFps: Math.round((totalFrames / (encodeMs / 1000)) * 10) / 10,
                 bytes: buffer.byteLength,
@@ -323,6 +332,8 @@ export async function renderContactSheetPng(scene, timestamps, options = {}) {
                 shutterAngle: options.shutterAngle,
                 shader: options.shader,
                 frameIndex: Math.round(t * scene.fps),
+                pointer: null,
+                deterministic: true,
             });
             const col = i % cols;
             const row = Math.floor(i / cols);

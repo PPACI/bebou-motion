@@ -52,16 +52,23 @@ async function getWasmExports(): Promise<WasmAudioExports> {
 }
 
 /**
- * Renders a compiled MotionScene audio timeline using the pure `#![no_std]` Rust WebAssembly
- * Audio Shader DSP backend (`audio-wasm`).
+ * Renders a compiled MotionScene audio timeline (or sample slice) using the pure `#![no_std]`
+ * Rust WebAssembly Audio Shader DSP backend (`audio-wasm`).
  */
 export async function renderAudioWasm(
-  compiled: CompiledAudioScene
+  compiled: CompiledAudioScene,
+  slice?: { startSample: number; sampleCount: number }
 ): Promise<{ left: Float32Array; right: Float32Array }> {
   const wasm = await getWasmExports();
   const { totalSamples, header, controls, events, beds, binMeta, binIndices } = compiled;
+  const startSample = slice
+    ? Math.max(0, Math.min(Math.max(0, totalSamples - 1), Math.round(slice.startSample)))
+    : 0;
+  const sampleCount = slice
+    ? Math.max(1, Math.min(totalSamples - startSample, Math.round(slice.sampleCount)))
+    : totalSamples;
   const haloSamples = Math.max(1024, Math.round(header[16]));
-  const chunkCap = Math.min(WASM_CHUNK_SAMPLES, totalSamples);
+  const chunkCap = Math.min(WASM_CHUNK_SAMPLES, sampleCount);
 
   wasm.wasm_reset_arena();
 
@@ -102,12 +109,12 @@ export async function renderAudioWasm(
   const outLView = new Float32Array(memBuf, outLPtr, chunkCap);
   const outRView = new Float32Array(memBuf, outRPtr, chunkCap);
 
-  const left = new Float32Array(totalSamples);
-  const right = new Float32Array(totalSamples);
+  const left = new Float32Array(sampleCount);
+  const right = new Float32Array(sampleCount);
 
-  for (let start = 0; start < totalSamples; start += chunkCap) {
-    const count = Math.min(chunkCap, totalSamples - start);
-    hdrView[14] = start;
+  for (let offset = 0; offset < sampleCount; offset += chunkCap) {
+    const count = Math.min(chunkCap, sampleCount - offset);
+    hdrView[14] = startSample + offset;
     hdrView[15] = count;
 
     wasm.wasm_audio_render_chunk(
@@ -122,8 +129,8 @@ export async function renderAudioWasm(
       outRPtr
     );
 
-    left.set(outLView.subarray(0, count), start);
-    right.set(outRView.subarray(0, count), start);
+    left.set(outLView.subarray(0, count), offset);
+    right.set(outRView.subarray(0, count), offset);
   }
 
   return { left, right };

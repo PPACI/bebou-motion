@@ -1,4 +1,4 @@
-import { applyEasing, lerp } from './math.js';
+import { applyEasing, clamp, lerp } from './math.js';
 export function evalAnimatable(prop, t, fallback = 0) {
     if (prop === undefined)
         return fallback;
@@ -231,5 +231,32 @@ export function springTo(fromT, fromVal, toVal, opts = {}) {
             spring: opts.spring,
         },
     ];
+}
+/**
+ * Validates, clamps, and normalizes an optional `[from, to]` seconds slice against `duration`.
+ */
+export function resolveSceneTimeRange(duration, from, to) {
+    if (!Number.isFinite(duration) || duration <= 0) {
+        throw new Error(`Invalid scene duration: expected a finite positive number, got ${duration}.`);
+    }
+    if (from !== undefined && !Number.isFinite(from)) {
+        throw new Error(`Invalid time range: "from" (${from}) must be a finite number.`);
+    }
+    if (to !== undefined && !Number.isFinite(to)) {
+        throw new Error(`Invalid time range: "to" (${to}) must be a finite number.`);
+    }
+    const rawFrom = from ?? 0;
+    const rawTo = to ?? duration;
+    const fromSec = clamp(rawFrom, 0, duration) || 0;
+    const toSec = clamp(rawTo, 0, duration) || 0;
+    if (toSec <= fromSec) {
+        throw new Error(`Invalid time range: clamped "to" (${toSec}s) must be greater than "from" (${fromSec}s).`);
+    }
+    return {
+        fromSec,
+        toSec,
+        durationSec: toSec - fromSec,
+        isSliced: fromSec > 0 || toSec < duration,
+    };
 }
 //# sourceMappingURL=timeline.js.map

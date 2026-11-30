@@ -939,11 +939,12 @@ function createAndWriteBuffer(device: any, data: ArrayBufferView, usage: number)
 }
 
 /**
- * Renders a compiled MotionScene audio timeline on the GPU via a 2-pass WebGPU WGSL Compute Shader
+ * Renders a compiled MotionScene audio timeline (or sample slice) on the GPU via a 2-pass WebGPU WGSL Compute Shader
  * (`@compute @workgroup_size(256)`). Returns `null` cleanly if WebGPU compute is unavailable.
  */
 export async function renderAudioWebGPU(
-  compiled: CompiledAudioScene
+  compiled: CompiledAudioScene,
+  slice?: { startSample: number; sampleCount: number }
 ): Promise<{ left: Float32Array; right: Float32Array } | null> {
   const device = await getSharedWebGPUDevice();
   if (!device || typeof device.createComputePipeline !== 'function') {
@@ -952,8 +953,14 @@ export async function renderAudioWebGPU(
 
   const { pass1Pipeline, pass2Pipeline } = getAudioPipelines(device);
   const { totalSamples, header, controls, events, beds, binMeta, binIndices } = compiled;
+  const startSample = slice
+    ? Math.max(0, Math.min(Math.max(0, totalSamples - 1), Math.round(slice.startSample)))
+    : 0;
+  const sampleCount = slice
+    ? Math.max(1, Math.min(totalSamples - startSample, Math.round(slice.sampleCount)))
+    : totalSamples;
   const haloSamples = Math.max(1024, Math.round(header[16]));
-  const chunkCap = Math.min(GPU_CHUNK_SAMPLES, totalSamples);
+  const chunkCap = Math.min(GPU_CHUNK_SAMPLES, sampleCount);
   const pass1Frames = haloSamples + chunkCap;
 
   const hdrBuf = createAndWriteBuffer(device, header, GPU_BUF_UNIFORM);
@@ -980,11 +987,11 @@ export async function renderAudioWebGPU(
     usage: 0x0080, // STORAGE
   });
   const outBuf = device.createBuffer({
-    size: chunkCap * 8,
+    size: Math.max(16, chunkCap * 8),
     usage: 0x0080 | 0x0004, // STORAGE | COPY_SRC
   });
   const readbackBuf = device.createBuffer({
-    size: chunkCap * 8,
+    size: Math.max(16, chunkCap * 8),
     usage: GPU_BUF_READBACK,
   });
 
@@ -1011,14 +1018,14 @@ export async function renderAudioWebGPU(
     ],
   });
 
-  const left = new Float32Array(totalSamples);
-  const right = new Float32Array(totalSamples);
+  const left = new Float32Array(sampleCount);
+  const right = new Float32Array(sampleCount);
   const hdrScratch = new Float32Array(header);
 
   try {
-    for (let start = 0; start < totalSamples; start += chunkCap) {
-      const count = Math.min(chunkCap, totalSamples - start);
-      hdrScratch[14] = start;
+    for (let offset = 0; offset < sampleCount; offset += chunkCap) {
+      const count = Math.min(chunkCap, sampleCount - offset);
+      hdrScratch[14] = startSample + offset;
       hdrScratch[15] = count;
       device.queue.writeBuffer(hdrBuf, 0, hdrScratch);
 
@@ -1041,8 +1048,8 @@ export async function renderAudioWebGPU(
       await readbackBuf.mapAsync(1, 0, count * 8);
       const mapped = new Float32Array(readbackBuf.getMappedRange(0, count * 8));
       for (let j = 0; j < count; j++) {
-        left[start + j] = mapped[j * 2];
-        right[start + j] = mapped[j * 2 + 1];
+        left[offset + j] = mapped[j * 2];
+        right[offset + j] = mapped[j * 2 + 1];
       }
       readbackBuf.unmap();
     }

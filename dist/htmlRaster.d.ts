@@ -1,5 +1,6 @@
-import type { HtmlLayer, MotionScene, RenderAssets, RenderAssetSource } from './types.js';
+import type { GpuParticleTarget, HtmlLayer, MotionScene, RenderAssets, RenderAssetSource } from './types.js';
 export declare function htmlLayerCacheKey(layer: HtmlLayer): string;
+export declare function gpuParticleHtmlCacheKey(layerId: string, target: GpuParticleTarget): string;
 /**
  * Rasterizes an inline HTML + CSS block at 2x HiDPI via SVG `<foreignObject>` into an
  * offscreen HTMLCanvasElement / ImageBitmap. Uses data-URI encoding with system fonts so

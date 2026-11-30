@@ -104,10 +104,11 @@ html = """<div style="display:flex">Hello</div>"""
     ]);
   });
 
-  it('exposes all 10 built-in demos including the 73s Flagship Reel, pixel bitmap font, and V8 WebGPU shaders', () => {
+  it('exposes all 11 built-in demos including the 73s Flagship Reel, GPU Particles, pixel bitmap font, and V8 WebGPU shaders', () => {
     const demos = getBuiltInDemos();
     expect(demos.map((d) => d.id)).toEqual([
       'motion-flagship-reel',
+      'gpu-particles',
       'indie-game-trailer',
       'anime-pv-trailer',
       'webgpu-cinema',
@@ -184,15 +185,19 @@ html = """<div style="display:flex">Hello</div>"""
     expect(wShort).toBeGreaterThan(80);
     expect(wLong).toBeGreaterThan(wShort * 3);
 
-    const game = demos[1];
+    const gpuParticles = demos.find((d) => d.id === 'gpu-particles')!;
+    expect(gpuParticles.duration).toBe(9.5);
+    expect(gpuParticles.layers.some((l) => l.type === 'gpuParticles')).toBe(true);
+
+    const game = demos.find((d) => d.id === 'indie-game-trailer')!;
     expect(game.duration).toBe(14.0);
     expect(game.shader?.preset).toBe('hd2d');
 
-    const pv = demos[2];
+    const pv = demos.find((d) => d.id === 'anime-pv-trailer')!;
     expect(pv.duration).toBe(13.5);
     expect(pv.shader?.preset).toBe('manhwa');
 
-    const cinema = demos[3];
+    const cinema = demos.find((d) => d.id === 'webgpu-cinema')!;
     const startCam = evalCamera(cinema, 0);
     expect(startCam.tiltY).toBeLessThan(-5);
     expect(startCam.focusBlur).toBeGreaterThan(0.5);

@@ -1,3 +1,4 @@
+import { renderGpuParticlesFallback2D } from './gpuParticlesFallback2d.js';
 import { htmlLayerCacheKey } from './htmlRaster.js';
 import { applyEasing, clamp, lerp, samplePolyline } from './math.js';
 import { drawPixelBitmapText } from './pixelFont.js';
@@ -1439,15 +1440,15 @@ function drawLight(ctx, layer, t) {
     }
     ctx.restore();
 }
-function drawGroup(ctx, layer, t, sceneW, sceneH, assets) {
+function drawGroup(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false) {
     const stagger = layer.staggerDelay ?? 0;
     for (let i = 0; i < layer.children.length; i++) {
         const child = layer.children[i];
         const shiftedT = stagger > 0 ? t - i * stagger : t;
-        drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets);
+        drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets, skipGpuParticles);
     }
 }
-function drawStack(ctx, layer, t, sceneW, sceneH, assets) {
+function drawStack(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false) {
     const dir = layer.direction ?? 'column';
     const gap = layer.gap ?? 16;
     const pad = layer.padding ?? 0;
@@ -1462,12 +1463,14 @@ function drawStack(ctx, layer, t, sceneW, sceneH, assets) {
             ctx.translate(offset, pad);
         else
             ctx.translate(pad, offset);
-        drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets);
+        drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets, skipGpuParticles);
         ctx.restore();
         offset += (dir === 'row' ? ext.w : ext.h) + gap;
     }
 }
-function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets) {
+function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false) {
+    if (skipGpuParticles && layer.type === 'gpuParticles')
+        return;
     const from = layer.from ?? 0;
     const to = layer.to ?? Number.POSITIVE_INFINITY;
     if (t < from || t > to)
@@ -1567,14 +1570,17 @@ function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets) {
         case 'particles':
             drawParticles(ctx, layer, t);
             break;
+        case 'gpuParticles':
+            renderGpuParticlesFallback2D(ctx, layer, t, sceneW, sceneH, assets);
+            break;
         case 'light':
             drawLight(ctx, layer, t);
             break;
         case 'group':
-            drawGroup(ctx, layer, t, sceneW, sceneH, assets);
+            drawGroup(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
             break;
         case 'stack':
-            drawStack(ctx, layer, t, sceneW, sceneH, assets);
+            drawStack(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
             break;
     }
     ctx.restore();
@@ -1585,7 +1591,7 @@ function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets) {
 export function hasVisibleFixedLayers(scene, tSec) {
     const t = clamp(tSec, 0, scene.duration);
     for (const layer of scene.layers) {
-        if (!layer.fixed)
+        if (!layer.fixed || layer.type === 'gpuParticles')
             continue;
         const from = layer.from ?? 0;
         const to = layer.to ?? Number.POSITIVE_INFINITY;
@@ -1601,24 +1607,35 @@ export function hasVisibleFixedLayers(scene, tSec) {
  *  - `'world'`: renders background + camera-transformed world layers only (fed into WebGPU pixel/blur shaders)
  *  - `'fixed'`: clears transparent + renders `fixed: true` screen-space HUD/title layers at native 4K resolution
  */
-export function renderScene2D(ctx, scene, tSec, assets, pixelScale = 1, layerFilter = 'all') {
+export function renderScene2D(ctx, scene, tSec, assets, pixelScale = 1, layerFilter = 'all', options) {
     const t = clamp(tSec, 0, scene.duration);
     const cam = evalCamera(scene, t);
+    const skipGpu = options?.skipGpuParticles ?? false;
+    const startIdx = options?.layerRange ? Math.max(0, options.layerRange[0]) : 0;
+    const endIdx = options?.layerRange
+        ? Math.min(scene.layers.length, options.layerRange[1])
+        : scene.layers.length;
     ctx.save();
     ctx.setTransform(pixelScale, 0, 0, pixelScale, 0, 0);
     if (layerFilter === 'fixed') {
         ctx.clearRect(0, 0, scene.width, scene.height);
-        for (const layer of scene.layers) {
+        for (let i = startIdx; i < endIdx; i++) {
+            const layer = scene.layers[i];
             if (layer.fixed) {
-                drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets);
+                drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu);
             }
         }
         ctx.restore();
         return cam;
     }
-    // Backdrop
-    ctx.fillStyle = scene.background;
-    ctx.fillRect(0, 0, scene.width, scene.height);
+    // Backdrop (or transparent clear for foreground world layers composited after GPU particles)
+    if (options?.clearTransparent) {
+        ctx.clearRect(0, 0, scene.width, scene.height);
+    }
+    else {
+        ctx.fillStyle = scene.background;
+        ctx.fillRect(0, 0, scene.width, scene.height);
+    }
     // World-space layers (affected by virtual camera)
     ctx.save();
     ctx.translate(scene.width * 0.5, scene.height * 0.5);
@@ -1626,17 +1643,19 @@ export function renderScene2D(ctx, scene, tSec, assets, pixelScale = 1, layerFil
     if (cam.rotate !== 0)
         ctx.rotate((cam.rotate * Math.PI) / 180);
     ctx.translate(-cam.x, -cam.y);
-    for (const layer of scene.layers) {
+    for (let i = startIdx; i < endIdx; i++) {
+        const layer = scene.layers[i];
         if (!layer.fixed) {
-            drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets);
+            drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu);
         }
     }
     ctx.restore();
     if (layerFilter === 'all') {
         // Fixed HUD/watermark layers (screen space)
-        for (const layer of scene.layers) {
+        for (let i = startIdx; i < endIdx; i++) {
+            const layer = scene.layers[i];
             if (layer.fixed) {
-                drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets);
+                drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu);
             }
         }
     }

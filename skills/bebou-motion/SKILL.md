@@ -21,12 +21,14 @@ npx bebou-motion inspect demo.toml --at 0.2,2.0,4.0,6.0 --cols 2 --out sheet.png
 # 3. Read sheet.png, fix any overlap/misalignment, re-inspect, then export final H.264 MP4 (720p / 1080p / 4K)
 npx github:PPACI/bebou-motion render demo.toml --fps 60 --resolution 4k --shader cinema --out clip.mp4
 
-# Built-in 60s 4K flagship reel or combined shaders (`+`)
+# Built-in 60s 4K flagship reel, time-range slices (--from / --to), or combined shaders (`+`)
 npx github:PPACI/bebou-motion render --demo motion-flagship-reel --resolution 4k --out flagship-60s-4k.mp4
+npx github:PPACI/bebou-motion render --demo motion-flagship-reel --from 29 --to 34 --audio --out act4-slice.mp4
 npx github:PPACI/bebou-motion render --demo indie-game-trailer --resolution 4k --shader hd2d+crt16 --out game-combined.mp4
 
 # Optional procedural Audio Shaders (0 audio files, pure foley SFX — no music!)
 npx github:PPACI/bebou-motion audio --demo motion-flagship-reel --out sfx.wav
+npx github:PPACI/bebou-motion audio --demo motion-flagship-reel --from 29 --to 34 --out act4-sfx.wav
 npx github:PPACI/bebou-motion render demo.toml --audio --audio-shader auto --out clip-sfx.mp4
 # Export silent MP4 + separated 48 kHz lossless WAV SFX track for downstream music mixing
 npx github:PPACI/bebou-motion render demo.toml --no-audio --audio-out sfx.wav --out clip-silent.mp4
@@ -49,6 +51,7 @@ npx bebou-motion preview demo.toml --port 4410
 | Retro RPG / HD-2D / CRT game titles, banners & Boss HP names | `text` with `fontFamily = "pixel"` and `fixed = true` (crisp native-4K pixel bitmap glyphs) |
 | Realistic mouse interaction & clicks | `cursor` (organic cubic-Bézier wrist curves, elevation-coupled shadow, click sparks & ripples) |
 | Moving fire, smoke, embers, aura, snow, lights & shadows | `particles` (`fire`, `smoke`, `embers`, `spores`, `aura`, `snow`, `rain`) + `light` (`torch`, `beam`, `shadow`) so static art/plates stay genuinely alive |
+| High-density physical GPU particle fields, wireframe shards, kinetic particle text, image/HTML morphs | `gpuParticles` (`shards`, `vortex`, `nebula`, `fireworks`, `swarm`, `dissolve` presets; up to 250k WebGPU compute particles with `[[layers.targets]]` for `vortex`, `ring`, `figure8`, `text`, `image`, `html`, optional live cursor `[layers.interactive]`, deterministic MP4 export, and automatic Canvas 2D fallback) |
 | App screen capture without cursor jitter | `media` + `wipe` (before/after split) fed from a cursor-less `take/` directory |
 
 ## Human Reading-Speed Pacing (WPM)

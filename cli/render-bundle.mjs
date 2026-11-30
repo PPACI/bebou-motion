@@ -370,6 +370,30 @@ function springTo(fromT, fromVal, toVal, opts = {}) {
     }
   ];
 }
+function resolveSceneTimeRange(duration, from, to) {
+  if (!Number.isFinite(duration) || duration <= 0) {
+    throw new Error(`Invalid scene duration: expected a finite positive number, got ${duration}.`);
+  }
+  if (from !== void 0 && !Number.isFinite(from)) {
+    throw new Error(`Invalid time range: "from" (${from}) must be a finite number.`);
+  }
+  if (to !== void 0 && !Number.isFinite(to)) {
+    throw new Error(`Invalid time range: "to" (${to}) must be a finite number.`);
+  }
+  const rawFrom = from ?? 0;
+  const rawTo = to ?? duration;
+  const fromSec = clamp(rawFrom, 0, duration) || 0;
+  const toSec = clamp(rawTo, 0, duration) || 0;
+  if (toSec <= fromSec) {
+    throw new Error(`Invalid time range: clamped "to" (${toSec}s) must be greater than "from" (${fromSec}s).`);
+  }
+  return {
+    fromSec,
+    toSec,
+    durationSec: toSec - fromSec,
+    isSliced: fromSec > 0 || toSec < duration
+  };
+}
 
 // node_modules/smol-toml/dist/error.js
 function getLineColFromPtr(string, ptr) {
@@ -1365,16 +1389,56 @@ html, body { margin: 0; padding: 0; background: transparent; }
   color: #18181B;
 }
 `;
+function fnv1a32(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
 function htmlLayerCacheKey(layer) {
   const dpr = layer.dpr ?? 2;
   return `__html__:${layer.id}:${layer.width}x${layer.height}@${dpr}:${layer.html.length}:${layer.css?.length ?? 0}`;
 }
-function collectHtmlLayers(layers, out = []) {
+function gpuParticleHtmlCacheKey(layerId, target) {
+  const w = Math.max(1, Math.round(target.htmlWidth ?? target.width ?? 760));
+  const h = Math.max(1, Math.round(target.htmlHeight ?? target.height ?? 420));
+  const dpr = Math.min(4, Math.max(1, target.dpr ?? 2));
+  const html = target.html ?? "";
+  const css = target.css ?? "";
+  const hash = fnv1a32(`${html}\0${css}`);
+  return `__gpup_html__:${layerId}:${w}x${h}@${dpr}:${hash}`;
+}
+function collectHtmlRasterItems(layers, out = []) {
   for (const layer of layers) {
     if (layer.type === "html") {
-      out.push(layer);
+      out.push({ key: htmlLayerCacheKey(layer), layer });
+    } else if (layer.type === "gpuParticles") {
+      const gp = layer;
+      const targets = gp.targets ?? [];
+      for (let ti = 0; ti < targets.length; ti++) {
+        const t = targets[ti];
+        if (t.kind === "html" && t.html) {
+          const w = Math.max(1, Math.round(t.htmlWidth ?? t.width ?? 760));
+          const h = Math.max(1, Math.round(t.htmlHeight ?? t.height ?? 420));
+          const dpr = Math.min(4, Math.max(1, t.dpr ?? 2));
+          out.push({
+            key: gpuParticleHtmlCacheKey(gp.id, t),
+            layer: {
+              id: `${gp.id}__t${ti}`,
+              type: "html",
+              html: t.html,
+              css: t.css,
+              width: w,
+              height: h,
+              dpr
+            }
+          });
+        }
+      }
     } else if (layer.type === "group" || layer.type === "stack") {
-      collectHtmlLayers(layer.children, out);
+      collectHtmlRasterItems(layer.children, out);
     }
   }
   return out;
@@ -1419,10 +1483,11 @@ async function prepareSceneHtmlAssets(scene, assets, options) {
     return resolved;
   }
   const minDpr = options?.minDpr;
-  const htmlLayers = collectHtmlLayers(scene.layers);
+  const htmlItems = collectHtmlRasterItems(scene.layers);
   const unique = /* @__PURE__ */ new Map();
-  for (const l of htmlLayers) {
-    const key = htmlLayerCacheKey(l);
+  for (const item of htmlItems) {
+    const l = item.layer;
+    const key = item.key;
     const targetDpr = Math.min(4, Math.max(1, l.dpr ?? 2, minDpr ?? 0));
     const minNeededW = Math.round(Math.max(1, Math.round(l.width)) * targetDpr) - 2;
     const existing = resolved.images.get(key);
@@ -2016,1573 +2081,6 @@ function drawPixelBitmapText(ctx, text, x, y, fontSize, color, align = "left", b
   drawPass(shadowOff, shadowOff, "rgba(6, 5, 12, 0.88)");
   drawPass(0, 0, color);
   return totalW;
-}
-
-// dist/renderer2d.js
-var FONT_STACKS = {
-  sans: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif',
-  rounded: 'ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif',
-  mono: 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace'
-};
-function applyShadow(ctx, shadow) {
-  if (!shadow)
-    return;
-  ctx.shadowColor = shadow.color;
-  ctx.shadowBlur = shadow.blur;
-  ctx.shadowOffsetX = shadow.offsetX ?? 0;
-  ctx.shadowOffsetY = shadow.offsetY ?? 0;
-}
-function clearShadow(ctx) {
-  ctx.shadowColor = "transparent";
-  ctx.shadowBlur = 0;
-  ctx.shadowOffsetX = 0;
-  ctx.shadowOffsetY = 0;
-}
-function drawLayeredRoundedShadow(ctx, w, h, r, shadow) {
-  if (!shadow || shadow.blur <= 0)
-    return;
-  const oy = shadow.offsetY ?? Math.round(shadow.blur * 0.42);
-  const ox = shadow.offsetX ?? 0;
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(0, 0, w, h, r);
-  ctx.shadowColor = "rgba(15, 23, 42, 0.08)";
-  ctx.shadowBlur = shadow.blur * 1.45;
-  ctx.shadowOffsetX = ox;
-  ctx.shadowOffsetY = oy * 1.35;
-  ctx.fillStyle = "rgba(0,0,0,0.01)";
-  ctx.fill();
-  ctx.beginPath();
-  ctx.roundRect(0, 0, w, h, r);
-  ctx.shadowColor = shadow.color;
-  ctx.shadowBlur = shadow.blur * 0.65;
-  ctx.shadowOffsetX = ox;
-  ctx.shadowOffsetY = oy * 0.62;
-  ctx.fill();
-  ctx.beginPath();
-  ctx.roundRect(0, 0, w, h, r);
-  ctx.shadowColor = "rgba(15, 23, 42, 0.10)";
-  ctx.shadowBlur = Math.max(4, shadow.blur * 0.16);
-  ctx.shadowOffsetX = 0;
-  ctx.shadowOffsetY = Math.max(1.5, oy * 0.14);
-  ctx.fill();
-  ctx.restore();
-}
-function fontString(size, weight = 500, family = "sans") {
-  const key = family === "pixel" ? "mono" : family;
-  return `${weight} ${size}px ${FONT_STACKS[key]}`;
-}
-function drawTrackedText(ctx, text, x, y, letterSpacing = 0, align = "left") {
-  if (!letterSpacing || Math.abs(letterSpacing) < 0.05) {
-    ctx.textAlign = align;
-    ctx.fillText(text, x, y);
-    return ctx.measureText(text).width;
-  }
-  const chars = [...text];
-  let totalW = 0;
-  const widths = chars.map((ch) => {
-    const w = ctx.measureText(ch).width;
-    totalW += w;
-    return w;
-  });
-  totalW += letterSpacing * Math.max(0, chars.length - 1);
-  let cursor = x;
-  if (align === "center")
-    cursor = x - totalW * 0.5;
-  else if (align === "right")
-    cursor = x - totalW;
-  ctx.textAlign = "left";
-  for (let i = 0; i < chars.length; i++) {
-    ctx.fillText(chars[i], cursor, y);
-    cursor += widths[i] + letterSpacing;
-  }
-  return totalW;
-}
-function measureTrackedText(ctx, text, letterSpacing = 0) {
-  if (!letterSpacing || Math.abs(letterSpacing) < 0.05) {
-    return ctx.measureText(text).width;
-  }
-  const chars = [...text];
-  let w = 0;
-  for (const ch of chars)
-    w += ctx.measureText(ch).width;
-  return w + letterSpacing * Math.max(0, chars.length - 1);
-}
-function drawGrid(ctx, layer, w, h) {
-  const sp = Math.max(8, layer.spacing);
-  const pad = Math.max(w, h) * 0.5;
-  const x0 = Math.floor(-pad / sp) * sp;
-  const y0 = Math.floor(-pad / sp) * sp;
-  const x1 = w + pad;
-  const y1 = h + pad;
-  if (layer.variant === "lines") {
-    ctx.strokeStyle = layer.color;
-    ctx.lineWidth = layer.lineWidth ?? 1;
-    ctx.beginPath();
-    for (let x = x0; x <= x1; x += sp) {
-      ctx.moveTo(x, y0);
-      ctx.lineTo(x, y1);
-    }
-    for (let y = y0; y <= y1; y += sp) {
-      ctx.moveTo(x0, y);
-      ctx.lineTo(x1, y);
-    }
-    ctx.stroke();
-    return;
-  }
-  ctx.fillStyle = layer.color;
-  const r = layer.dotRadius ?? 1.25;
-  for (let y = y0; y <= y1; y += sp) {
-    for (let x = x0; x <= x1; x += sp) {
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-}
-function drawCardOrRect(ctx, layer, t) {
-  const w = Math.max(0, evalAnimatable(layer.width, t, 100));
-  const h = Math.max(0, evalAnimatable(layer.height, t, 100));
-  const r = layer.radius ?? 0;
-  if (layer.fill) {
-    drawLayeredRoundedShadow(ctx, w, h, r, layer.shadow);
-    ctx.beginPath();
-    ctx.roundRect(0, 0, w, h, r);
-    ctx.fillStyle = layer.fill;
-    ctx.fill();
-  }
-  if (layer.stroke) {
-    ctx.beginPath();
-    ctx.roundRect(0, 0, w, h, r);
-    ctx.strokeStyle = layer.stroke;
-    ctx.lineWidth = layer.strokeWidth ?? 1;
-    ctx.stroke();
-  }
-}
-function drawCircle(ctx, layer, t) {
-  const r = Math.max(0, evalAnimatable(layer.radius, t, 16));
-  ctx.beginPath();
-  ctx.arc(0, 0, r, 0, Math.PI * 2);
-  if (layer.fill) {
-    ctx.fillStyle = layer.fill;
-    ctx.fill();
-  }
-  if (layer.stroke) {
-    ctx.strokeStyle = layer.stroke;
-    ctx.lineWidth = layer.strokeWidth ?? 1.5;
-    ctx.stroke();
-  }
-}
-function drawText(ctx, layer, t) {
-  const localT = t - (layer.from ?? 0);
-  const family = layer.fontFamily ?? "sans";
-  const weight = layer.fontWeight ?? 600;
-  const ls = layer.letterSpacing ?? 0;
-  const align = layer.align ?? "left";
-  const baseline = layer.baseline ?? "top";
-  const lineH = (layer.lineHeight ?? 1.18) * layer.fontSize;
-  const blur = evalAnimatable(layer.blur, t, 0);
-  const strike = evalAnimatable(layer.strikethrough, t, 0);
-  ctx.font = fontString(layer.fontSize, weight, family);
-  ctx.fillStyle = layer.color;
-  ctx.textBaseline = baseline;
-  if (blur > 0.15) {
-    ctx.filter = `blur(${blur.toFixed(2)}px)`;
-  }
-  const rawLines = layer.text.split("\n");
-  const stagger = layer.stagger ?? "none";
-  const staggerDelay = layer.staggerDelay ?? 0.065;
-  const staggerDur = layer.staggerDuration ?? 0.48;
-  const staggerOffsetY = layer.staggerOffsetY ?? layer.fontSize * 0.42;
-  if (family === "pixel") {
-    for (let li = 0; li < rawLines.length; li++) {
-      const y = li * lineH;
-      const w = drawPixelBitmapText(ctx, rawLines[li], 0, y, layer.fontSize, layer.color, align, baseline, ls);
-      if (strike > 0.01) {
-        const sx = align === "center" ? -w * 0.5 : align === "right" ? -w : 0;
-        const sy = baseline === "middle" ? y : y + layer.fontSize * 0.5;
-        ctx.strokeStyle = layer.strikethroughColor ?? layer.color;
-        ctx.lineWidth = Math.max(2, layer.fontSize * 0.08);
-        ctx.beginPath();
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(sx + w * clamp(strike, 0, 1), sy);
-        ctx.stroke();
-      }
-    }
-    ctx.filter = "none";
-    return;
-  }
-  if (stagger === "none") {
-    for (let li = 0; li < rawLines.length; li++) {
-      const y = li * lineH;
-      const w = drawTrackedText(ctx, rawLines[li], 0, y, ls, align);
-      if (strike > 0.01) {
-        drawStrikethrough(ctx, w, y, layer.fontSize, baseline, align, strike, layer.strikethroughColor ?? "#D3336A");
-      }
-    }
-    ctx.filter = "none";
-    return;
-  }
-  if (stagger === "line") {
-    for (let li = 0; li < rawLines.length; li++) {
-      const start = li * staggerDelay;
-      const u = clamp((localT - start) / staggerDur, 0, 1);
-      if (u <= 0)
-        continue;
-      const e = applyEasing(u, "springSnappy", Math.max(0, localT - start));
-      const alpha = clamp(u * 2.2, 0, 1);
-      const yBase = li * lineH;
-      ctx.save();
-      ctx.globalAlpha *= alpha;
-      ctx.beginPath();
-      ctx.rect(-2e3, yBase - layer.fontSize * 0.25, 4e3, lineH * 1.25);
-      ctx.clip();
-      const w = drawTrackedText(ctx, rawLines[li], 0, yBase + (1 - e) * staggerOffsetY, ls, align);
-      if (strike > 0.01) {
-        drawStrikethrough(ctx, w, yBase, layer.fontSize, baseline, align, strike, layer.strikethroughColor ?? "#D3336A");
-      }
-      ctx.restore();
-    }
-    ctx.filter = "none";
-    return;
-  }
-  let tokenIdx = 0;
-  for (let li = 0; li < rawLines.length; li++) {
-    const tokens = stagger === "word" ? rawLines[li].split(/(\s+)/) : [...rawLines[li]];
-    const totalW = measureTrackedText(ctx, rawLines[li], ls);
-    let cursorX = align === "center" ? -totalW * 0.5 : align === "right" ? -totalW : 0;
-    const yBase = li * lineH;
-    for (const tok of tokens) {
-      const tokW = measureTrackedText(ctx, tok, ls);
-      if (tok.trim().length > 0) {
-        const start = tokenIdx * staggerDelay;
-        tokenIdx++;
-        const elapsed = localT - start;
-        if (elapsed > 0) {
-          const u = clamp(elapsed / staggerDur, 0, 1);
-          const e = applyEasing(u, "springSnappy", elapsed);
-          const alpha = clamp(u * 2.5, 0, 1);
-          ctx.save();
-          ctx.globalAlpha *= alpha;
-          ctx.beginPath();
-          ctx.rect(cursorX - 8, yBase - layer.fontSize * 0.3, tokW + 16, lineH * 1.3);
-          ctx.clip();
-          drawTrackedText(ctx, tok, cursorX, yBase + (1 - e) * staggerOffsetY, ls, "left");
-          ctx.restore();
-        }
-      }
-      cursorX += tokW + (stagger === "char" ? ls : 0);
-    }
-    if (strike > 0.01) {
-      drawStrikethrough(ctx, totalW, yBase, layer.fontSize, baseline, align, strike, layer.strikethroughColor ?? "#D3336A");
-    }
-  }
-  ctx.filter = "none";
-}
-function drawStrikethrough(ctx, width, y, fontSize, baseline, align, progress, color) {
-  const x0 = align === "center" ? -width * 0.5 : align === "right" ? -width : 0;
-  const cy = baseline === "middle" ? y : baseline === "alphabetic" ? y - fontSize * 0.34 : y + fontSize * 0.54;
-  ctx.save();
-  ctx.strokeStyle = color;
-  ctx.lineWidth = Math.max(2.5, fontSize * 0.075);
-  ctx.lineCap = "round";
-  ctx.beginPath();
-  ctx.moveTo(x0 - 4, cy);
-  ctx.lineTo(x0 - 4 + (width + 8) * clamp(progress, 0, 1), cy);
-  ctx.stroke();
-  ctx.restore();
-}
-function drawCounter(ctx, layer, t) {
-  const val = evalAnimatable(layer.value, t, 0);
-  const decimals = layer.decimals ?? 0;
-  const formatted = val.toLocaleString("en-US", {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals
-  });
-  const text = `${layer.prefix ?? ""}${formatted}${layer.suffix ?? ""}`;
-  ctx.font = fontString(layer.fontSize, layer.fontWeight ?? 700, layer.fontFamily ?? "sans");
-  ctx.fillStyle = layer.color;
-  ctx.textBaseline = "top";
-  drawTrackedText(ctx, text, 0, 0, layer.letterSpacing ?? -layer.fontSize * 0.03, layer.align ?? "left");
-}
-function drawBadge(ctx, layer) {
-  const fs = layer.fontSize ?? 13;
-  const px = layer.paddingX ?? 12;
-  const py = layer.paddingY ?? 6;
-  const dotSpace = layer.dotColor ? 14 : 0;
-  ctx.font = fontString(fs, layer.fontWeight ?? 600, "sans");
-  const tw = ctx.measureText(layer.text).width;
-  const w = px * 2 + tw + dotSpace;
-  const h = fs + py * 2;
-  const r = layer.radius ?? h * 0.5;
-  ctx.beginPath();
-  ctx.roundRect(0, 0, w, h, r);
-  ctx.fillStyle = layer.fill;
-  ctx.fill();
-  if (layer.stroke) {
-    ctx.strokeStyle = layer.stroke;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-  }
-  if (layer.dotColor) {
-    ctx.fillStyle = layer.dotColor;
-    ctx.beginPath();
-    ctx.arc(px + 4, h * 0.5, 4, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.fillStyle = layer.color;
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  ctx.fillText(layer.text, px + dotSpace, h * 0.5 + 0.5);
-}
-function buildRoundedPolyline(ctx, points, radius) {
-  if (points.length < 2)
-    return;
-  ctx.beginPath();
-  ctx.moveTo(points[0][0], points[0][1]);
-  if (points.length === 2 || radius <= 0) {
-    for (let i = 1; i < points.length; i++)
-      ctx.lineTo(points[i][0], points[i][1]);
-    return;
-  }
-  for (let i = 1; i < points.length - 1; i++) {
-    const [x0, y0] = points[i - 1];
-    const [x1, y1] = points[i];
-    const [x2, y2] = points[i + 1];
-    const l1 = Math.hypot(x1 - x0, y1 - y0);
-    const l2 = Math.hypot(x2 - x1, y2 - y1);
-    const r = Math.min(radius, l1 * 0.45, l2 * 0.45);
-    ctx.arcTo(x1, y1, x2, y2, r);
-  }
-  const last2 = points[points.length - 1];
-  ctx.lineTo(last2[0], last2[1]);
-}
-function drawPath(ctx, layer, t) {
-  const drawProg = clamp(evalAnimatable(layer.draw, t, 1), 0, 1);
-  if (drawProg <= 1e-3)
-    return;
-  ctx.lineCap = layer.lineCap ?? "round";
-  ctx.lineJoin = layer.lineJoin ?? "round";
-  ctx.lineWidth = layer.strokeWidth ?? 2.5;
-  ctx.strokeStyle = layer.stroke;
-  if (layer.points && layer.points.length >= 2) {
-    const sample = samplePolyline(layer.points, drawProg);
-    const total = Math.max(1, sample.totalLength);
-    buildRoundedPolyline(ctx, layer.points, layer.cornerRadius ?? 12);
-    if (layer.fill) {
-      ctx.fillStyle = layer.fill;
-      ctx.fill();
-    }
-    if (layer.dash) {
-      ctx.setLineDash(layer.dash);
-    } else if (drawProg < 0.999) {
-      ctx.setLineDash([total * drawProg, total]);
-    }
-    ctx.stroke();
-    ctx.setLineDash([]);
-    if (layer.arrowEnd && drawProg > 0.1) {
-      const sz = layer.arrowSize ?? 8;
-      ctx.save();
-      ctx.translate(sample.x, sample.y);
-      ctx.rotate(sample.angle);
-      ctx.fillStyle = layer.stroke;
-      ctx.beginPath();
-      ctx.moveTo(2, 0);
-      ctx.lineTo(-sz, -sz * 0.56);
-      ctx.lineTo(-sz * 0.72, 0);
-      ctx.lineTo(-sz, sz * 0.56);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-    }
-    if (layer.pulse !== void 0) {
-      const pulseP = evalAnimatable(layer.pulse, t, -1);
-      if (pulseP >= 0 && pulseP <= 1) {
-        const pt = samplePolyline(layer.points, pulseP);
-        const pr = layer.pulseRadius ?? 5;
-        ctx.save();
-        ctx.fillStyle = layer.pulseColor ?? layer.stroke;
-        ctx.globalAlpha *= 0.25;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, pr * 2.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.globalAlpha = 1;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, pr, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-    }
-    return;
-  }
-  if (layer.d && typeof Path2D !== "undefined") {
-    const p2d = new Path2D(layer.d);
-    if (layer.fill) {
-      ctx.fillStyle = layer.fill;
-      ctx.fill(p2d);
-    }
-    if (layer.dash)
-      ctx.setLineDash(layer.dash);
-    else if (drawProg < 0.999)
-      ctx.setLineDash([2e3 * drawProg, 2e3]);
-    ctx.stroke(p2d);
-    ctx.setLineDash([]);
-  }
-}
-function drawSparkline(ctx, layer, t) {
-  const { width, height, values } = layer;
-  if (values.length < 2)
-    return;
-  const drawProg = clamp(evalAnimatable(layer.draw, t, 1), 0, 1);
-  if (layer.gridLines && layer.gridLines > 0) {
-    ctx.strokeStyle = layer.gridColor ?? "rgba(148, 163, 184, 0.22)";
-    ctx.lineWidth = 1;
-    for (let i = 0; i <= layer.gridLines; i++) {
-      const y = height * i / layer.gridLines;
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(width, y);
-      ctx.stroke();
-    }
-  }
-  const minV = Math.min(...values);
-  const maxV = Math.max(...values);
-  const span = Math.max(1e-6, maxV - minV);
-  const padY = height * 0.1;
-  const pts = values.map((v, i) => [
-    i / (values.length - 1) * width,
-    height - padY - (v - minV) / span * (height - padY * 2)
-  ]);
-  if (drawProg <= 1e-3)
-    return;
-  const clipW = width * drawProg;
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(-6, -12, clipW + 6, height + 24);
-  ctx.clip();
-  const buildCurve = () => {
-    ctx.beginPath();
-    ctx.moveTo(pts[0][0], pts[0][1]);
-    for (let i = 1; i < pts.length - 1; i++) {
-      const xc = (pts[i][0] + pts[i + 1][0]) * 0.5;
-      const yc = (pts[i][1] + pts[i + 1][1]) * 0.5;
-      ctx.quadraticCurveTo(pts[i][0], pts[i][1], xc, yc);
-    }
-    const last2 = pts[pts.length - 1];
-    ctx.lineTo(last2[0], last2[1]);
-  };
-  if (layer.fillTop) {
-    buildCurve();
-    ctx.lineTo(width, height);
-    ctx.lineTo(0, height);
-    ctx.closePath();
-    const grad = ctx.createLinearGradient(0, 0, 0, height);
-    grad.addColorStop(0, layer.fillTop);
-    grad.addColorStop(1, layer.fillBottom ?? "rgba(255,255,255,0)");
-    ctx.fillStyle = grad;
-    ctx.fill();
-  }
-  buildCurve();
-  ctx.strokeStyle = layer.stroke;
-  ctx.lineWidth = layer.strokeWidth ?? 3;
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  ctx.stroke();
-  ctx.restore();
-  if (layer.showEndDot !== false && drawProg > 0.02) {
-    const exactIdx = drawProg * (pts.length - 1);
-    const i0 = Math.floor(exactIdx);
-    const i1 = Math.min(pts.length - 1, i0 + 1);
-    const frac = exactIdx - i0;
-    const dx = lerp(pts[i0][0], pts[i1][0], frac);
-    const dy = lerp(pts[i0][1], pts[i1][1], frac);
-    ctx.fillStyle = layer.stroke;
-    ctx.globalAlpha *= 0.22;
-    ctx.beginPath();
-    ctx.arc(dx, dy, 10, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.globalAlpha = 1;
-    ctx.beginPath();
-    ctx.arc(dx, dy, 4.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#FFFFFF";
-    ctx.beginPath();
-    ctx.arc(dx, dy, 2, 0, Math.PI * 2);
-    ctx.fill();
-  }
-}
-function drawBarChart(ctx, layer, t) {
-  const localT = t - (layer.from ?? 0);
-  const baseProg = evalAnimatable(layer.progress, t, 1);
-  const barH = layer.barHeight ?? 14;
-  const gap = layer.gap ?? 24;
-  const stagger = layer.stagger ?? 0.08;
-  const labelColor = layer.labelColor ?? "#52525B";
-  const trackColor = layer.trackColor ?? "#EBEBF0";
-  for (let i = 0; i < layer.bars.length; i++) {
-    const bar = layer.bars[i];
-    const y = i * (barH + gap + 18);
-    const itemProg = layer.progress !== void 0 ? clamp(baseProg, 0, 1) : clamp(applyEasing(clamp((localT - i * stagger) / 0.65, 0, 1), "springSnappy", Math.max(0, localT - i * stagger)), 0, 1.04);
-    ctx.font = fontString(13, 600, "sans");
-    ctx.fillStyle = labelColor;
-    ctx.textAlign = "left";
-    ctx.textBaseline = "top";
-    ctx.fillText(bar.label, 0, y);
-    if (bar.valueLabel) {
-      ctx.textAlign = "right";
-      ctx.font = fontString(13, 700, "mono");
-      ctx.fillText(bar.valueLabel, layer.width, y);
-    }
-    const trackY = y + 20;
-    ctx.fillStyle = trackColor;
-    ctx.beginPath();
-    ctx.roundRect(0, trackY, layer.width, barH, barH * 0.5);
-    ctx.fill();
-    const ratio = clamp(bar.value / Math.max(1e-6, bar.max), 0, 1) * clamp(itemProg, 0, 1);
-    const fillW = Math.max(barH * 0.5, layer.width * ratio);
-    if (ratio > 5e-3) {
-      ctx.fillStyle = bar.color;
-      ctx.beginPath();
-      ctx.roundRect(0, trackY, fillW, barH, barH * 0.5);
-      ctx.fill();
-    }
-  }
-}
-function drawProgressRing(ctx, layer, t) {
-  const prog = clamp(evalAnimatable(layer.progress, t, 0), 0, 1);
-  ctx.lineWidth = layer.thickness;
-  ctx.lineCap = "round";
-  ctx.strokeStyle = layer.trackColor;
-  ctx.beginPath();
-  ctx.arc(0, 0, layer.radius, 0, Math.PI * 2);
-  ctx.stroke();
-  if (prog > 1e-3) {
-    ctx.strokeStyle = layer.color;
-    ctx.beginPath();
-    ctx.arc(0, 0, layer.radius, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * prog);
-    ctx.stroke();
-  }
-  if (layer.label) {
-    ctx.fillStyle = layer.labelColor ?? "#18181B";
-    ctx.font = fontString(Math.round(layer.radius * 0.42), 700, "sans");
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(layer.label, 0, 1);
-  }
-}
-function tokenizeCodeLine(line, dark) {
-  const palette = dark ? {
-    plain: "#E4E4E7",
-    comment: "#71717A",
-    string: "#86EFAC",
-    key: "#93C5FD",
-    keyword: "#F472B6",
-    number: "#FDE047",
-    punct: "#A1A1AA"
-  } : {
-    plain: "#18181B",
-    comment: "#71717A",
-    string: "#15803D",
-    key: "#2563EB",
-    keyword: "#C42C61",
-    number: "#B45309",
-    punct: "#52525B"
-  };
-  const trimmed = line.trimStart();
-  if (trimmed.startsWith("//") || trimmed.startsWith("#")) {
-    return [{ text: line, color: palette.comment }];
-  }
-  const tokens = [];
-  const regex = /(\/\/.*$|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(?:const|let|export|import|from|return|async|await|true|false|null|type)\b|\b\d+(?:\.\d+)?\b|[A-Za-z_][\w-]*(?=\s*:)|[{}\[\](),:;=>]+|\s+|[^\s{}\[\](),:;=>"']+)/g;
-  let match;
-  while ((match = regex.exec(line)) !== null) {
-    const raw = match[0];
-    let color = palette.plain;
-    if (raw.startsWith("//"))
-      color = palette.comment;
-    else if (raw.startsWith('"') || raw.startsWith("'"))
-      color = palette.string;
-    else if (/^(const|let|export|import|from|return|async|await|true|false|null|type)$/.test(raw))
-      color = palette.keyword;
-    else if (/^\d/.test(raw))
-      color = palette.number;
-    else if (/^[{}\[\](),:;=>]+$/.test(raw))
-      color = palette.punct;
-    else if (line.slice(match.index + raw.length).trimStart().startsWith(":"))
-      color = palette.key;
-    tokens.push({ text: raw, color });
-  }
-  return tokens;
-}
-function drawCode(ctx, layer, t) {
-  const dark = (layer.theme ?? "dark") === "dark";
-  const r = layer.radius ?? 14;
-  const fs = layer.fontSize ?? 13.5;
-  const lh = Math.round(fs * 1.62);
-  const headerH = layer.title || layer.showDots !== false ? 38 : 12;
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(0, 0, layer.width, layer.height, r);
-  applyShadow(ctx, layer.shadow);
-  ctx.fillStyle = dark ? "#18181B" : "#FFFFFF";
-  ctx.fill();
-  clearShadow(ctx);
-  ctx.strokeStyle = dark ? "#27272A" : "#E4E4E7";
-  ctx.lineWidth = 1.25;
-  ctx.stroke();
-  ctx.clip();
-  if (headerH > 12) {
-    ctx.fillStyle = dark ? "#1F1F23" : "#F5F5F7";
-    ctx.fillRect(0, 0, layer.width, headerH);
-    ctx.strokeStyle = dark ? "#27272A" : "#E4E4E7";
-    ctx.beginPath();
-    ctx.moveTo(0, headerH);
-    ctx.lineTo(layer.width, headerH);
-    ctx.stroke();
-    if (layer.showDots !== false) {
-      const dots = ["#FF5F56", "#FFBD2E", "#27C93F"];
-      for (let i = 0; i < 3; i++) {
-        ctx.fillStyle = dots[i];
-        ctx.beginPath();
-        ctx.arc(18 + i * 16, headerH * 0.5, 5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-    if (layer.title) {
-      ctx.font = fontString(12, 600, "mono");
-      ctx.fillStyle = dark ? "#A1A1AA" : "#52525B";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(layer.title, layer.width * 0.5, headerH * 0.5 + 0.5);
-    }
-  }
-  const padTop = headerH + 14;
-  const gutterW = 42;
-  const highlightLine = layer.highlightLine !== void 0 ? evalAnimatable(layer.highlightLine, t, -1) : -1;
-  if (highlightLine >= 1 && highlightLine <= layer.lines.length + 0.5) {
-    const hy = padTop + (highlightLine - 1) * lh - 3;
-    ctx.fillStyle = dark ? "rgba(255, 210, 63, 0.12)" : "rgba(211, 51, 106, 0.08)";
-    ctx.fillRect(0, hy, layer.width, lh);
-    ctx.fillStyle = dark ? "#FFD23F" : "#D3336A";
-    ctx.fillRect(0, hy, 3, lh);
-  }
-  let charsLeft = layer.visibleChars !== void 0 ? Math.max(0, Math.floor(evalAnimatable(layer.visibleChars, t, 1e9))) : 1e9;
-  const totalChars = layer.lines.reduce((sum, l) => sum + l.length + 1, 0);
-  const isTyping = layer.visibleChars !== void 0 && charsLeft < totalChars;
-  ctx.font = fontString(fs, 500, "mono");
-  ctx.textBaseline = "top";
-  for (let i = 0; i < layer.lines.length; i++) {
-    if (charsLeft <= 0 && isTyping)
-      break;
-    const lineNum = i + 1;
-    const y = padTop + i * lh;
-    const dimmed = layer.focusRange && (lineNum < layer.focusRange[0] || lineNum > layer.focusRange[1]);
-    ctx.save();
-    if (dimmed)
-      ctx.globalAlpha *= 0.34;
-    ctx.fillStyle = dark ? "#52525B" : "#A1A1AA";
-    ctx.textAlign = "right";
-    ctx.fillText(String(lineNum), gutterW - 12, y);
-    const rawLine = layer.lines[i];
-    const shownLine = isTyping ? rawLine.slice(0, charsLeft) : rawLine;
-    charsLeft -= rawLine.length + 1;
-    ctx.textAlign = "left";
-    const tokens = tokenizeCodeLine(shownLine, dark);
-    let cx = gutterW;
-    for (const tok of tokens) {
-      ctx.fillStyle = tok.color;
-      ctx.fillText(tok.text, cx, y);
-      cx += ctx.measureText(tok.text).width;
-    }
-    if (isTyping && charsLeft <= 0 && Math.floor(t * 3) % 2 === 0) {
-      ctx.fillStyle = dark ? "#FFD23F" : "#D3336A";
-      ctx.fillRect(cx + 1, y + 1, 2, fs + 2);
-    }
-    ctx.restore();
-  }
-  ctx.restore();
-}
-function traceMacPointer(ctx) {
-  ctx.beginPath();
-  ctx.moveTo(0.8, 1);
-  ctx.lineTo(0.8, 18.6);
-  ctx.quadraticCurveTo(0.8, 20.1, 2, 19.2);
-  ctx.lineTo(5.9, 15.5);
-  ctx.lineTo(9.1, 22.1);
-  ctx.quadraticCurveTo(9.6, 23, 10.6, 22.6);
-  ctx.lineTo(12.6, 21.7);
-  ctx.quadraticCurveTo(13.5, 21.2, 13, 20.2);
-  ctx.lineTo(9.9, 13.7);
-  ctx.lineTo(15.4, 13.2);
-  ctx.quadraticCurveTo(16.9, 13, 15.9, 11.9);
-  ctx.lineTo(2.2, 0.5);
-  ctx.quadraticCurveTo(0.8, -0.3, 0.8, 1);
-  ctx.closePath();
-}
-function drawCursor(ctx, layer, t) {
-  const cur = evalCursor(layer.waypoints, t);
-  const size = layer.size ?? 28;
-  const speed = Math.hypot(cur.vx, cur.vy);
-  const accent = layer.rippleColor ?? "#D3336A";
-  if (cur.clickAge !== null) {
-    const p = clamp(cur.clickAge / 0.6, 0, 1);
-    const e = applyEasing(p, "easeOutExpo");
-    ctx.save();
-    ctx.fillStyle = accent;
-    ctx.globalAlpha *= (1 - p) * 0.16;
-    ctx.beginPath();
-    ctx.arc(cur.clickX, cur.clickY, 6 + e * 24, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = Math.max(1, 2.6 * (1 - p));
-    ctx.globalAlpha = (1 - p) * 0.85;
-    ctx.beginPath();
-    ctx.arc(cur.clickX, cur.clickY, 7 + e * 30, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
-  if (cur.dragging) {
-    ctx.save();
-    ctx.fillStyle = accent;
-    ctx.globalAlpha *= 0.15;
-    ctx.beginPath();
-    ctx.arc(cur.x + 2, cur.y + 2, 17, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = accent;
-    ctx.globalAlpha = 0.55;
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.arc(cur.x + 2, cur.y + 2, 13, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
-  const lift = cur.pressed ? 0.35 : clamp(1 + speed * 45e-5, 1, 1.45);
-  const scale = size / 23 * (cur.pressed ? 0.86 : 1 + (lift - 1) * 0.08);
-  const tilt = clamp(cur.vx * 14e-5, -0.14, 0.14);
-  const bodyFill = layer.stroke ?? "#111113";
-  const haloStroke = layer.fill ?? "#FFFFFF";
-  if (cur.clickAge !== null && cur.clickAge < 0.38) {
-    const sp = clamp(cur.clickAge / 0.38, 0, 1);
-    const se = applyEasing(sp, "easeOutExpo");
-    ctx.save();
-    ctx.strokeStyle = accent;
-    ctx.lineCap = "round";
-    ctx.lineWidth = Math.max(1, 2.2 * (1 - sp));
-    ctx.globalAlpha *= (1 - sp) * 0.9;
-    for (let k = 0; k < 6; k++) {
-      const ang = k / 6 * Math.PI * 2 + 0.35;
-      const r0 = 10 + se * 14;
-      const r1 = 15 + se * 24;
-      ctx.beginPath();
-      ctx.moveTo(cur.clickX + Math.cos(ang) * r0, cur.clickY + Math.sin(ang) * r0);
-      ctx.lineTo(cur.clickX + Math.cos(ang) * r1, cur.clickY + Math.sin(ang) * r1);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-  if (speed > 240) {
-    const ux = cur.vx / speed;
-    const uy = cur.vy / speed;
-    const trailDist = Math.min(20, speed * 0.013);
-    for (const [step, alpha] of [
-      [1, 0.07],
-      [0.5, 0.14]
-    ]) {
-      ctx.save();
-      ctx.globalAlpha *= alpha;
-      ctx.translate(cur.x - ux * trailDist * step, cur.y - uy * trailDist * step);
-      ctx.rotate(tilt);
-      ctx.scale(scale, scale);
-      traceMacPointer(ctx);
-      ctx.fillStyle = bodyFill;
-      ctx.fill();
-      ctx.restore();
-    }
-  }
-  ctx.save();
-  ctx.translate(cur.x, cur.y);
-  ctx.rotate(tilt);
-  ctx.scale(scale, scale);
-  applyShadow(ctx, {
-    color: `rgba(15, 23, 42, ${cur.pressed ? 0.28 : 0.34})`,
-    blur: Math.round(12 * lift),
-    offsetX: Math.round(1.5 * lift),
-    offsetY: Math.round(5.5 * lift)
-  });
-  traceMacPointer(ctx);
-  ctx.strokeStyle = haloStroke;
-  ctx.lineWidth = 3.2;
-  ctx.lineJoin = "round";
-  ctx.lineCap = "round";
-  ctx.stroke();
-  clearShadow(ctx);
-  traceMacPointer(ctx);
-  ctx.fillStyle = bodyFill;
-  ctx.fill();
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
-  ctx.lineWidth = 0.7;
-  ctx.stroke();
-  ctx.restore();
-}
-function drawCallout(ctx, layer) {
-  const padX = 14;
-  const padY = 10;
-  const dotSpace = layer.accent ? 14 : 0;
-  ctx.font = fontString(14, 600, "sans");
-  const titleW = ctx.measureText(layer.text).width;
-  let subW = 0;
-  if (layer.subtext) {
-    ctx.font = fontString(12, 500, "sans");
-    subW = ctx.measureText(layer.subtext).width;
-  }
-  const w = Math.max(titleW, subW) + padX * 2 + dotSpace;
-  const h = layer.subtext ? padY * 2 + 34 : padY * 2 + 18;
-  ctx.save();
-  applyShadow(ctx, layer.shadow ?? { color: "rgba(15, 23, 42, 0.16)", blur: 20, offsetY: 8 });
-  ctx.fillStyle = layer.fill ?? "#18181B";
-  ctx.beginPath();
-  ctx.roundRect(0, 0, w, h, 12);
-  ctx.fill();
-  clearShadow(ctx);
-  if (layer.stroke) {
-    ctx.strokeStyle = layer.stroke;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-  }
-  const ptr = layer.pointer ?? "none";
-  if (ptr !== "none") {
-    ctx.fillStyle = layer.fill ?? "#18181B";
-    ctx.beginPath();
-    if (ptr === "left") {
-      ctx.moveTo(0, h * 0.5 - 6);
-      ctx.lineTo(-7, h * 0.5);
-      ctx.lineTo(0, h * 0.5 + 6);
-    } else if (ptr === "right") {
-      ctx.moveTo(w, h * 0.5 - 6);
-      ctx.lineTo(w + 7, h * 0.5);
-      ctx.lineTo(w, h * 0.5 + 6);
-    } else if (ptr === "top") {
-      ctx.moveTo(w * 0.5 - 6, 0);
-      ctx.lineTo(w * 0.5, -7);
-      ctx.lineTo(w * 0.5 + 6, 0);
-    } else if (ptr === "bottom") {
-      ctx.moveTo(w * 0.5 - 6, h);
-      ctx.lineTo(w * 0.5, h + 7);
-      ctx.lineTo(w * 0.5 + 6, h);
-    }
-    ctx.closePath();
-    ctx.fill();
-  }
-  if (layer.accent) {
-    ctx.fillStyle = layer.accent;
-    ctx.beginPath();
-    ctx.arc(padX + 4, padY + 9, 4, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.font = fontString(14, 600, "sans");
-  ctx.fillStyle = layer.color ?? "#FFFFFF";
-  ctx.textAlign = "left";
-  ctx.textBaseline = "top";
-  ctx.fillText(layer.text, padX + dotSpace, padY);
-  if (layer.subtext) {
-    ctx.font = fontString(12, 500, "sans");
-    ctx.fillStyle = layer.subColor ?? "#A1A1AA";
-    ctx.fillText(layer.subtext, padX + dotSpace, padY + 19);
-  }
-  ctx.restore();
-}
-function drawKeycap(ctx, layer, t) {
-  const pressed = clamp(evalAnimatable(layer.pressed, t, 0), 0, 1);
-  const dark = (layer.theme ?? "light") === "dark";
-  let cx = 0;
-  for (const key of layer.keys) {
-    ctx.font = fontString(14, 600, "mono");
-    const tw = ctx.measureText(key).width;
-    const kw = Math.max(34, tw + 22);
-    const kh = 34;
-    const dy = pressed * 2.5;
-    ctx.fillStyle = dark ? "#09090B" : "#D4D4D8";
-    ctx.beginPath();
-    ctx.roundRect(cx, 3, kw, kh, 8);
-    ctx.fill();
-    ctx.fillStyle = dark ? "#27272A" : "#FFFFFF";
-    ctx.strokeStyle = dark ? "#3F3F46" : "#E4E4E7";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.roundRect(cx, dy, kw, kh, 8);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = dark ? "#FAFAFA" : "#18181B";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(key, cx + kw * 0.5, dy + kh * 0.5 + 0.5);
-    cx += kw + 8;
-  }
-}
-function drawSourceFit(ctx, src, dx, dy, dw, dh, fit = "cover") {
-  const sw = "videoWidth" in src && src.videoWidth ? src.videoWidth : src.width;
-  const sh = "videoHeight" in src && src.videoHeight ? src.videoHeight : src.height;
-  if (!sw || !sh)
-    return;
-  const sRatio = sw / sh;
-  const dRatio = dw / dh;
-  let sx = 0;
-  let sy = 0;
-  let sWidth = sw;
-  let sHeight = sh;
-  if (fit === "cover") {
-    if (sRatio > dRatio) {
-      sWidth = sh * dRatio;
-      sx = (sw - sWidth) * 0.5;
-    } else {
-      sHeight = sw / dRatio;
-      sy = (sh - sHeight) * 0.5;
-    }
-    ctx.drawImage(src, sx, sy, sWidth, sHeight, dx, dy, dw, dh);
-  } else {
-    let rw = dw;
-    let rh = dh;
-    if (sRatio > dRatio) {
-      rh = dw / sRatio;
-    } else {
-      rw = dh * sRatio;
-    }
-    ctx.drawImage(src, dx + (dw - rw) * 0.5, dy + (dh - rh) * 0.5, rw, rh);
-  }
-}
-function resolveAsset(assets, assetId, mediaTimeSec) {
-  if (!assets)
-    return null;
-  if (assets.videoFrameAt) {
-    const dyn = assets.videoFrameAt(assetId, mediaTimeSec);
-    if (dyn)
-      return dyn;
-  }
-  return assets.images.get(assetId) ?? null;
-}
-function drawMedia(ctx, layer, t, assets) {
-  const r = layer.radius ?? 14;
-  const chromeH = layer.chromeTitle ? 34 : 0;
-  const totalH = layer.height + chromeH;
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(0, 0, layer.width, totalH, r);
-  applyShadow(ctx, layer.shadow);
-  ctx.fillStyle = layer.chromeTheme === "dark" ? "#18181B" : "#FFFFFF";
-  ctx.fill();
-  clearShadow(ctx);
-  ctx.clip();
-  if (chromeH > 0) {
-    const dark = layer.chromeTheme === "dark";
-    ctx.fillStyle = dark ? "#1F1F23" : "#F5F5F7";
-    ctx.fillRect(0, 0, layer.width, chromeH);
-    const dots = ["#FF5F56", "#FFBD2E", "#27C93F"];
-    for (let i = 0; i < 3; i++) {
-      ctx.fillStyle = dots[i];
-      ctx.beginPath();
-      ctx.arc(16 + i * 14, chromeH * 0.5, 4.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.font = fontString(12, 600, "sans");
-    ctx.fillStyle = dark ? "#A1A1AA" : "#52525B";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(layer.chromeTitle ?? "", layer.width * 0.5, chromeH * 0.5 + 0.5);
-    ctx.strokeStyle = dark ? "#27272A" : "#E4E4E7";
-    ctx.beginPath();
-    ctx.moveTo(0, chromeH);
-    ctx.lineTo(layer.width, chromeH);
-    ctx.stroke();
-  }
-  const localT = Math.max(0, t - (layer.from ?? 0));
-  const mediaT = (layer.mediaStart ?? 0) + localT * (layer.playbackRate ?? 1);
-  const src = resolveAsset(assets, layer.assetId, mediaT);
-  if (src) {
-    drawSourceFit(ctx, src, 0, chromeH, layer.width, layer.height, layer.fit ?? "cover");
-  } else {
-    ctx.fillStyle = "#F5F5F7";
-    ctx.fillRect(0, chromeH, layer.width, layer.height);
-    ctx.fillStyle = "#71717A";
-    ctx.font = fontString(14, 600, "mono");
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(`Asset: ${layer.assetId}`, layer.width * 0.5, chromeH + layer.height * 0.5);
-  }
-  ctx.restore();
-  if (layer.stroke) {
-    ctx.beginPath();
-    ctx.roundRect(0, 0, layer.width, totalH, r);
-    ctx.strokeStyle = layer.stroke;
-    ctx.lineWidth = layer.strokeWidth ?? 1.25;
-    ctx.stroke();
-  }
-}
-function drawWipe(ctx, layer, t, assets) {
-  const r = layer.radius ?? 16;
-  const split = clamp(evalAnimatable(layer.split, t, 0.5), 0, 1);
-  const divX = layer.width * split;
-  const localT = Math.max(0, t - (layer.from ?? 0));
-  const before = resolveAsset(assets, layer.beforeAssetId, localT);
-  const after = resolveAsset(assets, layer.afterAssetId, localT);
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(0, 0, layer.width, layer.height, r);
-  applyShadow(ctx, layer.shadow);
-  ctx.fillStyle = "#FFFFFF";
-  ctx.fill();
-  clearShadow(ctx);
-  ctx.clip();
-  if (after)
-    drawSourceFit(ctx, after, 0, 0, layer.width, layer.height, "cover");
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(0, 0, divX, layer.height);
-  ctx.clip();
-  if (before)
-    drawSourceFit(ctx, before, 0, 0, layer.width, layer.height, "cover");
-  ctx.restore();
-  const divColor = layer.dividerColor ?? "#18181B";
-  ctx.strokeStyle = divColor;
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  ctx.moveTo(divX, 0);
-  ctx.lineTo(divX, layer.height);
-  ctx.stroke();
-  ctx.fillStyle = divColor;
-  ctx.beginPath();
-  ctx.arc(divX, layer.height * 0.5, 16, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = "#FFFFFF";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(divX - 5, layer.height * 0.5 - 4);
-  ctx.lineTo(divX - 9, layer.height * 0.5);
-  ctx.lineTo(divX - 5, layer.height * 0.5 + 4);
-  ctx.moveTo(divX + 5, layer.height * 0.5 - 4);
-  ctx.lineTo(divX + 9, layer.height * 0.5);
-  ctx.lineTo(divX + 5, layer.height * 0.5 + 4);
-  ctx.stroke();
-  if (layer.beforeLabel && split > 0.16) {
-    drawCornerPill(ctx, 16, 16, layer.beforeLabel, "#18181B", "#FFFFFF");
-  }
-  if (layer.afterLabel && split < 0.84) {
-    ctx.font = fontString(12, 600, "sans");
-    const pw = ctx.measureText(layer.afterLabel).width + 22;
-    drawCornerPill(ctx, layer.width - pw - 16, 16, layer.afterLabel, "#FFD23F", "#2B1A10");
-  }
-  ctx.restore();
-  if (layer.stroke) {
-    ctx.beginPath();
-    ctx.roundRect(0, 0, layer.width, layer.height, r);
-    ctx.strokeStyle = layer.stroke;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-  }
-}
-function drawCornerPill(ctx, x, y, text, fill, color) {
-  ctx.save();
-  ctx.font = fontString(12, 600, "sans");
-  const w = ctx.measureText(text).width + 22;
-  const h = 26;
-  ctx.fillStyle = fill;
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, 8);
-  ctx.fill();
-  ctx.fillStyle = color;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(text, x + w * 0.5, y + h * 0.5 + 0.5);
-  ctx.restore();
-}
-function drawHtml(ctx, layer, assets) {
-  const key = htmlLayerCacheKey(layer);
-  const src = assets?.images.get(key) ?? null;
-  const r = layer.radius ?? 0;
-  ctx.save();
-  drawLayeredRoundedShadow(ctx, layer.width, layer.height, r, layer.shadow);
-  if (r > 0) {
-    ctx.beginPath();
-    ctx.roundRect(0, 0, layer.width, layer.height, r);
-    ctx.clip();
-  }
-  if (src) {
-    ctx.drawImage(src, 0, 0, layer.width, layer.height);
-  } else {
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fillRect(0, 0, layer.width, layer.height);
-  }
-  ctx.restore();
-}
-function measureChildExtent(layer, t) {
-  if ("width" in layer && "height" in layer) {
-    return {
-      w: evalAnimatable(layer.width, t, 0),
-      h: evalAnimatable(layer.height, t, 0)
-    };
-  }
-  if (layer.type === "circle") {
-    const d = evalAnimatable(layer.radius, t, 16) * 2;
-    return { w: d, h: d };
-  }
-  if (layer.type === "text") {
-    return { w: 220, h: layer.fontSize * (layer.lineHeight ?? 1.2) };
-  }
-  return { w: 120, h: 48 };
-}
-function hash01(n) {
-  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
-  return s - Math.floor(s);
-}
-function hexToRgba(hex, alpha) {
-  const a = clamp(alpha, 0, 1).toFixed(3);
-  if (!hex.startsWith("#"))
-    return hex;
-  const clean = hex.slice(1).trim();
-  if (clean.length === 3) {
-    const r = parseInt(clean[0] + clean[0], 16);
-    const g = parseInt(clean[1] + clean[1], 16);
-    const b = parseInt(clean[2] + clean[2], 16);
-    return `rgba(${r},${g},${b},${a})`;
-  }
-  if (clean.length >= 6) {
-    const r = parseInt(clean.slice(0, 2), 16);
-    const g = parseInt(clean.slice(2, 4), 16);
-    const b = parseInt(clean.slice(4, 6), 16);
-    return `rgba(${r},${g},${b},${a})`;
-  }
-  return `rgba(255,210,63,${a})`;
-}
-function drawParticles(ctx, layer, t) {
-  const count = clamp(Math.round(layer.count ?? 48), 1, 260);
-  const spreadX = layer.spreadX ?? 120;
-  const spreadY = layer.spreadY ?? 40;
-  const seed = (layer.seed ?? 1) * 97.31;
-  const preset = layer.preset;
-  const baseAlpha = ctx.globalAlpha;
-  ctx.save();
-  if (preset === "fire" || preset === "embers" || preset === "aura" || preset === "spores") {
-    ctx.globalCompositeOperation = "lighter";
-  }
-  for (let i = 0; i < count; i++) {
-    const h0 = hash01(seed + i * 13.7);
-    const h1 = hash01(seed + i * 29.3 + 5.1);
-    const h2 = hash01(seed + i * 47.9 + 11.7);
-    const h3 = hash01(seed + i * 71.1 + 19.3);
-    if (preset === "fire") {
-      const lifeDur = (layer.lifetime ?? 0.95) * (0.65 + h2 * 0.7);
-      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
-      const spd = (layer.speed ?? 125) * (0.75 + h1 * 0.55);
-      const wind = layer.windX ?? 8;
-      const sway = Math.sin(t * (7 + h3 * 6) + i * 2.1) * (6 + life * 16);
-      const px = (h1 - 0.5) * spreadX * (1 - life * 0.55) + sway + wind * life * lifeDur;
-      const py = (h2 - 0.5) * spreadY * 0.4 - life * spd * lifeDur;
-      const sz = (layer.size ?? 12) * (0.65 + h3 * 0.75) * (1 - life * 0.72);
-      const alpha = Math.sin(Math.min(1, life * 4.5) * Math.PI * 0.5) * (1 - life) * (1 - life * 0.35);
-      if (sz < 0.8 || alpha < 0.01)
-        continue;
-      const coreCol = life < 0.28 ? "#FFF7C4" : life < 0.62 ? layer.color ?? "#FF9B26" : layer.colorEnd ?? "#DC2626";
-      const g = ctx.createRadialGradient(px, py, 0, px, py, sz * 1.45);
-      g.addColorStop(0, hexToRgba(coreCol, alpha * 0.92));
-      g.addColorStop(0.55, hexToRgba(layer.color ?? "#FF7B1A", alpha * 0.48));
-      g.addColorStop(1, "rgba(220,38,38,0)");
-      ctx.globalAlpha = baseAlpha;
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.ellipse(px, py, sz * 1.05, sz * 1.65, sway * 0.012, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (preset === "smoke") {
-      const lifeDur = (layer.lifetime ?? 2.8) * (0.7 + h2 * 0.6);
-      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
-      const spd = (layer.speed ?? 58) * (0.7 + h1 * 0.6);
-      const wind = layer.windX ?? 26;
-      const curl = Math.sin(t * (1.8 + h3 * 1.6) + i * 1.7) * (10 + life * 24);
-      const px = (h1 - 0.5) * spreadX + curl + wind * life * lifeDur;
-      const py = (h2 - 0.5) * spreadY - life * spd * lifeDur;
-      const sz = (layer.size ?? 20) * (0.7 + h3 * 0.7) * (0.65 + life * 2.1);
-      const fadeIn = clamp(life * 4, 0, 1);
-      const fadeOut = clamp((1 - life) * 1.4, 0, 1);
-      const alpha = fadeIn * fadeOut * 0.28;
-      if (alpha < 6e-3)
-        continue;
-      const col = layer.color ?? "#2D242E";
-      const g = ctx.createRadialGradient(px, py, 0, px, py, sz);
-      g.addColorStop(0, hexToRgba(col, alpha));
-      g.addColorStop(0.6, hexToRgba(col, alpha * 0.45));
-      g.addColorStop(1, hexToRgba(col, 0));
-      ctx.globalAlpha = baseAlpha;
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(px, py, sz, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (preset === "embers") {
-      const lifeDur = (layer.lifetime ?? 2.2) * (0.6 + h2 * 0.85);
-      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
-      const spd = (layer.speed ?? 155) * (0.65 + h1 * 0.85);
-      const wind = (layer.windX ?? 42) * (0.5 + h3);
-      const swirl = Math.sin(t * (3.5 + h3 * 4.5) + i * 2.9) * (18 + life * 34);
-      const px = (h1 - 0.5) * spreadX + swirl + wind * life * lifeDur;
-      const py = (h2 - 0.5) * spreadY - life * spd * lifeDur;
-      const prevLife = Math.max(0, life - 0.032);
-      const prevSwirl = Math.sin((t - 0.032 * lifeDur) * (3.5 + h3 * 4.5) + i * 2.9) * (18 + prevLife * 34);
-      const ppx = (h1 - 0.5) * spreadX + prevSwirl + wind * prevLife * lifeDur;
-      const ppy = (h2 - 0.5) * spreadY - prevLife * spd * lifeDur;
-      const flicker = 0.65 + 0.35 * Math.sin(t * (16 + h2 * 14) + i);
-      const alpha = clamp(life * 6, 0, 1) * (1 - life) * flicker;
-      if (alpha < 0.02)
-        continue;
-      const r = (layer.size ?? 3.6) * (0.55 + h3 * 0.85) * (1 - life * 0.45);
-      ctx.globalAlpha = baseAlpha * alpha;
-      ctx.strokeStyle = h3 > 0.55 ? layer.color ?? "#FFD23F" : layer.colorEnd ?? "#FF6B2B";
-      ctx.lineWidth = Math.max(1.2, r * 0.9);
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.moveTo(ppx, ppy);
-      ctx.lineTo(px, py);
-      ctx.stroke();
-      ctx.fillStyle = "#FFF8DC";
-      ctx.beginPath();
-      ctx.arc(px, py, Math.max(1, r * 0.62), 0, Math.PI * 2);
-      ctx.fill();
-    } else if (preset === "spores") {
-      const lifeDur = (layer.lifetime ?? 4.8) * (0.7 + h2 * 0.7);
-      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
-      const spd = (layer.speed ?? 38) * (0.5 + h1 * 0.9);
-      const wind = layer.windX ?? 24;
-      const drift = Math.sin(t * (1.2 + h3 * 1.4) + i * 3.1) * 28;
-      const px = (h1 - 0.5) * spreadX + drift + wind * life * lifeDur;
-      const py = (h2 - 0.5) * spreadY - life * spd * lifeDur;
-      const twinkle = 0.4 + 0.6 * Math.pow(0.5 + 0.5 * Math.sin(t * (2.6 + h2 * 3.4) + i * 1.9), 2);
-      const env = Math.sin(life * Math.PI);
-      const alpha = env * twinkle * 0.92;
-      if (alpha < 0.02)
-        continue;
-      const r = (layer.size ?? 3.8) * (0.55 + h3 * 0.9);
-      const col = h3 > 0.45 ? layer.color ?? "#FFE8A3" : layer.colorEnd ?? "#FFD23F";
-      const g = ctx.createRadialGradient(px, py, 0, px, py, r * 2.6);
-      g.addColorStop(0, hexToRgba("#FFFFFF", alpha));
-      g.addColorStop(0.35, hexToRgba(col, alpha * 0.85));
-      g.addColorStop(1, hexToRgba(col, 0));
-      ctx.globalAlpha = baseAlpha;
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(px, py, r * 2.6, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (preset === "aura") {
-      const lifeDur = (layer.lifetime ?? 1.1) * (0.55 + h2 * 0.75);
-      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
-      const spd = (layer.speed ?? 340) * (0.7 + h1 * 0.7);
-      const sway = Math.sin(t * (9 + h3 * 8) + i * 2.3) * 14;
-      const px = (h1 - 0.5) * spreadX + sway;
-      const py = (h2 - 0.5) * spreadY - life * spd * lifeDur;
-      const len = (layer.size ?? 24) * (0.7 + h3 * 1.4) * (1 - life * 0.4);
-      const alpha = clamp(life * 5, 0, 1) * (1 - life) * 0.9;
-      if (alpha < 0.02)
-        continue;
-      const col = h3 > 0.42 ? layer.color ?? "#38BDF8" : layer.colorEnd ?? "#818CF8";
-      ctx.globalAlpha = baseAlpha * alpha;
-      ctx.strokeStyle = col;
-      ctx.lineWidth = Math.max(1.6, 1.5 + h2 * 2.8);
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.moveTo(px, py + len);
-      ctx.lineTo(px + sway * 0.14, py - len * 0.35);
-      ctx.stroke();
-      ctx.fillStyle = "#E0F2FE";
-      ctx.beginPath();
-      ctx.arc(px + sway * 0.14, py - len * 0.35, 2 + h2 * 1.8, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (preset === "snow") {
-      const lifeDur = (layer.lifetime ?? 4.2) * (0.65 + h2 * 0.75);
-      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
-      const spd = (layer.speed ?? 125) * (0.6 + h1 * 0.9);
-      const wind = layer.windX ?? -72;
-      const flutter = Math.sin(t * (2.2 + h3 * 2.4) + i * 2.7) * 18;
-      const px = (h1 - 0.5) * spreadX + flutter + wind * life * lifeDur;
-      const py = (h2 - 0.5) * spreadY + life * spd * lifeDur;
-      const r = (layer.size ?? 3.2) * (0.45 + h3 * 0.95);
-      const alpha = Math.sin(life * Math.PI) * (0.45 + h2 * 0.5);
-      if (alpha < 0.02)
-        continue;
-      ctx.globalAlpha = baseAlpha * alpha;
-      ctx.fillStyle = layer.color ?? "#F1F5F9";
-      ctx.beginPath();
-      ctx.arc(px, py, r, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (preset === "rain") {
-      const lifeDur = (layer.lifetime ?? 0.75) * (0.65 + h2 * 0.65);
-      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
-      const spd = (layer.speed ?? 680) * (0.8 + h1 * 0.4);
-      const wind = layer.windX ?? -160;
-      const px = (h1 - 0.5) * spreadX + wind * life * lifeDur;
-      const py = (h2 - 0.5) * spreadY + life * spd * lifeDur;
-      const len = (layer.size ?? 26) * (0.7 + h3 * 0.7);
-      const alpha = Math.sin(life * Math.PI) * 0.55;
-      if (alpha < 0.02)
-        continue;
-      ctx.globalAlpha = baseAlpha * alpha;
-      ctx.strokeStyle = layer.color ?? "#BAE6FD";
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.moveTo(px, py);
-      ctx.lineTo(px + wind / Math.max(1, spd) * len, py + len);
-      ctx.stroke();
-    }
-  }
-  ctx.restore();
-}
-function drawLight(ctx, layer, t) {
-  const kind = layer.kind;
-  const intensity = clamp(layer.intensity ?? 0.55, 0, 1);
-  const speed = layer.speed ?? 1;
-  const seed = (layer.seed ?? 1) * 3.7;
-  const baseAlpha = ctx.globalAlpha;
-  ctx.save();
-  if (kind === "torch") {
-    const flicker = 0.82 + 0.13 * Math.sin(t * 10.5 * speed + seed) + 0.07 * Math.sin(t * 23.1 * speed + seed * 2.3) + 0.05 * Math.cos(t * 15.7 * speed - seed);
-    const r = (layer.radius ?? 190) * (0.92 + 0.12 * flicker);
-    const col = layer.color ?? "#FF9A2E";
-    ctx.globalCompositeOperation = "lighter";
-    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
-    g.addColorStop(0, hexToRgba("#FFF4C4", intensity * flicker * 0.55));
-    g.addColorStop(0.32, hexToRgba(col, intensity * flicker * 0.34));
-    g.addColorStop(0.7, hexToRgba(col, intensity * flicker * 0.1));
-    g.addColorStop(1, hexToRgba(col, 0));
-    ctx.globalAlpha = baseAlpha;
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(0, 0, r, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (kind === "beam") {
-    const baseAngle = (layer.angle ?? 125) * Math.PI / 180;
-    const swayRad = (layer.sway ?? 8) * Math.PI / 180 * Math.sin(t * 0.85 * speed + seed);
-    const pulse = 0.84 + 0.16 * Math.sin(t * 1.45 * speed + seed * 1.7);
-    const halfW = (layer.radius ?? 260) * 0.5;
-    const len = layer.length ?? 720;
-    const col = layer.color ?? "#FFE8A3";
-    ctx.globalCompositeOperation = "lighter";
-    ctx.rotate(baseAngle + swayRad);
-    const g = ctx.createLinearGradient(0, 0, len, 0);
-    g.addColorStop(0, hexToRgba("#FFFFFF", intensity * pulse * 0.45));
-    g.addColorStop(0.22, hexToRgba(col, intensity * pulse * 0.34));
-    g.addColorStop(0.75, hexToRgba(col, intensity * pulse * 0.1));
-    g.addColorStop(1, hexToRgba(col, 0));
-    ctx.globalAlpha = baseAlpha;
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.moveTo(0, -halfW * 0.28);
-    ctx.lineTo(len, -halfW);
-    ctx.lineTo(len, halfW);
-    ctx.lineTo(0, halfW * 0.28);
-    ctx.closePath();
-    ctx.fill();
-  } else if (kind === "shadow") {
-    const travel = (layer.sway ?? 280) * Math.sin(t * 0.55 * speed + seed);
-    const driftY = Math.cos(t * 0.35 * speed + seed) * 28;
-    const rx = layer.radius ?? 380;
-    const ry = rx * 0.58;
-    const col = layer.color ?? "#05040A";
-    ctx.translate(travel, driftY);
-    const g = ctx.createRadialGradient(0, 0, rx * 0.12, 0, 0, rx);
-    g.addColorStop(0, hexToRgba(col, intensity * 0.62));
-    g.addColorStop(0.55, hexToRgba(col, intensity * 0.3));
-    g.addColorStop(1, hexToRgba(col, 0));
-    ctx.globalAlpha = baseAlpha;
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, rx, ry, -0.22, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-}
-function drawGroup(ctx, layer, t, sceneW, sceneH, assets) {
-  const stagger = layer.staggerDelay ?? 0;
-  for (let i = 0; i < layer.children.length; i++) {
-    const child = layer.children[i];
-    const shiftedT = stagger > 0 ? t - i * stagger : t;
-    drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets);
-  }
-}
-function drawStack(ctx, layer, t, sceneW, sceneH, assets) {
-  const dir = layer.direction ?? "column";
-  const gap = layer.gap ?? 16;
-  const pad = layer.padding ?? 0;
-  const stagger = layer.staggerDelay ?? 0;
-  let offset = pad;
-  for (let i = 0; i < layer.children.length; i++) {
-    const child = layer.children[i];
-    const shiftedT = stagger > 0 ? t - i * stagger : t;
-    const ext = measureChildExtent(child, shiftedT);
-    ctx.save();
-    if (dir === "row")
-      ctx.translate(offset, pad);
-    else
-      ctx.translate(pad, offset);
-    drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets);
-    ctx.restore();
-    offset += (dir === "row" ? ext.w : ext.h) + gap;
-  }
-}
-function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets) {
-  const from = layer.from ?? 0;
-  const to = layer.to ?? Number.POSITIVE_INFINITY;
-  if (t < from || t > to)
-    return;
-  const opacity = clamp(evalAnimatable(layer.opacity, t, 1), 0, 1);
-  if (opacity <= 2e-3)
-    return;
-  const x = evalAnimatable(layer.x, t, 0);
-  const y = evalAnimatable(layer.y, t, 0);
-  const s = evalAnimatable(layer.scale, t, 1);
-  const sx = layer.scaleX !== void 0 ? evalAnimatable(layer.scaleX, t, 1) : s;
-  const sy = layer.scaleY !== void 0 ? evalAnimatable(layer.scaleY, t, 1) : s;
-  const rot = evalAnimatable(layer.rotate, t, 0);
-  ctx.save();
-  ctx.globalAlpha = opacity;
-  ctx.translate(x, y);
-  if (rot !== 0)
-    ctx.rotate(rot * Math.PI / 180);
-  if (sx !== 1 || sy !== 1)
-    ctx.scale(sx, sy);
-  if (layer.reveal !== void 0) {
-    const rev = clamp(evalAnimatable(layer.reveal, t, 1), 0, 1);
-    if (rev <= 1e-3) {
-      ctx.restore();
-      return;
-    }
-    if (rev < 0.999) {
-      const rw = "width" in layer && typeof layer.width === "number" ? layer.width : sceneW;
-      const rh = "height" in layer && typeof layer.height === "number" ? layer.height : sceneH;
-      const dir = layer.revealDirection ?? "up";
-      ctx.beginPath();
-      if (dir === "up")
-        ctx.rect(-100, rh * (1 - rev), rw + 200, rh * rev + 100);
-      else if (dir === "down")
-        ctx.rect(-100, -100, rw + 200, rh * rev + 100);
-      else if (dir === "left")
-        ctx.rect(rw * (1 - rev), -100, rw * rev + 100, rh + 200);
-      else
-        ctx.rect(-100, -100, rw * rev + 100, rh + 200);
-      ctx.clip();
-    }
-  }
-  switch (layer.type) {
-    case "grid":
-      drawGrid(ctx, layer, sceneW, sceneH);
-      break;
-    case "card":
-    case "rect":
-      drawCardOrRect(ctx, layer, t);
-      break;
-    case "circle":
-      drawCircle(ctx, layer, t);
-      break;
-    case "text":
-      drawText(ctx, layer, t);
-      break;
-    case "counter":
-      drawCounter(ctx, layer, t);
-      break;
-    case "badge":
-      drawBadge(ctx, layer);
-      break;
-    case "path":
-      drawPath(ctx, layer, t);
-      break;
-    case "sparkline":
-      drawSparkline(ctx, layer, t);
-      break;
-    case "barChart":
-      drawBarChart(ctx, layer, t);
-      break;
-    case "progressRing":
-      drawProgressRing(ctx, layer, t);
-      break;
-    case "code":
-      drawCode(ctx, layer, t);
-      break;
-    case "cursor":
-      drawCursor(ctx, layer, t);
-      break;
-    case "callout":
-      drawCallout(ctx, layer);
-      break;
-    case "keycap":
-      drawKeycap(ctx, layer, t);
-      break;
-    case "media":
-      drawMedia(ctx, layer, t, assets);
-      break;
-    case "wipe":
-      drawWipe(ctx, layer, t, assets);
-      break;
-    case "html":
-      drawHtml(ctx, layer, assets);
-      break;
-    case "particles":
-      drawParticles(ctx, layer, t);
-      break;
-    case "light":
-      drawLight(ctx, layer, t);
-      break;
-    case "group":
-      drawGroup(ctx, layer, t, sceneW, sceneH, assets);
-      break;
-    case "stack":
-      drawStack(ctx, layer, t, sceneW, sceneH, assets);
-      break;
-  }
-  ctx.restore();
-}
-function hasVisibleFixedLayers(scene, tSec) {
-  const t = clamp(tSec, 0, scene.duration);
-  for (const layer of scene.layers) {
-    if (!layer.fixed)
-      continue;
-    const from = layer.from ?? 0;
-    const to = layer.to ?? Number.POSITIVE_INFINITY;
-    if (t >= from && t <= to)
-      return true;
-  }
-  return false;
-}
-function renderScene2D(ctx, scene, tSec, assets, pixelScale = 1, layerFilter = "all") {
-  const t = clamp(tSec, 0, scene.duration);
-  const cam = evalCamera(scene, t);
-  ctx.save();
-  ctx.setTransform(pixelScale, 0, 0, pixelScale, 0, 0);
-  if (layerFilter === "fixed") {
-    ctx.clearRect(0, 0, scene.width, scene.height);
-    for (const layer of scene.layers) {
-      if (layer.fixed) {
-        drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets);
-      }
-    }
-    ctx.restore();
-    return cam;
-  }
-  ctx.fillStyle = scene.background;
-  ctx.fillRect(0, 0, scene.width, scene.height);
-  ctx.save();
-  ctx.translate(scene.width * 0.5, scene.height * 0.5);
-  ctx.scale(cam.zoom, cam.zoom);
-  if (cam.rotate !== 0)
-    ctx.rotate(cam.rotate * Math.PI / 180);
-  ctx.translate(-cam.x, -cam.y);
-  for (const layer of scene.layers) {
-    if (!layer.fixed) {
-      drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets);
-    }
-  }
-  ctx.restore();
-  if (layerFilter === "all") {
-    for (const layer of scene.layers) {
-      if (layer.fixed) {
-        drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets);
-      }
-    }
-  }
-  ctx.restore();
-  return cam;
 }
 
 // dist/webgpu.js
@@ -4905,6 +3403,37 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 `
 );
+var FG_BLIT_WGSL = (
+  /* wgsl */
+  `
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var fgTex: texture_2d<f32>;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_fg(@builtin(vertex_index) idx: u32) -> VsOut {
+  var positions = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let p = positions[idx];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
+  return out;
+}
+
+@fragment
+fn fs_fg(inp: VsOut) -> @location(0) vec4<f32> {
+  return textureSampleLevel(fgTex, samp, inp.uv, 0.0);
+}
+`
+);
 var sharedGpuPromise = null;
 async function getSharedGpuContext() {
   if (typeof navigator === "undefined")
@@ -4931,6 +3460,25 @@ async function getSharedGpuContext() {
           },
           primitive: { topology: "triangle-list" }
         });
+        const fgModule = device.createShaderModule({ code: FG_BLIT_WGSL });
+        const fgBlitPipeline = device.createRenderPipeline({
+          layout: "auto",
+          vertex: { module: fgModule, entryPoint: "vs_fg" },
+          fragment: {
+            module: fgModule,
+            entryPoint: "fs_fg",
+            targets: [
+              {
+                format: "rgba8unorm",
+                blend: {
+                  color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+                  alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
+                }
+              }
+            ]
+          },
+          primitive: { topology: "triangle-list" }
+        });
         const sampler = device.createSampler({
           magFilter: "linear",
           minFilter: "linear",
@@ -4947,7 +3495,7 @@ async function getSharedGpuContext() {
         device.lost?.then(() => {
           sharedGpuPromise = null;
         });
-        return { device, pipeline, sampler, emptyHudView, format };
+        return { device, pipeline, fgBlitPipeline, sampler, emptyHudView, format };
       } catch {
         sharedGpuPromise = null;
         return null;
@@ -4964,11 +3512,17 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
   device;
   context;
   pipeline;
+  fgBlitPipeline;
   sampler;
   emptyHudView;
   uniformBuffer;
   uniformData = new Float32Array(40);
   srcTexture = null;
+  srcView = null;
+  fgTexture = null;
+  fgBindGroup = null;
+  fgWidth = 0;
+  fgHeight = 0;
   hudTexture = null;
   hudView = null;
   boundHudView = null;
@@ -4981,15 +3535,19 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
   outHeight = 0;
   format;
   canvas;
-  constructor(canvas, device, context, pipeline, sampler, emptyHudView, uniformBuffer, format) {
+  constructor(canvas, device, context, pipeline, fgBlitPipeline, sampler, emptyHudView, uniformBuffer, format) {
     this.canvas = canvas;
     this.device = device;
     this.context = context;
     this.pipeline = pipeline;
+    this.fgBlitPipeline = fgBlitPipeline;
     this.sampler = sampler;
     this.emptyHudView = emptyHudView;
     this.uniformBuffer = uniformBuffer;
     this.format = format;
+  }
+  getDevice() {
+    return this.device;
   }
   static async create(canvas) {
     const shared = await getSharedGpuContext();
@@ -5009,12 +3567,12 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
         size: 160,
         usage: 64 | 8
       });
-      return new _WebGPUPostProcessor(canvas, shared.device, context, shared.pipeline, shared.sampler, shared.emptyHudView, uniformBuffer, shared.format);
+      return new _WebGPUPostProcessor(canvas, shared.device, context, shared.pipeline, shared.fgBlitPipeline, shared.sampler, shared.emptyHudView, uniformBuffer, shared.format);
     } catch {
       return null;
     }
   }
-  ensureBuffers(srcW, srcH, outW, outH, hudW, hudH) {
+  ensureBuffers(srcW, srcH, outW, outH, hudW, hudH, fgW, fgH) {
     if (this.outWidth !== outW || this.outHeight !== outH || this.canvas.width !== outW || this.canvas.height !== outH) {
       this.canvas.width = outW;
       this.canvas.height = outH;
@@ -5036,9 +3594,30 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
         format: "rgba8unorm",
         usage: 4 | 2 | 16
       });
+      this.srcView = this.srcTexture.createView();
       this.texWidth = srcW;
       this.texHeight = srcH;
       needBindGroup = true;
+    }
+    if (fgW > 0 && fgH > 0) {
+      if (!this.fgTexture || this.fgWidth !== fgW || this.fgHeight !== fgH) {
+        if (this.fgTexture)
+          this.fgTexture.destroy();
+        this.fgTexture = this.device.createTexture({
+          size: [fgW, fgH, 1],
+          format: "rgba8unorm",
+          usage: 4 | 2 | 16
+        });
+        this.fgBindGroup = this.device.createBindGroup({
+          layout: this.fgBlitPipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: this.sampler },
+            { binding: 1, resource: this.fgTexture.createView() }
+          ]
+        });
+        this.fgWidth = fgW;
+        this.fgHeight = fgH;
+      }
     }
     let activeHudView = this.emptyHudView;
     if (hudW > 0 && hudH > 0) {
@@ -5066,14 +3645,14 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
         layout: this.pipeline.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: this.sampler },
-          { binding: 1, resource: this.srcTexture.createView() },
+          { binding: 1, resource: this.srcView },
           { binding: 2, resource: { buffer: this.uniformBuffer } },
           { binding: 3, resource: activeHudView }
         ]
       });
     }
   }
-  render(sourceCanvas, uniforms, targetWidth, targetHeight, hudCanvas) {
+  render(sourceCanvas, uniforms, targetWidth, targetHeight, hudCanvas, overlay) {
     const srcW = sourceCanvas.width;
     const srcH = sourceCanvas.height;
     if (srcW === 0 || srcH === 0)
@@ -5082,8 +3661,14 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
     const outH = targetHeight && targetHeight > 0 ? targetHeight : srcH;
     const hudW = hudCanvas && hudCanvas.width > 0 ? hudCanvas.width : 0;
     const hudH = hudCanvas && hudCanvas.height > 0 ? hudCanvas.height : 0;
-    this.ensureBuffers(srcW, srcH, outW, outH, hudW, hudH);
+    const fgCanvas = overlay?.fgCanvas ?? null;
+    const fgW = fgCanvas && fgCanvas.width > 0 ? fgCanvas.width : 0;
+    const fgH = fgCanvas && fgCanvas.height > 0 ? fgCanvas.height : 0;
+    this.ensureBuffers(srcW, srcH, outW, outH, hudW, hudH, fgW, fgH);
     this.device.queue.copyExternalImageToTexture({ source: sourceCanvas }, { texture: this.srcTexture }, [srcW, srcH]);
+    if (fgCanvas && fgW > 0 && fgH > 0) {
+      this.device.queue.copyExternalImageToTexture({ source: fgCanvas }, { texture: this.fgTexture, premultipliedAlpha: true }, [fgW, fgH]);
+    }
     if (hudCanvas && hudW > 0 && hudH > 0) {
       this.device.queue.copyExternalImageToTexture({ source: hudCanvas }, { texture: this.hudTexture, premultipliedAlpha: true }, [hudW, hudH]);
     }
@@ -5130,6 +3715,24 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
     d[39] = uniforms.halationTint;
     this.device.queue.writeBuffer(this.uniformBuffer, 0, d);
     const encoder = this.device.createCommandEncoder();
+    if (overlay?.encodeBeforeOptical) {
+      overlay.encodeBeforeOptical(encoder, this.srcView, srcW, srcH);
+    }
+    if (fgCanvas && fgW > 0 && fgH > 0 && this.fgBindGroup) {
+      const fgPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: this.srcView,
+            loadOp: "load",
+            storeOp: "store"
+          }
+        ]
+      });
+      fgPass.setPipeline(this.fgBlitPipeline);
+      fgPass.setBindGroup(0, this.fgBindGroup);
+      fgPass.draw(3, 1, 0, 0);
+      fgPass.end();
+    }
     const pass = encoder.beginRenderPass({
       colorAttachments: [
         {
@@ -5150,6 +3753,10 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
     try {
       this.srcTexture?.destroy();
       this.srcTexture = null;
+      this.srcView = null;
+      this.fgTexture?.destroy();
+      this.fgTexture = null;
+      this.fgBindGroup = null;
       this.hudTexture?.destroy();
       this.hudTexture = null;
       this.hudView = null;
@@ -5161,6 +3768,4530 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
     }
   }
 };
+
+// dist/gpuParticlesSampler.js
+var GPU_PARTICLE_FIXED_DT = 1 / 120;
+var GPU_PARTICLE_TARGET_FLOATS = 8;
+var GPU_PARTICLE_SHAPE_INDEX = {
+  spark: 0,
+  dot: 1,
+  soft: 2,
+  tri: 3,
+  square: 4,
+  diamond: 5,
+  ring: 6,
+  cross: 7
+};
+var GPU_PARTICLE_COLOR_MODE_INDEX = {
+  palette: 0,
+  source: 1,
+  velocity: 2
+};
+var GPU_PARTICLE_POINTER_MODE_INDEX = {
+  repel: 0,
+  attract: 1,
+  vortex: 2,
+  swirl: 3
+};
+var GPU_PARTICLE_TARGET_KIND_INDEX = {
+  field: 0,
+  vortex: 1,
+  ring: 2,
+  figure8: 3,
+  text: 4,
+  image: 5,
+  html: 6
+};
+var FONT_STACKS = {
+  sans: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif',
+  rounded: 'ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif',
+  mono: 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace'
+};
+var GPU_PARTICLE_PRESETS = {
+  shards: {
+    count: 1e5,
+    shape: "spark",
+    shardRatio: 0.012,
+    shardShapes: ["tri", "square", "diamond", "ring"],
+    blend: "additive",
+    curlStrength: 520,
+    curlScale: 22e-4,
+    vortex: 260,
+    repellerRadius: 110,
+    repellerStrength: 1400,
+    gravity: 0,
+    drag: 2.4,
+    size: 1.6,
+    shardSize: 8,
+    stretch: 2.8,
+    shardStroke: 0.14,
+    exposure: 1.15,
+    springStiffness: 28,
+    springDamping: 0.78,
+    turbulence: 14,
+    burstImpulse: 680,
+    palette: ["#FF8A2B", "#FF3D6E", "#FFD166", "#FFF2D6"],
+    shardPalette: ["#38BDF8", "#34D399", "#F472B6", "#FACC15"]
+  },
+  vortex: {
+    count: 9e4,
+    shape: "spark",
+    shardRatio: 0.015,
+    shardShapes: ["tri", "square", "diamond", "ring"],
+    blend: "additive",
+    curlStrength: 380,
+    curlScale: 28e-4,
+    vortex: 420,
+    repellerRadius: 90,
+    repellerStrength: 1200,
+    gravity: 0,
+    drag: 2.1,
+    size: 1.8,
+    shardSize: 7,
+    stretch: 3.2,
+    shardStroke: 0.14,
+    exposure: 1.15,
+    springStiffness: 28,
+    springDamping: 0.78,
+    turbulence: 12,
+    burstImpulse: 620,
+    palette: ["#06B6D4", "#3B82F6", "#818CF8", "#E0F2FE"],
+    shardPalette: ["#FDE047", "#F472B6"]
+  },
+  nebula: {
+    count: 1e5,
+    shape: "soft",
+    shardRatio: 0,
+    shardShapes: ["tri", "square", "diamond", "ring"],
+    blend: "additive",
+    curlStrength: 460,
+    curlScale: 25e-4,
+    vortex: 90,
+    repellerRadius: 0,
+    repellerStrength: 0,
+    gravity: 0,
+    drag: 1.8,
+    size: 2.6,
+    shardSize: 6,
+    stretch: 1.2,
+    shardStroke: 0.14,
+    exposure: 1.15,
+    springStiffness: 28,
+    springDamping: 0.78,
+    turbulence: 10,
+    burstImpulse: 560,
+    palette: ["#6366F1", "#A855F7", "#EC4899", "#FDE68A"],
+    shardPalette: ["#38BDF8", "#FDE68A"]
+  },
+  fireworks: {
+    count: 7e4,
+    shape: "spark",
+    shardRatio: 0.02,
+    shardShapes: ["tri", "diamond", "ring", "cross"],
+    blend: "additive",
+    curlStrength: 180,
+    curlScale: 3e-3,
+    vortex: 0,
+    repellerRadius: 0,
+    repellerStrength: 0,
+    gravity: 220,
+    drag: 1.4,
+    size: 2,
+    shardSize: 6.5,
+    stretch: 3.6,
+    shardStroke: 0.14,
+    exposure: 1.2,
+    springStiffness: 28,
+    springDamping: 0.78,
+    turbulence: 16,
+    burstImpulse: 950,
+    palette: ["#FACC15", "#FB7185", "#38BDF8", "#FFFFFF"],
+    shardPalette: ["#FACC15", "#FFFFFF"]
+  },
+  swarm: {
+    count: 8e4,
+    shape: "dot",
+    shardRatio: 0.01,
+    shardShapes: ["tri", "square", "diamond", "ring"],
+    blend: "additive",
+    curlStrength: 640,
+    curlScale: 32e-4,
+    vortex: 120,
+    repellerRadius: 40,
+    repellerStrength: 600,
+    gravity: 0,
+    drag: 3.2,
+    size: 1.9,
+    shardSize: 6,
+    stretch: 1.6,
+    shardStroke: 0.14,
+    exposure: 1.15,
+    springStiffness: 28,
+    springDamping: 0.78,
+    turbulence: 18,
+    burstImpulse: 600,
+    palette: ["#10B981", "#22D3EE", "#A3E635", "#ECFEFF"],
+    shardPalette: ["#FACC15", "#22D3EE"]
+  },
+  dissolve: {
+    count: 9e4,
+    shape: "dot",
+    shardRatio: 8e-3,
+    shardShapes: ["square", "diamond", "ring", "cross"],
+    blend: "alpha",
+    curlStrength: 340,
+    curlScale: 28e-4,
+    vortex: 60,
+    repellerRadius: 0,
+    repellerStrength: 0,
+    gravity: 0,
+    drag: 2.8,
+    size: 2,
+    shardSize: 5.5,
+    stretch: 0.8,
+    shardStroke: 0.15,
+    exposure: 1,
+    springStiffness: 34,
+    springDamping: 0.84,
+    turbulence: 10,
+    burstImpulse: 540,
+    palette: ["#18181B", "#52525B", "#3B82F6", "#F59E0B"],
+    shardPalette: ["#D3336A", "#18181B"]
+  }
+};
+function resolveGpuParticlesConfig(layer, sceneWidth = 1280, sceneHeight = 720) {
+  const preset = layer.preset && layer.preset in GPU_PARTICLE_PRESETS ? layer.preset : "shards";
+  const base = GPU_PARTICLE_PRESETS[preset];
+  const width = Math.max(64, Math.round(layer.width ?? sceneWidth));
+  const height = Math.max(64, Math.round(layer.height ?? sceneHeight));
+  const count = Math.round(clamp(layer.count ?? base.count, 64, 25e4));
+  const shape = layer.shape && layer.shape in GPU_PARTICLE_SHAPE_INDEX ? layer.shape : base.shape;
+  const shardRatio = clamp(layer.shardRatio ?? base.shardRatio, 0, 0.35);
+  const rawShardShapes = Array.isArray(layer.shardShapes) && layer.shardShapes.length > 0 ? layer.shardShapes.filter((s) => s in GPU_PARTICLE_SHAPE_INDEX) : base.shardShapes;
+  const shardShapes = rawShardShapes.length > 0 ? rawShardShapes : ["tri", "square", "diamond", "ring"];
+  const palette = Array.isArray(layer.palette) && layer.palette.length > 0 ? [...layer.palette] : [...base.palette];
+  const shardPalette = Array.isArray(layer.shardPalette) && layer.shardPalette.length > 0 ? [...layer.shardPalette] : [...base.shardPalette];
+  const sortedTargets = Array.isArray(layer.targets) ? [...layer.targets].sort((a, b) => a.at - b.at) : [];
+  const interactive = {
+    enabled: Boolean(layer.interactive?.enabled),
+    mode: layer.interactive?.mode && layer.interactive.mode in GPU_PARTICLE_POINTER_MODE_INDEX ? layer.interactive.mode : "vortex",
+    radius: Math.max(16, layer.interactive?.radius ?? 180),
+    strength: clamp(layer.interactive?.strength ?? 1800, 0, 12e3),
+    dragBoost: clamp(layer.interactive?.dragBoost ?? 2.2, 0.5, 8)
+  };
+  return {
+    preset,
+    width,
+    height,
+    count,
+    shape,
+    shardRatio,
+    shardShapes,
+    size: clamp(layer.size ?? base.size, 0.4, 24),
+    shardSize: clamp(layer.shardSize ?? base.shardSize, 1.5, 48),
+    stretch: clamp(layer.stretch ?? base.stretch, 0, 6),
+    shardStroke: clamp(layer.shardStroke ?? base.shardStroke, 0.06, 0.35),
+    palette,
+    shardPalette,
+    colorMode: layer.colorMode ?? "palette",
+    blend: layer.blend ?? base.blend,
+    exposure: clamp(layer.exposure ?? base.exposure, 0.2, 4),
+    curlStrength: clamp(layer.curlStrength ?? base.curlStrength, 0, 5e3),
+    curlScale: clamp(layer.curlScale ?? base.curlScale, 2e-4, 0.05),
+    vortex: clamp(layer.vortex ?? base.vortex, -3e3, 3e3),
+    repellerRadius: Math.max(0, layer.repellerRadius ?? base.repellerRadius),
+    repellerStrength: clamp(layer.repellerStrength ?? base.repellerStrength, 0, 1e4),
+    gravity: clamp(layer.gravity ?? base.gravity, -3e3, 3e3),
+    drag: clamp(layer.drag ?? base.drag, 0.2, 12),
+    springStiffness: clamp(layer.springStiffness ?? base.springStiffness, 1, 200),
+    springDamping: clamp(layer.springDamping ?? base.springDamping, 0.1, 2),
+    turbulence: clamp(layer.turbulence ?? base.turbulence, 0, 1e3),
+    burstImpulse: clamp(layer.burstImpulse ?? base.burstImpulse, 0, 5e3),
+    seed: Math.round(layer.seed ?? 1337) >>> 0,
+    interactive,
+    targets: sortedTargets
+  };
+}
+function hashU32(x) {
+  let h = x >>> 0;
+  h = (h ^ h >>> 16) >>> 0;
+  h = Math.imul(h, 2146121005) >>> 0;
+  h = (h ^ h >>> 15) >>> 0;
+  h = Math.imul(h, 2221713035) >>> 0;
+  h = (h ^ h >>> 16) >>> 0;
+  return h >>> 0;
+}
+function hash01(seed, index) {
+  const h = hashU32(seed >>> 0 ^ Math.imul(index + 1 >>> 0, 2654435769));
+  return (h & 16777215) / 16777216;
+}
+function fnv1aHash(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+function smoothstep(edge0, edge1, x) {
+  if (edge1 <= edge0)
+    return x >= edge1 ? 1 : 0;
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+function targetSpringStrengthScale(kind) {
+  switch (kind) {
+    case "field":
+      return 0;
+    case "vortex":
+      return 0.12;
+    case "figure8":
+      return 0.34;
+    case "ring":
+      return 0.38;
+    case "text":
+    case "image":
+    case "html":
+      return 1;
+  }
+}
+function evaluateGpuParticleTargetsAtStep(config, layerFrom, step) {
+  const tScene = layerFrom + step * GPU_PARTICLE_FIXED_DT;
+  const targets = config.targets;
+  const defaultCx = config.width * 0.5;
+  const defaultCy = config.height * 0.5;
+  const defaultOuter = Math.min(config.width, config.height) * 0.34;
+  let activeIdx = -1;
+  for (let i = 0; i < targets.length; i++) {
+    if (targets[i].at <= tScene + 1e-6) {
+      activeIdx = i;
+    } else {
+      break;
+    }
+  }
+  if (activeIdx < 0) {
+    return {
+      activeIdx: -1,
+      prevIdx: -1,
+      currTarget: null,
+      prevTarget: null,
+      targetBlend: 1,
+      springEnvelope: 0,
+      springStrengthScale: 0,
+      burstKind: 0,
+      burstImpulse: 0,
+      burstCx: defaultCx,
+      burstCy: defaultCy,
+      palette: config.palette,
+      shardPalette: config.shardPalette,
+      colorMode: config.colorMode,
+      targetCx: defaultCx,
+      targetCy: defaultCy,
+      activeInnerRadius: config.repellerRadius,
+      activeOuterRadius: defaultOuter
+    };
+  }
+  const curr = targets[activeIdx];
+  const prevIdx = activeIdx > 0 ? activeIdx - 1 : -1;
+  const prev = prevIdx >= 0 ? targets[prevIdx] : null;
+  const elapsed = Math.max(0, tScene - curr.at);
+  const transDur = Math.max(0.05, curr.transitionDuration ?? 0.9);
+  const transition = curr.transition ?? "morph";
+  const springDelay = transition === "shatter" ? Math.min(0.14, transDur * 0.18) : 0;
+  const ramp = smoothstep(springDelay, transDur, elapsed);
+  const targetBlend = smoothstep(0, transDur, elapsed);
+  let springEnvelope = ramp;
+  if (curr.hold !== void 0 && curr.hold >= 0) {
+    const holdEnd = transDur + curr.hold;
+    if (elapsed > holdEnd) {
+      springEnvelope *= 1 - smoothstep(holdEnd, holdEnd + 0.65, elapsed);
+    }
+  }
+  const burstStep = Math.max(0, Math.round((curr.at - layerFrom) * 120));
+  const fireStep = burstStep === 0 && transition !== "morph" ? 1 : burstStep;
+  let burstKind = 0;
+  if (step === fireStep) {
+    if (transition === "shatter")
+      burstKind = 1;
+    else if (transition === "swirl")
+      burstKind = 2;
+  }
+  const targetCx = curr.offsetX ?? defaultCx;
+  const targetCy = curr.offsetY ?? defaultCy;
+  const burstCx = prev?.offsetX ?? targetCx;
+  const burstCy = prev?.offsetY ?? targetCy;
+  let palette = config.palette;
+  let shardPalette = config.shardPalette;
+  for (let i = activeIdx; i >= 0; i--) {
+    if (targets[i].palette && targets[i].palette.length > 0) {
+      palette = targets[i].palette;
+      break;
+    }
+  }
+  for (let i = activeIdx; i >= 0; i--) {
+    if (targets[i].shardPalette && targets[i].shardPalette.length > 0) {
+      shardPalette = targets[i].shardPalette;
+      break;
+    }
+  }
+  const colorMode = curr.colorMode ?? config.colorMode;
+  const activeInnerRadius = curr.kind === "vortex" || curr.kind === "ring" ? curr.innerRadius ?? config.repellerRadius : curr.kind === "field" ? config.repellerRadius : curr.innerRadius ?? 0;
+  const activeOuterRadius = curr.radius ?? defaultOuter;
+  return {
+    activeIdx,
+    prevIdx,
+    currTarget: curr,
+    prevTarget: prev,
+    targetBlend,
+    springEnvelope,
+    springStrengthScale: targetSpringStrengthScale(curr.kind),
+    burstKind,
+    burstImpulse: curr.burstImpulse ?? config.burstImpulse,
+    burstCx,
+    burstCy,
+    palette,
+    shardPalette,
+    colorMode,
+    targetCx,
+    targetCy,
+    activeInnerRadius,
+    activeOuterRadius
+  };
+}
+function samplePaletteColor(palette, u) {
+  if (palette.length === 0)
+    return [1, 1, 1];
+  if (palette.length === 1)
+    return parseHexRgb01(palette[0]);
+  const scaled = clamp(u, 0, 1) * (palette.length - 1);
+  const idx = Math.min(palette.length - 2, Math.floor(scaled));
+  const f = scaled - idx;
+  const a = parseHexRgb01(palette[idx]);
+  const b = parseHexRgb01(palette[idx + 1]);
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+}
+function sortTargetSamplesCoherently(raw, count, cx, cy) {
+  const BINS = 1024;
+  const counts = new Uint32Array(BINS);
+  const binOf = new Uint16Array(count);
+  const invTau = 1 / (Math.PI * 2);
+  for (let i = 0; i < count; i++) {
+    const base = i * GPU_PARTICLE_TARGET_FLOATS;
+    const dx = raw[base] - cx;
+    const dy = raw[base + 1] - cy;
+    let angle = Math.atan2(dy, dx);
+    if (angle < 0)
+      angle += Math.PI * 2;
+    let b = Math.floor(angle * invTau * BINS);
+    if (b >= BINS)
+      b = BINS - 1;
+    if (b < 0)
+      b = 0;
+    binOf[i] = b;
+    counts[b]++;
+  }
+  const offsets = new Uint32Array(BINS);
+  let acc = 0;
+  for (let b = 0; b < BINS; b++) {
+    offsets[b] = acc;
+    acc += counts[b];
+  }
+  const out = new Float32Array(count * GPU_PARTICLE_TARGET_FLOATS);
+  for (let i = 0; i < count; i++) {
+    const dstIdx = offsets[binOf[i]]++;
+    const s = i * GPU_PARTICLE_TARGET_FLOATS;
+    const d = dstIdx * GPU_PARTICLE_TARGET_FLOATS;
+    out[d] = raw[s];
+    out[d + 1] = raw[s + 1];
+    out[d + 2] = raw[s + 2];
+    out[d + 3] = raw[s + 3];
+    out[d + 4] = raw[s + 4];
+    out[d + 5] = raw[s + 5];
+    out[d + 6] = raw[s + 6];
+    out[d + 7] = raw[s + 7];
+  }
+  return out;
+}
+function sampleImageDataImportance(rgba, width, height, count, options) {
+  const w = Math.max(1, Math.floor(width));
+  const h = Math.max(1, Math.floor(height));
+  const nPixels = w * h;
+  if (rgba.length < nPixels * 4 || count <= 0)
+    return null;
+  const luma = new Float32Array(nPixels);
+  const alphaF = new Float32Array(nPixels);
+  for (let p = 0; p < nPixels; p++) {
+    const o = p * 4;
+    const r = rgba[o];
+    const g = rgba[o + 1];
+    const b = rgba[o + 2];
+    const a = rgba[o + 3];
+    luma[p] = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    alphaF[p] = a / 255;
+  }
+  let hasBackdrop = false;
+  let bgR = 0;
+  let bgG = 0;
+  let bgB = 0;
+  if (options.stripBackground && !options.keepBackground && w >= 2 && h >= 2) {
+    const corners = [0, w - 1, (h - 1) * w, h * w - 1];
+    let opaqueCount = 0;
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    for (const c of corners) {
+      if (rgba[c * 4 + 3] > 200) {
+        opaqueCount++;
+        sumR += rgba[c * 4];
+        sumG += rgba[c * 4 + 1];
+        sumB += rgba[c * 4 + 2];
+      }
+    }
+    if (opaqueCount >= 3) {
+      bgR = sumR / opaqueCount;
+      bgG = sumG / opaqueCount;
+      bgB = sumB / opaqueCount;
+      let agree = 0;
+      for (const c of corners) {
+        if (rgba[c * 4 + 3] > 200 && Math.abs(rgba[c * 4] - bgR) <= 14 && Math.abs(rgba[c * 4 + 1] - bgG) <= 14 && Math.abs(rgba[c * 4 + 2] - bgB) <= 14) {
+          agree++;
+        }
+      }
+      hasBackdrop = agree >= 3;
+    }
+  }
+  const threshold = clamp(options.sampleThreshold, 1e-3, 0.99);
+  const edgeWeight = clamp(options.edgeWeight, 0, 8);
+  const baseWeight = Math.max(0.01, options.baseWeight);
+  const edgeArr = new Float32Array(nPixels);
+  const cdf = new Float64Array(nPixels);
+  let totalWeight = 0;
+  for (let y = 0; y < h; y++) {
+    const ym1 = y > 0 ? y - 1 : 0;
+    const yp1 = y + 1 < h ? y + 1 : h - 1;
+    const row = y * w;
+    const rowM = ym1 * w;
+    const rowP = yp1 * w;
+    for (let x = 0; x < w; x++) {
+      const p = row + x;
+      const a = alphaF[p];
+      let weight = 0;
+      let edgeNorm = 0;
+      const pass = options.filterDarkShadow ? a * luma[p] >= threshold : a >= threshold;
+      if (pass) {
+        const xm1 = x > 0 ? x - 1 : 0;
+        const xp1 = x + 1 < w ? x + 1 : w - 1;
+        const l00 = luma[rowM + xm1];
+        const l01 = luma[rowM + x];
+        const l02 = luma[rowM + xp1];
+        const l10 = luma[row + xm1];
+        const l12 = luma[row + xp1];
+        const l20 = luma[rowP + xm1];
+        const l21 = luma[rowP + x];
+        const l22 = luma[rowP + xp1];
+        const gxL = -l00 + l02 - 2 * l10 + 2 * l12 - l20 + l22;
+        const gyL = -l00 - 2 * l01 - l02 + l20 + 2 * l21 + l22;
+        const gL = Math.hypot(gxL, gyL) * 0.25;
+        const a00 = alphaF[rowM + xm1];
+        const a01 = alphaF[rowM + x];
+        const a02 = alphaF[rowM + xp1];
+        const a10 = alphaF[row + xm1];
+        const a12 = alphaF[row + xp1];
+        const a20 = alphaF[rowP + xm1];
+        const a21 = alphaF[rowP + x];
+        const a22 = alphaF[rowP + xp1];
+        const gxA = -a00 + a02 - 2 * a10 + 2 * a12 - a20 + a22;
+        const gyA = -a00 - 2 * a01 - a02 + a20 + 2 * a21 + a22;
+        const gA = Math.hypot(gxA, gyA) * 0.25;
+        edgeNorm = clamp(Math.max(gL, gA), 0, 1);
+        weight = a * (baseWeight + edgeWeight * edgeNorm);
+        if (hasBackdrop) {
+          const o = p * 4;
+          if (rgba[o + 3] > 200 && Math.abs(rgba[o] - bgR) < 10 && Math.abs(rgba[o + 1] - bgG) < 10 && Math.abs(rgba[o + 2] - bgB) < 10) {
+            weight *= 0.06;
+          }
+        }
+      }
+      edgeArr[p] = edgeNorm;
+      totalWeight += weight;
+      cdf[p] = totalWeight;
+    }
+  }
+  if (!Number.isFinite(totalWeight) || totalWeight <= 1e-8) {
+    return null;
+  }
+  const raw = new Float32Array(count * GPU_PARTICLE_TARGET_FLOATS);
+  const seed = options.seed >>> 0;
+  const invW = 1 / w;
+  const invH = 1 / h;
+  for (let i = 0; i < count; i++) {
+    const u = (i + hash01(seed, i)) / count * totalWeight;
+    let lo = 0;
+    let hi = nPixels - 1;
+    while (lo < hi) {
+      const mid = lo + hi >>> 1;
+      if (cdf[mid] < u)
+        lo = mid + 1;
+      else
+        hi = mid;
+    }
+    const px = lo % w;
+    const py = lo / w | 0;
+    const jx = (hash01(seed ^ 1367130551, i) - 0.5) * 0.9;
+    const jy = (hash01(seed ^ 2654435769, i) - 0.5) * 0.9;
+    const sx = options.targetX + clamp((px + 0.5 + jx) * invW, 0, 1) * options.targetW;
+    const sy = options.targetY + clamp((py + 0.5 + jy) * invH, 0, 1) * options.targetH;
+    const o = lo * 4;
+    const base = i * GPU_PARTICLE_TARGET_FLOATS;
+    raw[base] = sx;
+    raw[base + 1] = sy;
+    raw[base + 2] = edgeArr[lo];
+    raw[base + 3] = 1;
+    raw[base + 4] = rgba[o] / 255;
+    raw[base + 5] = rgba[o + 1] / 255;
+    raw[base + 6] = rgba[o + 2] / 255;
+    raw[base + 7] = Math.max(0.05, rgba[o + 3] / 255);
+  }
+  if (options.sortCoherent === false) {
+    return raw;
+  }
+  return sortTargetSamplesCoherently(raw, count, options.targetX + options.targetW * 0.5, options.targetY + options.targetH * 0.5);
+}
+function sampleGeometricTarget(kind, count, config, target) {
+  const raw = new Float32Array(count * GPU_PARTICLE_TARGET_FLOATS);
+  const w = config.width;
+  const h = config.height;
+  const cx = target?.offsetX ?? w * 0.5;
+  const cy = target?.offsetY ?? h * 0.5;
+  const minDim = Math.min(w, h);
+  const seed = (config.seed ^ Math.imul(GPU_PARTICLE_TARGET_KIND_INDEX[kind] + 1, 668265261)) >>> 0;
+  const palette = target?.palette && target.palette.length > 0 ? target.palette : config.palette;
+  const radius = Math.max(24, target?.radius ?? minDim * 0.32);
+  const innerRadius = clamp(target?.innerRadius ?? (kind === "vortex" ? Math.max(config.repellerRadius, radius * 0.48) : radius * 0.55), 0, radius * 0.92);
+  const lobeSpread = clamp(target?.lobeSpread ?? 1.35, 0.5, 2.5);
+  const activeMask = kind === "field" ? 0 : 1;
+  for (let i = 0; i < count; i++) {
+    const h0 = hash01(seed, i);
+    const h1 = hash01(seed ^ 2246822507, i);
+    const h2 = hash01(seed ^ 3266489909, i);
+    const uStrat = (i + h0) / count;
+    let x = cx;
+    let y = cy;
+    let edge = 0.5;
+    if (kind === "field") {
+      const marginX = w * 0.04;
+      const marginY = h * 0.04;
+      x = marginX + h0 * (w - marginX * 2);
+      y = marginY + h1 * (h - marginY * 2);
+      if (config.repellerRadius > 1) {
+        const dx = x - cx;
+        const dy = y - cy;
+        const dist = Math.hypot(dx, dy);
+        if (dist < config.repellerRadius * 1.15) {
+          const ang = dist > 0.5 ? Math.atan2(dy, dx) : h2 * Math.PI * 2;
+          const rPush = config.repellerRadius * (1.15 + h2 * 0.8);
+          x = cx + Math.cos(ang) * rPush;
+          y = cy + Math.sin(ang) * rPush;
+        }
+      }
+      edge = h2;
+    } else if (kind === "vortex") {
+      const theta = uStrat * Math.PI * 2;
+      if (h2 > 0.85) {
+        const dustR = radius * (1.2 + Math.pow(h1, 0.85) * 1.15);
+        x = cx + Math.cos(theta) * dustR * 1.24;
+        y = cy + Math.sin(theta) * dustR * 0.98;
+        edge = 0.25;
+      } else {
+        const rNorm = Math.pow(h1, 0.72);
+        const r = innerRadius + rNorm * (radius * 1.38 - innerRadius);
+        const armWave = Math.sin(theta * 3 + r * 0.015) * (radius * 0.1);
+        x = cx + Math.cos(theta) * (r + armWave) * 1.14;
+        y = cy + Math.sin(theta) * (r + armWave) * 0.96;
+        edge = 1 - rNorm;
+      }
+    } else if (kind === "ring") {
+      const theta = uStrat * Math.PI * 2;
+      const rimBias = h1 < 0.35 ? Math.pow(h2, 2.2) : h1 > 0.7 ? 1 - Math.pow(h2, 2.2) : h2;
+      const r = innerRadius + rimBias * Math.max(12, radius - innerRadius);
+      x = cx + Math.cos(theta) * r;
+      y = cy + Math.sin(theta) * r;
+      edge = Math.abs(rimBias - 0.5) * 2;
+    } else {
+      const theta = uStrat * Math.PI * 2;
+      const a = radius * lobeSpread;
+      const b = radius * 1.08;
+      const sinT = Math.sin(theta);
+      const cosT = Math.cos(theta);
+      const denom = 1 + sinT * sinT;
+      const baseX = a * cosT / denom;
+      const baseY = b * sinT * cosT / denom;
+      const eps = 0.01;
+      const s2 = Math.sin(theta + eps);
+      const c2 = Math.cos(theta + eps);
+      const d2 = 1 + s2 * s2;
+      const tx = a * c2 / d2 - baseX;
+      const ty = b * s2 * c2 / d2 - baseY;
+      const tLen = Math.hypot(tx, ty) || 1;
+      const nx = -ty / tLen;
+      const ny = tx / tLen;
+      const ribbonHalf = radius * 0.22;
+      const offset = (h1 - 0.5) * 2 * ribbonHalf * (0.45 + 0.55 * Math.abs(cosT));
+      x = cx + baseX + nx * offset;
+      y = cy + baseY + ny * offset;
+      edge = 1 - Math.abs(offset) / Math.max(1, ribbonHalf);
+    }
+    const [rCol, gCol, bCol] = samplePaletteColor(palette, uStrat);
+    const base = i * GPU_PARTICLE_TARGET_FLOATS;
+    raw[base] = x;
+    raw[base + 1] = y;
+    raw[base + 2] = clamp(edge, 0, 1);
+    raw[base + 3] = activeMask;
+    raw[base + 4] = rCol;
+    raw[base + 5] = gCol;
+    raw[base + 6] = bCol;
+    raw[base + 7] = 1;
+  }
+  return kind === "field" ? raw : sortTargetSamplesCoherently(raw, count, cx, cy);
+}
+function createScratchCanvas(w, h) {
+  if (typeof document !== "undefined") {
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (ctx)
+      return { canvas, ctx };
+  }
+  if (typeof OffscreenCanvas !== "undefined") {
+    const canvas = new OffscreenCanvas(w, h);
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (ctx)
+      return { canvas, ctx };
+  }
+  return null;
+}
+function drawTrackedText2D(ctx, text, x, y, letterSpacing, align) {
+  if (!letterSpacing || Math.abs(letterSpacing) < 0.05) {
+    ctx.textAlign = align;
+    ctx.fillText(text, x, y);
+    return;
+  }
+  const chars = [...text];
+  const widths = chars.map((ch) => ctx.measureText(ch).width);
+  let totalW = letterSpacing * Math.max(0, chars.length - 1);
+  for (const w of widths)
+    totalW += w;
+  let cursor = x;
+  if (align === "center")
+    cursor = x - totalW * 0.5;
+  else if (align === "right")
+    cursor = x - totalW;
+  ctx.textAlign = "left";
+  for (let i = 0; i < chars.length; i++) {
+    ctx.fillText(chars[i], cursor, y);
+    cursor += widths[i] + letterSpacing;
+  }
+}
+function measureTrackedText2D(ctx, text, letterSpacing) {
+  if (!letterSpacing || Math.abs(letterSpacing) < 0.05) {
+    return ctx.measureText(text).width;
+  }
+  const chars = [...text];
+  let w = letterSpacing * Math.max(0, chars.length - 1);
+  for (const ch of chars)
+    w += ctx.measureText(ch).width;
+  return w;
+}
+function wrapLines(rawText, maxWidth, measure) {
+  const paragraphs = rawText.split("\n");
+  if (!maxWidth || maxWidth <= 0)
+    return paragraphs;
+  const out = [];
+  for (const para of paragraphs) {
+    const words = para.split(/\s+/).filter(Boolean);
+    if (words.length === 0) {
+      out.push("");
+      continue;
+    }
+    let current = words[0];
+    for (let i = 1; i < words.length; i++) {
+      const next = `${current} ${words[i]}`;
+      if (measure(next) <= maxWidth) {
+        current = next;
+      } else {
+        out.push(current);
+        current = words[i];
+      }
+    }
+    out.push(current);
+  }
+  return out;
+}
+function rasterizeTextTarget(target, config, count) {
+  const text = (target.text ?? "").trim();
+  if (!text)
+    return null;
+  const targetW = Math.max(64, Math.round(target.width ?? config.width * 0.86));
+  const targetH = Math.max(64, Math.round(target.height ?? config.height * 0.78));
+  const cx = target.offsetX ?? config.width * 0.5;
+  const cy = target.offsetY ?? config.height * 0.5;
+  const targetX = cx - targetW * 0.5;
+  const targetY = cy - targetH * 0.5;
+  const maxSampleW = 1440;
+  const maxSampleH = 810;
+  const scale = Math.min(2, maxSampleW / targetW, maxSampleH / targetH);
+  const cw = Math.max(32, Math.round(targetW * scale));
+  const ch = Math.max(32, Math.round(targetH * scale));
+  const scratch = createScratchCanvas(cw, ch);
+  if (!scratch)
+    return null;
+  const { ctx } = scratch;
+  ctx.clearRect(0, 0, cw, ch);
+  const fontSize = Math.max(14, (target.fontSize ?? 96) * scale);
+  const fontWeight = target.fontWeight ?? 800;
+  const family = target.fontFamily ?? "sans";
+  const ls = (target.letterSpacing ?? 0) * scale;
+  const lineH = (target.lineHeight ?? 1.12) * fontSize;
+  const align = target.align ?? "center";
+  const maxWidthPx = target.maxWidth ? target.maxWidth * scale : cw * 0.94;
+  if (family === "pixel") {
+    const lines = wrapLines(text, maxWidthPx, (s) => measurePixelBitmapText(s, fontSize, ls));
+    const totalH = (lines.length - 1) * lineH + fontSize;
+    const startY = (ch - totalH) * 0.5;
+    const anchorX = align === "left" ? cw * 0.04 : align === "right" ? cw * 0.96 : cw * 0.5;
+    for (let i = 0; i < lines.length; i++) {
+      drawPixelBitmapText(ctx, lines[i], anchorX, startY + i * lineH, fontSize, "#FFFFFF", align, "top", ls);
+    }
+  } else {
+    ctx.font = `${fontWeight} ${fontSize}px ${FONT_STACKS[family]}`;
+    ctx.fillStyle = "#FFFFFF";
+    ctx.textBaseline = "middle";
+    const lines = wrapLines(text, maxWidthPx, (s) => measureTrackedText2D(ctx, s, ls));
+    const totalH = (lines.length - 1) * lineH;
+    const startY = ch * 0.5 - totalH * 0.5;
+    const anchorX = align === "left" ? cw * 0.04 : align === "right" ? cw * 0.96 : cw * 0.5;
+    for (let i = 0; i < lines.length; i++) {
+      drawTrackedText2D(ctx, lines[i], anchorX, startY + i * lineH, ls, align);
+    }
+  }
+  const imgData = ctx.getImageData(0, 0, cw, ch);
+  return sampleImageDataImportance(imgData.data, cw, ch, count, {
+    seed: (config.seed ^ parseInt(fnv1aHash(text), 16)) >>> 0,
+    targetX,
+    targetY,
+    targetW,
+    targetH,
+    edgeWeight: target.edgeWeight ?? 1.8,
+    baseWeight: 0.25,
+    sampleThreshold: target.sampleThreshold ?? 0.08,
+    keepBackground: true,
+    stripBackground: false,
+    filterDarkShadow: family === "pixel",
+    sortCoherent: true
+  });
+}
+function getSourceDimensions(src) {
+  if ("videoWidth" in src && src.videoWidth > 0) {
+    return { sw: src.videoWidth, sh: src.videoHeight };
+  }
+  if ("naturalWidth" in src && src.naturalWidth > 0) {
+    return { sw: src.naturalWidth, sh: src.naturalHeight };
+  }
+  return { sw: src.width || 0, sh: src.height || 0 };
+}
+function rasterizeSourceTarget(src, target, config, count, isHtml) {
+  const { sw, sh } = getSourceDimensions(src);
+  if (sw <= 0 || sh <= 0)
+    return null;
+  const fit = target.fit ?? (isHtml ? "contain" : "cover");
+  const defaultW = isHtml ? target.htmlWidth ?? Math.round(config.width * 0.78) : fit === "contain" ? Math.round(config.width * 0.82) : config.width;
+  const defaultH = isHtml ? target.htmlHeight ?? Math.round(config.height * 0.78) : fit === "contain" ? Math.round(config.height * 0.82) : config.height;
+  const targetW = Math.max(32, Math.round(target.width ?? defaultW));
+  const targetH = Math.max(32, Math.round(target.height ?? defaultH));
+  const cx = target.offsetX ?? config.width * 0.5;
+  const cy = target.offsetY ?? config.height * 0.5;
+  const targetX = cx - targetW * 0.5;
+  const targetY = cy - targetH * 0.5;
+  const scale = Math.min(1, 960 / targetW, 540 / targetH);
+  const cw = Math.max(16, Math.round(targetW * scale));
+  const ch = Math.max(16, Math.round(targetH * scale));
+  const scratch = createScratchCanvas(cw, ch);
+  if (!scratch)
+    return null;
+  const { ctx } = scratch;
+  ctx.clearRect(0, 0, cw, ch);
+  if (isHtml) {
+    ctx.drawImage(src, 0, 0, cw, ch);
+  } else {
+    const srcAspect = sw / sh;
+    const dstAspect = cw / ch;
+    if (fit === "cover") {
+      let sx = 0;
+      let sy = 0;
+      let cropW = sw;
+      let cropH = sh;
+      if (srcAspect > dstAspect) {
+        cropW = sh * dstAspect;
+        sx = (sw - cropW) * 0.5;
+      } else {
+        cropH = sw / dstAspect;
+        sy = (sh - cropH) * 0.5;
+      }
+      ctx.drawImage(src, sx, sy, cropW, cropH, 0, 0, cw, ch);
+    } else {
+      let dw = cw;
+      let dh = ch;
+      if (srcAspect > dstAspect) {
+        dh = cw / srcAspect;
+      } else {
+        dw = ch * srcAspect;
+      }
+      ctx.drawImage(src, 0, 0, sw, sh, (cw - dw) * 0.5, (ch - dh) * 0.5, dw, dh);
+    }
+  }
+  const imgData = ctx.getImageData(0, 0, cw, ch);
+  return sampleImageDataImportance(imgData.data, cw, ch, count, {
+    seed: (config.seed ^ (isHtml ? 1245391901 : 1864015411)) >>> 0,
+    targetX,
+    targetY,
+    targetW,
+    targetH,
+    edgeWeight: target.edgeWeight ?? (isHtml ? 1.8 : 1),
+    baseWeight: isHtml ? 0.25 : 0.55,
+    sampleThreshold: target.sampleThreshold ?? 0.08,
+    keepBackground: target.keepBackground ?? !isHtml,
+    stripBackground: isHtml,
+    sortCoherent: true
+  });
+}
+var MAX_SAMPLER_CACHE_ENTRIES = 32;
+var samplerCache = /* @__PURE__ */ new Map();
+function clearGpuParticleSamplerCache() {
+  samplerCache.clear();
+}
+function buildTargetCacheKey(layerId, target, config, count, sourceTag) {
+  if (!target) {
+    return `default-field:${count}:${config.seed}:${config.width}x${config.height}:${config.repellerRadius}`;
+  }
+  const contentSig = fnv1aHash(JSON.stringify({
+    k: target.kind,
+    ox: target.offsetX,
+    oy: target.offsetY,
+    w: target.width,
+    h: target.height,
+    r: target.radius,
+    ir: target.innerRadius,
+    ls: target.lobeSpread,
+    txt: target.text,
+    fs: target.fontSize,
+    fw: target.fontWeight,
+    ff: target.fontFamily,
+    lsp: target.letterSpacing,
+    lh: target.lineHeight,
+    al: target.align,
+    mw: target.maxWidth,
+    aid: target.assetId,
+    fit: target.fit,
+    html: target.html,
+    css: target.css,
+    hw: target.htmlWidth,
+    hh: target.htmlHeight,
+    dpr: target.dpr,
+    ew: target.edgeWeight,
+    st: target.sampleThreshold,
+    kb: target.keepBackground,
+    pal: target.palette
+  }));
+  return `${layerId}:${target.kind}:${count}:${config.seed}:${config.width}x${config.height}:${sourceTag}:${contentSig}`;
+}
+function sampleGpuParticleTarget(layerId, target, config, assets, countOverride) {
+  const count = Math.max(1, Math.round(countOverride ?? config.count));
+  let source;
+  let sourceTag = "geom";
+  if (target?.kind === "image") {
+    source = target.assetId ? assets?.images.get(target.assetId) : void 0;
+    if (source) {
+      const { sw, sh } = getSourceDimensions(source);
+      sourceTag = `img:${target.assetId}:${sw}x${sh}`;
+    } else {
+      sourceTag = "img:missing";
+    }
+  } else if (target?.kind === "html") {
+    const htmlKey = gpuParticleHtmlCacheKey(layerId, target);
+    source = assets?.images.get(htmlKey);
+    if (source) {
+      const { sw, sh } = getSourceDimensions(source);
+      sourceTag = `html:${sw}x${sh}`;
+    } else {
+      sourceTag = "html:missing";
+    }
+  } else if (target?.kind === "text") {
+    sourceTag = typeof document !== "undefined" || typeof OffscreenCanvas !== "undefined" ? "txt:dom" : "txt:nodom";
+  }
+  const key = buildTargetCacheKey(layerId, target, config, count, sourceTag);
+  const cached = samplerCache.get(key);
+  if (cached) {
+    samplerCache.delete(key);
+    samplerCache.set(key, cached);
+    return cached;
+  }
+  let data = null;
+  let hasSource = true;
+  const kind = target?.kind ?? "field";
+  if (!target || kind === "field" || kind === "vortex" || kind === "ring" || kind === "figure8") {
+    data = sampleGeometricTarget(kind === "field" || kind === "vortex" || kind === "ring" || kind === "figure8" ? kind : "field", count, config, target);
+  } else if (kind === "text") {
+    data = rasterizeTextTarget(target, config, count);
+    if (!data) {
+      hasSource = false;
+      data = sampleGeometricTarget("ring", count, config, target);
+    }
+  } else if (kind === "image") {
+    if (source) {
+      data = rasterizeSourceTarget(source, target, config, count, false);
+    }
+    if (!data) {
+      hasSource = false;
+      data = sampleGeometricTarget("ring", count, config, target);
+    }
+  } else if (kind === "html") {
+    if (source) {
+      data = rasterizeSourceTarget(source, target, config, count, true);
+    }
+    if (!data) {
+      hasSource = false;
+      data = sampleGeometricTarget("ring", count, config, target);
+    }
+  }
+  const result = {
+    key,
+    data,
+    count,
+    kind,
+    hasSource
+  };
+  if (samplerCache.size >= MAX_SAMPLER_CACHE_ENTRIES) {
+    const oldestKey = samplerCache.keys().next().value;
+    if (oldestKey !== void 0)
+      samplerCache.delete(oldestKey);
+  }
+  samplerCache.set(key, result);
+  return result;
+}
+
+// dist/gpuParticlesEngine.js
+var WORKGROUP_SIZE = 256;
+var PARTICLE_BYTES = 64;
+var STEP_UNIFORM_FLOATS = 80;
+var STEP_UNIFORM_STRIDE_BYTES = 512;
+var STEP_UNIFORM_STRIDE_FLOATS = STEP_UNIFORM_STRIDE_BYTES / 4;
+var MAX_STEPS_PER_BATCH = 240;
+var SNAPSHOT_INTERVAL = 120;
+var BUF_COPY_SRC = 4;
+var BUF_COPY_DST = 8;
+var BUF_UNIFORM = 64;
+var BUF_STORAGE = 128;
+var TEX_TEXTURE_BINDING = 4;
+var TEX_RENDER_ATTACHMENT = 16;
+var STAGE_VERTEX = 1;
+var STAGE_COMPUTE = 4;
+var COMPUTE_WGSL = (
+  /* wgsl */
+  `
+const PI: f32 = 3.14159265359;
+const TAU: f32 = 6.28318530718;
+
+struct Particle {
+  posVel: vec4<f32>, // xy = pos (layer px), zw = vel (px/s)
+  color:  vec4<f32>, // rgb = color [0..1], a = alpha/intensity
+  kin:    vec4<f32>, // x = seed01, y = rotAngle, z = angVel, w = shapeId + (isShard ? 16.0 : 0.0)
+  extra:  vec4<f32>, // x = lifePhase, y = speedSmooth, z = targetRank01, w = sizeJitter
+};
+
+struct TargetSample {
+  posWeight: vec4<f32>, // xy = target pos (layer px), z = edgeWeight (0..1), w = activeMask (0 or 1)
+  rgba:      vec4<f32>, // source pixel RGBA [0..1]
+};
+
+struct SimUniforms {
+  u: array<vec4<f32>, 20>,
+};
+
+@group(0) @binding(0) var<uniform> sim: SimUniforms;
+@group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
+@group(0) @binding(2) var<storage, read> targetPrev: array<TargetSample>;
+@group(0) @binding(3) var<storage, read> targetCurr: array<TargetSample>;
+
+fn hashU32(xin: u32) -> f32 {
+  var h = xin;
+  h = h ^ (h >> 16u);
+  h = h * 0x7feb352du;
+  h = h ^ (h >> 15u);
+  h = h * 0x846ca68bu;
+  h = h ^ (h >> 16u);
+  return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
+}
+
+fn hash2(ix: i32, iy: i32, seed: u32) -> f32 {
+  let hx = bitcast<u32>(ix) * 0x27d4eb2du;
+  let hy = bitcast<u32>(iy) * 0x165667b1u;
+  return hashU32((hx ^ hy) + seed);
+}
+
+fn valueNoise2D(p: vec2<f32>, seed: u32) -> f32 {
+  let fl = floor(p);
+  let i = vec2<i32>(i32(fl.x), i32(fl.y));
+  let f = p - fl;
+  let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+
+  let a = hash2(i.x,     i.y,     seed);
+  let b = hash2(i.x + 1, i.y,     seed);
+  let c = hash2(i.x,     i.y + 1, seed);
+  let d = hash2(i.x + 1, i.y + 1, seed);
+
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
+}
+
+fn psiField(q: vec2<f32>, seed: u32) -> f32 {
+  let n1 = valueNoise2D(q, seed);
+  let n2 = valueNoise2D(q * 2.03 + vec2<f32>(17.3, -11.7), seed ^ 0x9e3779b9u);
+  return n1 + 0.45 * n2;
+}
+
+fn curlNoise2D(pos: vec2<f32>, scale: f32, time: f32, seed: u32) -> vec2<f32> {
+  let q = pos * scale + vec2<f32>(time * 0.08, time * 0.18);
+  let eps = 0.015;
+  let dPsiDy = (psiField(q + vec2<f32>(0.0, eps), seed) - psiField(q - vec2<f32>(0.0, eps), seed)) / (2.0 * eps);
+  let dPsiDx = (psiField(q + vec2<f32>(eps, 0.0), seed) - psiField(q - vec2<f32>(eps, 0.0), seed)) / (2.0 * eps);
+  return vec2<f32>(dPsiDy, -dPsiDx);
+}
+
+fn samplePalette(tIn: f32) -> vec3<f32> {
+  let palCount = max(1.0, sim.u[10].w);
+  let t = clamp(tIn, 0.0, 1.0) * (palCount - 1.0);
+  let i = u32(floor(t));
+  let f = fract(t);
+
+  let c0 = sim.u[10].xyz;
+  let c1 = sim.u[11].xyz;
+  let c2 = sim.u[12].xyz;
+  let c3 = sim.u[13].xyz;
+  let c4 = sim.u[18].xyz;
+
+  if (i == 0u) { return mix(c0, c1, f); }
+  if (i == 1u) { return mix(c1, c2, f); }
+  if (i == 2u) { return mix(c2, c3, f); }
+  return mix(c3, c4, f);
+}
+
+fn sampleShardPalette(tIn: f32) -> vec3<f32> {
+  let palCount = max(1.0, sim.u[11].w);
+  let t = clamp(tIn, 0.0, 1.0) * (palCount - 1.0);
+  let i = u32(floor(t));
+  let f = fract(t);
+
+  let c0 = sim.u[14].xyz;
+  let c1 = sim.u[15].xyz;
+  let c2 = sim.u[16].xyz;
+  let c3 = sim.u[17].xyz;
+
+  if (i == 0u) { return mix(c0, c1, f); }
+  if (i == 1u) { return mix(c1, c2, f); }
+  return mix(c2, c3, f);
+}
+
+@compute @workgroup_size(256)
+fn init_particles(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  let count = u32(sim.u[0].x);
+  if (idx >= count) { return; }
+
+  let seedU = u32(sim.u[0].y);
+  let w = sim.u[1].y;
+  let h = sim.u[1].z;
+  let cx = sim.u[12].w;
+  let cy = sim.u[13].w;
+  let repR = sim.u[2].z;
+  let shardRatio = sim.u[6].y;
+  let baseShape = sim.u[6].z;
+  let shardPoolCount = max(1u, u32(sim.u[6].w));
+  let initMode = sim.u[19].w; // 1.0 = start near targetCurr, 0.0 = start in field/vortex
+
+  let h0 = hashU32(seedU ^ (idx * 0x9e3779b9u + 1u));
+  let h1 = hashU32(seedU ^ (idx * 0x85ebca6bu + 17u));
+  let h2 = hashU32(seedU ^ (idx * 0xc2b2ae35u + 53u));
+  let h3 = hashU32(seedU ^ (idx * 0x27d4eb2fu + 97u));
+  let h4 = hashU32(seedU ^ (idx * 0x165667b1u + 131u));
+
+  let tCurr = targetCurr[idx];
+  var pos = vec2<f32>(0.0, 0.0);
+
+  if (initMode > 0.5 && tCurr.posWeight.w > 0.5) {
+    let jitAng = h2 * TAU;
+    let jitRad = (h3 * 22.0);
+    pos = tCurr.posWeight.xy + vec2<f32>(cos(jitAng), sin(jitAng)) * jitRad;
+  } else {
+    let minDim = min(w, h);
+    let ang = (f32(idx) + h0) / f32(max(1u, count)) * TAU;
+    if (repR > 1.0) {
+      let rMin = repR * 1.08;
+      let rMax = minDim * 0.48;
+      let r = rMin + pow(h1, 0.78) * max(32.0, rMax - rMin);
+      pos = vec2<f32>(cx + cos(ang) * r * 1.15, cy + sin(ang) * r * 0.96);
+    } else {
+      pos = vec2<f32>(w * (0.04 + h0 * 0.92), h * (0.04 + h1 * 0.92));
+    }
+  }
+
+  let d = pos - vec2<f32>(cx, cy);
+  let r = length(d);
+  var vel = vec2<f32>(0.0, 0.0);
+  if (r > 1.0) {
+    let tanDir = vec2<f32>(-d.y, d.x) / r;
+    let swirlSpd = sim.u[2].y * 0.35 * (0.65 + 0.7 * h3);
+    vel = tanDir * swirlSpd;
+  }
+
+  let isShard = h4 < shardRatio;
+  var shapeId = baseShape;
+  if (isShard) {
+    let poolSlot = u32(floor(h2 * f32(shardPoolCount))) % shardPoolCount;
+    if (poolSlot == 0u) { shapeId = sim.u[7].x; }
+    else if (poolSlot == 1u) { shapeId = sim.u[7].y; }
+    else if (poolSlot == 2u) { shapeId = sim.u[7].z; }
+    else { shapeId = sim.u[7].w; }
+  }
+  let packedMeta = shapeId + select(0.0, 16.0, isShard);
+
+  let rotAngle = h1 * TAU;
+  let angVel = (h3 - 0.5) * 2.8;
+  let sizeJitter = select(0.72 + h2 * 0.62, 0.68 + h2 * 0.75, isShard);
+
+  var col = vec3<f32>(1.0, 1.0, 1.0);
+  let colorMode = u32(round(sim.u[6].x));
+  if (colorMode == 1u && tCurr.posWeight.w > 0.5) {
+    col = tCurr.rgba.xyz;
+  } else if (isShard) {
+    col = sampleShardPalette(fract(h0 * 1.73));
+  } else {
+    col = samplePalette(h0);
+  }
+
+  var p: Particle;
+  p.posVel = vec4<f32>(pos, vel);
+  p.color = vec4<f32>(col, 1.0);
+  p.kin = vec4<f32>(h0, rotAngle, angVel, packedMeta);
+  p.extra = vec4<f32>(h1, length(vel), f32(idx) / f32(max(1u, count)), sizeJitter);
+  particles[idx] = p;
+}
+
+@compute @workgroup_size(256)
+fn step_particles(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let idx = gid.x;
+  let count = u32(sim.u[0].x);
+  if (idx >= count) { return; }
+
+  let seedU = u32(sim.u[0].y);
+  let dt = sim.u[0].z;
+  let simTime = sim.u[0].w;
+  let stepU = u32(sim.u[1].x);
+  let w = sim.u[1].y;
+  let h = sim.u[1].z;
+  let curlStrength = sim.u[1].w;
+
+  let curlScale = sim.u[2].x;
+  let vortex = sim.u[2].y;
+  let repellerRadius = sim.u[2].z;
+  let repellerStrength = sim.u[2].w;
+
+  let gravity = sim.u[3].x;
+  let drag = sim.u[3].y;
+  let springStiffness = sim.u[3].z;
+  let springDamping = sim.u[3].w;
+
+  let turbulence = sim.u[4].x;
+  let targetBlend = sim.u[4].y;
+  let springEnvelope = sim.u[4].z;
+  let springStrengthScale = sim.u[4].w;
+
+  let burstKind = u32(round(sim.u[5].x));
+  let burstImpulse = sim.u[5].y;
+  let burstCx = sim.u[5].z;
+  let burstCy = sim.u[5].w;
+
+  let colorMode = u32(round(sim.u[6].x));
+  let targetCx = sim.u[12].w;
+  let targetCy = sim.u[13].w;
+  let activeInnerR = sim.u[19].x;
+
+  let pointerPos = sim.u[8].xy;
+  let pointerVel = sim.u[8].zw;
+  let pointerActive = sim.u[9].x;
+  let pointerMode = u32(round(sim.u[9].y));
+  let pointerRadius = sim.u[9].z;
+  let pointerStrength = sim.u[9].w;
+
+  var p = particles[idx];
+  var pos = p.posVel.xy;
+  var vel = p.posVel.zw;
+  let seed01 = p.kin.x;
+  var rotAngle = p.kin.y;
+  let angVel = p.kin.z;
+  let isShard = p.kin.w >= 15.5;
+
+  let tPrev = targetPrev[idx];
+  let tCurr = targetCurr[idx];
+
+  let springLock = clamp(springEnvelope * springStrengthScale, 0.0, 1.0);
+  let isTightTarget = springStrengthScale > 0.85;
+  let isOuterDust = !isTightTarget && seed01 > 0.85;
+  let flowDamp = select(
+    clamp(1.0 - 0.52 * springEnvelope * min(1.0, springStrengthScale * 1.8), 0.58, 1.0),
+    1.0 - 0.96 * springLock,
+    isTightTarget
+  );
+
+  var acc = vec2<f32>(0.0, 0.0);
+
+  // 1. 2D divergence-free curl noise field
+  let curl = curlNoise2D(pos, curlScale, simTime, seedU);
+  acc = acc + curl * curlStrength * flowDamp * select(1.0, 1.18, isOuterDust);
+
+  // 2. Tangential vortex torque & gentle outer elliptical containment
+  let center = vec2<f32>(targetCx, targetCy);
+  let dCenter = pos - center;
+  let rCenter = length(dCenter);
+  let invR = 1.0 / max(rCenter, 1.0);
+  if (abs(vortex) > 0.01) {
+    let tangent = vec2<f32>(-dCenter.y, dCenter.x) * invR;
+    let falloff = smoothstep(12.0, 96.0, rCenter) / (1.0 + rCenter * 0.002);
+    acc = acc + tangent * vortex * falloff * flowDamp;
+  }
+
+  let dustExpand = select(1.0, 1.48, isOuterDust);
+  let rxBound = max(64.0, w * 0.47 * dustExpand);
+  let ryBound = max(64.0, h * 0.47 * dustExpand);
+  let normEllip = length(vec2<f32>(dCenter.x / rxBound, dCenter.y / ryBound));
+  if (normEllip > 1.0 && springLock < 0.7) {
+    let pullDir = select(vec2<f32>(0.0, 0.0), -dCenter * invR, rCenter > 1.0);
+    let containStr = select(680.0, 220.0, isOuterDust);
+    acc = acc + pullDir * (normEllip - 1.0) * containStr * (1.0 - springLock);
+  }
+
+  // 3. Smooth central repeller void (suppressed during text/image/HTML/figure8 targets unless innerRadius set)
+  let effRepR = activeInnerR;
+  if (effRepR > 1.0 && repellerStrength > 0.1 && springLock < 0.78) {
+    let outerVoid = effRepR * 1.45;
+    if (rCenter < outerVoid) {
+      let push = smoothstep(outerVoid, effRepR * 0.55, rCenter);
+      let fallbackAng = seed01 * TAU;
+      let radialOut = select(vec2<f32>(cos(fallbackAng), sin(fallbackAng)), dCenter * invR, rCenter > 0.5);
+      let voidGate = 1.0 - smoothstep(0.35, 0.76, springLock);
+      acc = acc + radialOut * push * repellerStrength * voidGate;
+    }
+  }
+
+  // 4. Target spring-damper attraction
+  if (springEnvelope > 0.001 && springStrengthScale > 0.001 && tCurr.posWeight.w > 0.5) {
+    var tPos = tCurr.posWeight.xy;
+    if (tPrev.posWeight.w > 0.5) {
+      tPos = mix(tPrev.posWeight.xy, tCurr.posWeight.xy, targetBlend);
+    }
+    let tightBoost = select(select(1.0, 0.28, isOuterDust), 1.0 + 1.6 * smoothstep(0.75, 1.0, springLock), isTightTarget);
+    let k = springStiffness * springEnvelope * springStrengthScale * tightBoost;
+    let dampScale = select(0.28, 1.0, isTightTarget);
+    let c = 2.0 * sqrt(max(0.01, k)) * springDamping * dampScale;
+    acc = acc + (tPos - pos) * k - vel * c * springEnvelope;
+  }
+
+  // 5. One-shot exact-step transition impulse ('shatter' / 'swirl')
+  if (burstKind > 0u && burstImpulse > 0.1) {
+    let db = pos - vec2<f32>(burstCx, burstCy);
+    let rb = length(db);
+    let bRand = hashU32(seedU ^ (idx * 0x9e3779b9u) ^ (stepU * 0x85ebca6bu));
+    let fallbackAng = seed01 * TAU;
+    let radDir = select(vec2<f32>(cos(fallbackAng), sin(fallbackAng)), db / rb, rb > 1.0);
+    if (burstKind == 1u) {
+      vel = vel + (radDir * (0.62 + 0.76 * bRand) + curl * 0.42) * burstImpulse;
+    } else if (burstKind == 2u) {
+      let tanDir = vec2<f32>(-radDir.y, radDir.x);
+      vel = vel + (tanDir * (0.72 + 0.56 * bRand) + radDir * 0.28) * burstImpulse;
+    }
+  }
+
+  // 6. Gravity & micro-turbulence
+  acc.y = acc.y + gravity * (1.0 - 0.86 * springLock);
+  if (turbulence > 0.05) {
+    let jx = hashU32((idx * 0x27d4eb2du) ^ (stepU * 0x9e3779b9u) ^ seedU) * 2.0 - 1.0;
+    let jy = hashU32((idx * 0x165667b1u) ^ (stepU * 0xc2b2ae35u) ^ (seedU + 37u)) * 2.0 - 1.0;
+    acc = acc + vec2<f32>(jx, jy) * turbulence * mix(1.0, 0.25, springLock);
+  }
+
+  // 7. Live pointer force (strictly disabled when pointerActive <= 0.5)
+  if (pointerActive > 0.5 && pointerRadius > 1.0) {
+    let dp = pos - pointerPos;
+    let dist = length(dp);
+    if (dist < pointerRadius) {
+      let fall0 = 1.0 - smoothstep(0.0, pointerRadius, dist);
+      let fall = fall0 * fall0;
+      let radDir = select(vec2<f32>(1.0, 0.0), dp / dist, dist > 0.5);
+      let tanDir = vec2<f32>(-radDir.y, radDir.x);
+      if (pointerMode == 0u) {
+        acc = acc + radDir * pointerStrength * fall;
+      } else if (pointerMode == 1u) {
+        acc = acc - radDir * pointerStrength * fall;
+      } else if (pointerMode == 2u) {
+        acc = acc + (tanDir * 0.92 + radDir * 0.36) * pointerStrength * fall;
+      } else {
+        acc = acc + (pointerVel * 2.6 + tanDir * pointerStrength * 0.65) * fall;
+      }
+    }
+  }
+
+  // 8. Semi-implicit Euler integration & safe clamping
+  vel = (vel + acc * dt) * exp(-drag * dt);
+  var spd = length(vel);
+  let maxSpeed = 2400.0;
+  if (spd > maxSpeed) {
+    vel = vel * (maxSpeed / spd);
+    spd = maxSpeed;
+  }
+  pos = pos + vel * dt;
+
+  // Keep runaway particles gently within generous outer margin
+  let padX = w * 0.32;
+  let padY = h * 0.32;
+  if (pos.x < -padX) { pos.x = -padX; vel.x = abs(vel.x) * 0.4; }
+  else if (pos.x > w + padX) { pos.x = w + padX; vel.x = -abs(vel.x) * 0.4; }
+  if (pos.y < -padY) { pos.y = -padY; vel.y = abs(vel.y) * 0.4; }
+  else if (pos.y > h + padY) { pos.y = h + padY; vel.y = -abs(vel.y) * 0.4; }
+
+  let curlCross = vel.x * curl.y - vel.y * curl.x;
+  rotAngle = rotAngle + (angVel + clamp(curlCross * 0.002, -4.0, 4.0)) * dt;
+
+  let speedSmooth = mix(p.extra.y, spd, 0.14);
+  let lifePhase = p.extra.x + dt;
+
+  // 9. Color update
+  var col = p.color.xyz;
+  var alpha = p.color.w;
+  if (colorMode == 1u) {
+    if (tCurr.posWeight.w > 0.5) {
+      let mixRate = clamp(dt * 7.5 + springEnvelope * 0.22, 0.04, 1.0);
+      col = mix(col, tCurr.rgba.xyz, mixRate);
+      alpha = mix(alpha, tCurr.rgba.w, mixRate);
+    } else {
+      let targetPal = select(samplePalette(clamp(speedSmooth / 480.0 * 0.6 + seed01 * 0.4, 0.0, 1.0)), sampleShardPalette(fract(seed01 * 1.73)), isShard);
+      col = mix(col, targetPal, dt * 3.0);
+    }
+  } else if (colorMode == 2u) {
+    let tVel = clamp(speedSmooth / 520.0, 0.0, 1.0);
+    let baseC = samplePalette(tVel);
+    let hotC = mix(baseC, vec3<f32>(1.0, 0.98, 0.93), smoothstep(0.62, 1.0, tVel) * 0.55);
+    col = mix(col, hotC, dt * 8.0);
+    alpha = 1.0;
+  } else {
+    let targetC = select(
+      samplePalette(clamp(speedSmooth / 460.0 * 0.62 + seed01 * 0.38, 0.0, 1.0)),
+      sampleShardPalette(fract(seed01 * 1.73 + lifePhase * 0.05)),
+      isShard
+    );
+    col = mix(col, targetC, clamp(dt * 6.5, 0.02, 1.0));
+    alpha = 1.0;
+  }
+
+  p.posVel = vec4<f32>(pos, vel);
+  p.color = vec4<f32>(col, alpha);
+  p.kin.y = rotAngle;
+  p.extra.x = lifePhase;
+  p.extra.y = speedSmooth;
+  particles[idx] = p;
+}
+`
+);
+var RENDER_WGSL = (
+  /* wgsl */
+  `
+struct Particle {
+  posVel: vec4<f32>,
+  color:  vec4<f32>,
+  kin:    vec4<f32>,
+  extra:  vec4<f32>,
+};
+
+struct RenderUniforms {
+  r: array<vec4<f32>, 6>,
+  // r[0]: sceneW, sceneH, srcW, srcH
+  // r[1]: camX, camY, camZoom, camRotRad
+  // r[2]: layerX, layerY, layerScaleX, layerScaleY
+  // r[3]: layerRotRad, layerOpacity, isFixed, blendMode (0 additive, 1 alpha)
+  // r[4]: size, shardSize, stretch, shardStroke
+  // r[5]: microGain, shardGain, count, reserved
+};
+
+@group(0) @binding(0) var<uniform> ru: RenderUniforms;
+@group(0) @binding(1) var<storage, read> particles: array<Particle>;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) localUv: vec2<f32>,
+  @location(1) color: vec4<f32>,
+  @location(2) shapeInfo: vec4<f32>, // x = shapeId, y = aspect, z = strokeHalf, w = aaWidth
+};
+
+@vertex
+fn vs_particle(
+  @builtin(vertex_index) vid: u32,
+  @builtin(instance_index) iid: u32
+) -> VsOut {
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 1.0, -1.0),
+    vec2<f32>(-1.0,  1.0),
+    vec2<f32>(-1.0,  1.0),
+    vec2<f32>( 1.0, -1.0),
+    vec2<f32>( 1.0,  1.0)
+  );
+  let corner = corners[vid];
+  let p = particles[iid];
+
+  let sceneW = ru.r[0].x;
+  let sceneH = ru.r[0].y;
+  let srcW = ru.r[0].z;
+  let srcH = ru.r[0].w;
+
+  let camX = ru.r[1].x;
+  let camY = ru.r[1].y;
+  let camZoom = ru.r[1].z;
+  let camRot = ru.r[1].w;
+
+  let layerX = ru.r[2].x;
+  let layerY = ru.r[2].y;
+  let layerSx = ru.r[2].z;
+  let layerSy = ru.r[2].w;
+
+  let layerRot = ru.r[3].x;
+  let layerOpacity = ru.r[3].y;
+  let isFixed = ru.r[3].z > 0.5;
+  let isAlphaBlend = ru.r[3].w > 0.5;
+
+  let baseSize = ru.r[4].x;
+  let shardSize = ru.r[4].y;
+  let stretch = ru.r[4].z;
+  let shardStroke = ru.r[4].w;
+
+  let microGain = ru.r[5].x;
+  let shardGain = ru.r[5].y;
+  let tightLock = ru.r[5].w;
+
+  let isShard = p.kin.w >= 15.5;
+  let shapeId = round(p.kin.w - select(0.0, 16.0, isShard));
+  let sizeJitter = max(0.35, p.extra.w);
+  let effShardSize = mix(shardSize, max(baseSize * 1.75, shardSize * 0.36), tightLock);
+  let radius = select(baseSize, effShardSize, isShard) * sizeJitter;
+
+  // Compute local oriented quad offset in layer px
+  let vel = p.posVel.zw;
+  let spd = length(vel);
+  let rotAngle = p.kin.y;
+
+  var axisX = vec2<f32>(cos(rotAngle), sin(rotAngle));
+  var halfLen = radius;
+  var halfWid = radius;
+  var aspect = 1.0;
+
+  if (shapeId < 0.5) {
+    // Velocity-aligned capsule streak ('spark')
+    if (spd > 6.0) {
+      axisX = vel / spd;
+    }
+    halfLen = radius * clamp(1.0 + spd * stretch * 0.0045, 1.0, 9.0);
+    halfWid = radius * 0.82;
+    aspect = halfLen / max(halfWid, 0.001);
+  }
+
+  let axisY = vec2<f32>(-axisX.y, axisX.x);
+  let localPos = p.posVel.xy + axisX * (corner.x * halfLen) + axisY * (corner.y * halfWid);
+
+  // Layer transform: scale -> rotate -> translate
+  let lsx = localPos.x * layerSx;
+  let lsy = localPos.y * layerSy;
+  let cl = cos(layerRot);
+  let sl = sin(layerRot);
+  let worldPos = vec2<f32>(layerX + lsx * cl - lsy * sl, layerY + lsx * sl + lsy * cl);
+
+  // Camera transform (matches renderer2d.ts exact order) unless layer.fixed === true
+  var screenPos = worldPos;
+  var effZoom = 1.0;
+  if (!isFixed) {
+    let d = worldPos - vec2<f32>(camX, camY);
+    let cc = cos(camRot);
+    let sc = sin(camRot);
+    let rotD = vec2<f32>(d.x * cc - d.y * sc, d.x * sc + d.y * cc);
+    screenPos = vec2<f32>(sceneW * 0.5, sceneH * 0.5) + rotD * camZoom;
+    effZoom = camZoom;
+  }
+
+  let ndcX = (screenPos.x / max(sceneW, 1.0)) * 2.0 - 1.0;
+  let ndcY = 1.0 - (screenPos.y / max(sceneH, 1.0)) * 2.0;
+
+  // Screen-space AA half-width in normalized [-1..1] local quad units (uniform-safe, no fwidth!)
+  let pxScale = (srcW / max(sceneW, 1.0) + srcH / max(sceneH, 1.0)) * 0.5;
+  let quadPx = max(1.0, halfWid * max(abs(layerSx), abs(layerSy)) * effZoom * pxScale);
+  let aaWidth = clamp(1.35 / quadPx, 0.015, 0.45);
+
+  // Tame additive energy during high-velocity burst overlap so shatter waves keep rich color gradients
+  let velAtten = select(1.0 / (1.0 + spd * 0.00055), 1.0, isShard || isAlphaBlend);
+  let gain = select(
+    select(microGain * velAtten, shardGain, isShard),
+    1.0,
+    isAlphaBlend
+  );
+
+  var out: VsOut;
+  out.pos = vec4<f32>(ndcX, ndcY, 0.0, 1.0);
+  out.localUv = corner;
+  out.color = vec4<f32>(p.color.xyz, p.color.w * layerOpacity * gain);
+  out.shapeInfo = vec4<f32>(shapeId, aspect, shardStroke * 0.5, aaWidth);
+  return out;
+}
+
+fn sdEquilateralTriangle(pIn: vec2<f32>, r: f32) -> f32 {
+  let k = 1.7320508;
+  var p = pIn;
+  p.x = abs(p.x) - r;
+  p.y = p.y + r / k;
+  if (p.x + k * p.y > 0.0) {
+    p = vec2<f32>(p.x - k * p.y, -k * p.x - p.y) * 0.5;
+  }
+  p.x = p.x - clamp(p.x, -2.0 * r, 0.0);
+  return -length(p) * sign(p.y);
+}
+
+fn evalShapeAlpha(uv: vec2<f32>, shapeId: u32, aspect: f32, strokeHalf: f32, aa: f32) -> f32 {
+  if (shapeId == 0u) {
+    // Oriented luminous capsule ('spark')
+    let pa = vec2<f32>(uv.x * aspect, uv.y);
+    let h = max(0.0, aspect - 1.0);
+    let d = length(vec2<f32>(max(0.0, abs(pa.x) - h), pa.y));
+    let core = 1.0 - smoothstep(max(0.0, 0.42 - aa), 0.92 + aa * 0.5, d);
+    let halo = exp(-d * d * 2.8) * 0.48 * (1.0 - smoothstep(0.75, 1.05, d));
+    return clamp(core + halo, 0.0, 1.0);
+  }
+  if (shapeId == 1u) {
+    // Crisp AA disc ('dot')
+    let d = length(uv);
+    return 1.0 - smoothstep(max(0.0, 0.86 - aa), 0.86 + aa, d);
+  }
+  if (shapeId == 2u) {
+    // Soft Gaussian glow ('soft')
+    let r2 = dot(uv, uv);
+    let r = sqrt(r2);
+    return exp(-3.2 * r2) * (1.0 - smoothstep(0.76, 1.0, r));
+  }
+  if (shapeId == 3u) {
+    // Hollow equilateral triangle ('tri')
+    let sd = sdEquilateralTriangle(uv * vec2<f32>(1.0, -1.0) + vec2<f32>(0.0, 0.1), 0.72);
+    let d = abs(sd) - strokeHalf;
+    return 1.0 - smoothstep(-aa, aa, d);
+  }
+  if (shapeId == 4u) {
+    // Hollow square ('square')
+    let q = abs(uv) - vec2<f32>(0.64, 0.64);
+    let sd = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0);
+    let d = abs(sd) - strokeHalf;
+    return 1.0 - smoothstep(-aa, aa, d);
+  }
+  if (shapeId == 5u) {
+    // Hollow diamond ('diamond')
+    let sd = (abs(uv.x) + abs(uv.y)) * 0.70710678 - 0.54;
+    let d = abs(sd) - strokeHalf;
+    return 1.0 - smoothstep(-aa, aa, d);
+  }
+  if (shapeId == 6u) {
+    // Hollow ring ('ring')
+    let sd = length(uv) - 0.68;
+    let d = abs(sd) - strokeHalf;
+    return 1.0 - smoothstep(-aa, aa, d);
+  }
+  // Crisp wireframe cross ('cross')
+  let p = abs(uv);
+  let q1 = p - vec2<f32>(0.74, strokeHalf);
+  let q2 = p - vec2<f32>(strokeHalf, 0.74);
+  let b1 = length(max(q1, vec2<f32>(0.0))) + min(max(q1.x, q1.y), 0.0);
+  let b2 = length(max(q2, vec2<f32>(0.0))) + min(max(q2.x, q2.y), 0.0);
+  let sd = min(b1, b2);
+  return 1.0 - smoothstep(-aa, aa, sd);
+}
+
+@fragment
+fn fs_particle_additive(inp: VsOut) -> @location(0) vec4<f32> {
+  let shapeId = u32(round(inp.shapeInfo.x));
+  let a = evalShapeAlpha(inp.localUv, shapeId, inp.shapeInfo.y, inp.shapeInfo.z, inp.shapeInfo.w);
+  if (a <= 0.002) { discard; }
+  let energy = a * inp.color.w;
+  return vec4<f32>(inp.color.xyz * energy, energy);
+}
+
+@fragment
+fn fs_particle_alpha(inp: VsOut) -> @location(0) vec4<f32> {
+  let shapeId = u32(round(inp.shapeInfo.x));
+  let a = evalShapeAlpha(inp.localUv, shapeId, inp.shapeInfo.y, inp.shapeInfo.z, inp.shapeInfo.w);
+  if (a <= 0.002) { discard; }
+  let alpha = clamp(a * inp.color.w, 0.0, 1.0);
+  return vec4<f32>(inp.color.xyz * alpha, alpha);
+}
+`
+);
+var HDR_COMPOSITE_WGSL = (
+  /* wgsl */
+  `
+struct CompositeUniforms {
+  params: vec4<f32>, // x = exposure, y = reserved, z = reserved, w = reserved
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var hdrTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> cu: CompositeUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_full(@builtin(vertex_index) idx: u32) -> VsOut {
+  var positions = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let p = positions[idx];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
+  return out;
+}
+
+@fragment
+fn fs_tonemap(inp: VsOut) -> @location(0) vec4<f32> {
+  let hdr = max(textureSampleLevel(hdrTex, samp, inp.uv, 0.0).rgb, vec3<f32>(0.0));
+  let effExp = max(0.05, cu.params.x) * 0.74;
+  let lum = max(hdr.r, max(hdr.g, hdr.b));
+  let mappedLum = 1.0 - exp(-lum * effExp);
+  let huePreserved = hdr * (mappedLum / max(lum, 1e-4));
+  // Subtle incandescent hot-core lift only in extreme overlap hotspots (preserves rich hue gradients during bursts)
+  let hotCore = smoothstep(3.2, 9.5, lum * effExp) * 0.30;
+  let mapped = mix(huePreserved, vec3<f32>(1.0, 0.99, 0.96), hotCore * mappedLum);
+  return vec4<f32>(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+`
+);
+var sharedPipelinesByDevice = /* @__PURE__ */ new WeakMap();
+function getOrCreatePipelines(device) {
+  const existing = sharedPipelinesByDevice.get(device);
+  if (existing)
+    return existing;
+  const computeBindGroupLayout = device.createBindGroupLayout({
+    entries: [
+      {
+        binding: 0,
+        visibility: STAGE_COMPUTE,
+        buffer: {
+          type: "uniform",
+          hasDynamicOffset: true,
+          minBindingSize: STEP_UNIFORM_FLOATS * 4
+        }
+      },
+      { binding: 1, visibility: STAGE_COMPUTE, buffer: { type: "storage" } },
+      { binding: 2, visibility: STAGE_COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 3, visibility: STAGE_COMPUTE, buffer: { type: "read-only-storage" } }
+    ]
+  });
+  const computePipelineLayout = device.createPipelineLayout({
+    bindGroupLayouts: [computeBindGroupLayout]
+  });
+  const computeModule = device.createShaderModule({ code: COMPUTE_WGSL });
+  const initPipeline = device.createComputePipeline({
+    layout: computePipelineLayout,
+    compute: { module: computeModule, entryPoint: "init_particles" }
+  });
+  const stepPipeline = device.createComputePipeline({
+    layout: computePipelineLayout,
+    compute: { module: computeModule, entryPoint: "step_particles" }
+  });
+  const renderBindGroupLayout = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: STAGE_VERTEX, buffer: { type: "uniform", minBindingSize: 96 } },
+      { binding: 1, visibility: STAGE_VERTEX, buffer: { type: "read-only-storage" } }
+    ]
+  });
+  const renderPipelineLayout = device.createPipelineLayout({
+    bindGroupLayouts: [renderBindGroupLayout]
+  });
+  const renderModule = device.createShaderModule({ code: RENDER_WGSL });
+  const renderAdditivePipeline = device.createRenderPipeline({
+    layout: renderPipelineLayout,
+    vertex: { module: renderModule, entryPoint: "vs_particle" },
+    fragment: {
+      module: renderModule,
+      entryPoint: "fs_particle_additive",
+      targets: [
+        {
+          format: "rgba16float",
+          blend: {
+            color: { srcFactor: "one", dstFactor: "one", operation: "add" },
+            alpha: { srcFactor: "one", dstFactor: "one", operation: "add" }
+          }
+        }
+      ]
+    },
+    primitive: { topology: "triangle-list" }
+  });
+  const renderAlphaPipeline = device.createRenderPipeline({
+    layout: renderPipelineLayout,
+    vertex: { module: renderModule, entryPoint: "vs_particle" },
+    fragment: {
+      module: renderModule,
+      entryPoint: "fs_particle_alpha",
+      targets: [
+        {
+          format: "rgba8unorm",
+          blend: {
+            color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+            alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
+          }
+        }
+      ]
+    },
+    primitive: { topology: "triangle-list" }
+  });
+  const compositeModule = device.createShaderModule({ code: HDR_COMPOSITE_WGSL });
+  const compositePipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: compositeModule, entryPoint: "vs_full" },
+    fragment: {
+      module: compositeModule,
+      entryPoint: "fs_tonemap",
+      targets: [
+        {
+          format: "rgba8unorm",
+          blend: {
+            color: { srcFactor: "one", dstFactor: "one-minus-src", operation: "add" },
+            alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
+          }
+        }
+      ]
+    },
+    primitive: { topology: "triangle-list" }
+  });
+  const sampler = device.createSampler({
+    magFilter: "linear",
+    minFilter: "linear",
+    addressModeU: "clamp-to-edge",
+    addressModeV: "clamp-to-edge"
+  });
+  const bundle = {
+    device,
+    computeBindGroupLayout,
+    renderBindGroupLayout,
+    initPipeline,
+    stepPipeline,
+    renderAdditivePipeline,
+    renderAlphaPipeline,
+    compositePipeline,
+    sampler
+  };
+  sharedPipelinesByDevice.set(device, bundle);
+  return bundle;
+}
+function buildConfigSignature(config, layerFrom) {
+  return fnv1aHash(JSON.stringify({
+    from: layerFrom,
+    w: config.width,
+    h: config.height,
+    count: config.count,
+    shape: config.shape,
+    sr: config.shardRatio,
+    ss: config.shardShapes,
+    curl: config.curlStrength,
+    cs: config.curlScale,
+    v: config.vortex,
+    rr: config.repellerRadius,
+    rs: config.repellerStrength,
+    g: config.gravity,
+    d: config.drag,
+    sk: config.springStiffness,
+    sd: config.springDamping,
+    tb: config.turbulence,
+    bi: config.burstImpulse,
+    seed: config.seed,
+    cm: config.colorMode,
+    pal: config.palette,
+    spal: config.shardPalette,
+    targets: config.targets.map((t) => ({
+      at: t.at,
+      kind: t.kind,
+      tr: t.transition,
+      td: t.transitionDuration,
+      hold: t.hold,
+      ox: t.offsetX,
+      oy: t.offsetY,
+      w: t.width,
+      h: t.height,
+      r: t.radius,
+      ir: t.innerRadius,
+      ls: t.lobeSpread,
+      txt: t.text,
+      fs: t.fontSize,
+      fw: t.fontWeight,
+      ff: t.fontFamily,
+      aid: t.assetId,
+      fit: t.fit,
+      htmlLen: t.html?.length ?? 0,
+      cssLen: t.css?.length ?? 0,
+      cm: t.colorMode,
+      pal: t.palette,
+      bi: t.burstImpulse
+    }))
+  }));
+}
+function writePaletteColors(dst, offset, palette, shardPalette, targetCx, targetCy) {
+  const palLen = Math.min(5, Math.max(1, palette.length));
+  const c0 = parseHexRgb01(palette[0] ?? "#FFFFFF");
+  const c1 = parseHexRgb01(palette[Math.min(1, palLen - 1)] ?? palette[0] ?? "#FFFFFF");
+  const c2 = parseHexRgb01(palette[Math.min(2, palLen - 1)] ?? palette[0] ?? "#FFFFFF");
+  const c3 = parseHexRgb01(palette[Math.min(3, palLen - 1)] ?? palette[0] ?? "#FFFFFF");
+  const c4 = parseHexRgb01(palette[Math.min(4, palLen - 1)] ?? palette[0] ?? "#FFFFFF");
+  const sLen = Math.min(4, Math.max(1, shardPalette.length));
+  const s0 = parseHexRgb01(shardPalette[0] ?? "#38BDF8");
+  const s1 = parseHexRgb01(shardPalette[Math.min(1, sLen - 1)] ?? shardPalette[0] ?? "#38BDF8");
+  const s2 = parseHexRgb01(shardPalette[Math.min(2, sLen - 1)] ?? shardPalette[0] ?? "#38BDF8");
+  const s3 = parseHexRgb01(shardPalette[Math.min(3, sLen - 1)] ?? shardPalette[0] ?? "#38BDF8");
+  dst[offset + 40] = c0[0];
+  dst[offset + 41] = c0[1];
+  dst[offset + 42] = c0[2];
+  dst[offset + 43] = palLen;
+  dst[offset + 44] = c1[0];
+  dst[offset + 45] = c1[1];
+  dst[offset + 46] = c1[2];
+  dst[offset + 47] = sLen;
+  dst[offset + 48] = c2[0];
+  dst[offset + 49] = c2[1];
+  dst[offset + 50] = c2[2];
+  dst[offset + 51] = targetCx;
+  dst[offset + 52] = c3[0];
+  dst[offset + 53] = c3[1];
+  dst[offset + 54] = c3[2];
+  dst[offset + 55] = targetCy;
+  dst[offset + 56] = s0[0];
+  dst[offset + 57] = s0[1];
+  dst[offset + 58] = s0[2];
+  dst[offset + 59] = 0;
+  dst[offset + 60] = s1[0];
+  dst[offset + 61] = s1[1];
+  dst[offset + 62] = s1[2];
+  dst[offset + 63] = 0;
+  dst[offset + 64] = s2[0];
+  dst[offset + 65] = s2[1];
+  dst[offset + 66] = s2[2];
+  dst[offset + 67] = 0;
+  dst[offset + 68] = s3[0];
+  dst[offset + 69] = s3[1];
+  dst[offset + 70] = s3[2];
+  dst[offset + 71] = 0;
+  dst[offset + 72] = c4[0];
+  dst[offset + 73] = c4[1];
+  dst[offset + 74] = c4[2];
+  dst[offset + 75] = 0;
+}
+var GpuParticlesEngine = class _GpuParticlesEngine {
+  device;
+  pipelines;
+  layers = /* @__PURE__ */ new Map();
+  hdrTexture = null;
+  hdrView = null;
+  hdrW = 0;
+  hdrH = 0;
+  compositeBindGroups = /* @__PURE__ */ new Map();
+  constructor(device) {
+    this.device = device;
+    this.pipelines = getOrCreatePipelines(device);
+  }
+  static async create() {
+    const device = await getSharedWebGPUDevice();
+    if (!device)
+      return null;
+    return new _GpuParticlesEngine(device);
+  }
+  ensureHdrTexture(w, h) {
+    if (!this.hdrTexture || this.hdrW !== w || this.hdrH !== h) {
+      try {
+        this.hdrTexture?.destroy();
+      } catch {
+      }
+      this.hdrTexture = this.device.createTexture({
+        size: [w, h, 1],
+        format: "rgba16float",
+        usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING
+      });
+      this.hdrView = this.hdrTexture.createView();
+      this.hdrW = w;
+      this.hdrH = h;
+      this.compositeBindGroups.clear();
+    }
+    return this.hdrView;
+  }
+  getCompositeBindGroup(state) {
+    const key = `${state.layerId}:${this.hdrW}x${this.hdrH}`;
+    let bg = this.compositeBindGroups.get(key);
+    if (!bg) {
+      bg = this.device.createBindGroup({
+        layout: this.pipelines.compositePipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: this.pipelines.sampler },
+          { binding: 1, resource: this.hdrView },
+          { binding: 2, resource: { buffer: state.compositeUniformBuffer } }
+        ]
+      });
+      this.compositeBindGroups.set(key, bg);
+    }
+    return bg;
+  }
+  disposeLayerState(state) {
+    try {
+      state.particleBuffer?.destroy();
+      state.stepUniformRingBuffer?.destroy();
+      state.renderUniformBuffer?.destroy();
+      state.compositeUniformBuffer?.destroy();
+      for (const snap of state.snapshots) {
+        snap.buffer?.destroy();
+      }
+      for (const tb of state.targetBuffers.values()) {
+        tb.buffer?.destroy();
+      }
+    } catch {
+    }
+    state.snapshots.length = 0;
+    state.targetBuffers.clear();
+    state.stepBindGroups.clear();
+  }
+  getOrCreateLayerState(layerId, config, layerFrom) {
+    const sig = buildConfigSignature(config, layerFrom);
+    const existing = this.layers.get(layerId);
+    if (existing && existing.configSignature === sig) {
+      return existing;
+    }
+    if (existing) {
+      this.disposeLayerState(existing);
+      this.layers.delete(layerId);
+    }
+    const count = config.count;
+    const particleBuffer = this.device.createBuffer({
+      size: count * PARTICLE_BYTES,
+      usage: BUF_STORAGE | BUF_COPY_SRC | BUF_COPY_DST
+    });
+    const stepUniformRingBuffer = this.device.createBuffer({
+      size: MAX_STEPS_PER_BATCH * STEP_UNIFORM_STRIDE_BYTES,
+      usage: BUF_UNIFORM | BUF_COPY_DST
+    });
+    const renderUniformBuffer = this.device.createBuffer({
+      size: 6 * 16,
+      // 6 x vec4<f32> = 96 bytes
+      usage: BUF_UNIFORM | BUF_COPY_DST
+    });
+    const compositeUniformBuffer = this.device.createBuffer({
+      size: 16,
+      usage: BUF_UNIFORM | BUF_COPY_DST
+    });
+    const renderBindGroup = this.device.createBindGroup({
+      layout: this.pipelines.renderBindGroupLayout,
+      entries: [
+        { binding: 0, resource: { buffer: renderUniformBuffer } },
+        { binding: 1, resource: { buffer: particleBuffer } }
+      ]
+    });
+    const state = {
+      layerId,
+      configSignature: sig,
+      count,
+      particleBuffer,
+      stepUniformRingBuffer,
+      stepStaging: new Float32Array(MAX_STEPS_PER_BATCH * STEP_UNIFORM_STRIDE_FLOATS),
+      renderUniformBuffer,
+      renderBindGroup,
+      compositeUniformBuffer,
+      snapshots: [],
+      snapshotUseCounter: 0,
+      targetBuffers: /* @__PURE__ */ new Map(),
+      stepBindGroups: /* @__PURE__ */ new Map(),
+      currentStep: -1,
+      initialized: false,
+      hadLivePointerPerturbation: false
+    };
+    this.layers.set(layerId, state);
+    return state;
+  }
+  getTargetGpuBuffer(state, config, targetIdx, assets) {
+    const target = targetIdx >= 0 && targetIdx < config.targets.length ? config.targets[targetIdx] : null;
+    const sampled = sampleGpuParticleTarget(state.layerId, target, config, assets, state.count);
+    const cached = state.targetBuffers.get(sampled.key);
+    if (cached)
+      return cached;
+    if (state.targetBuffers.size >= 10) {
+      const oldestKey = state.targetBuffers.keys().next().value;
+      if (oldestKey !== void 0) {
+        const old = state.targetBuffers.get(oldestKey);
+        try {
+          old?.buffer?.destroy();
+        } catch {
+        }
+        state.targetBuffers.delete(oldestKey);
+        state.stepBindGroups.clear();
+      }
+    }
+    const buf = this.device.createBuffer({
+      size: sampled.data.byteLength,
+      usage: BUF_STORAGE | BUF_COPY_DST
+    });
+    this.device.queue.writeBuffer(buf, 0, sampled.data);
+    const entry = { key: sampled.key, buffer: buf, count: sampled.count };
+    state.targetBuffers.set(sampled.key, entry);
+    return entry;
+  }
+  getStepBindGroup(state, prevTargetBuf, currTargetBuf) {
+    const key = `${prevTargetBuf.key}|${currTargetBuf.key}`;
+    let bg = state.stepBindGroups.get(key);
+    if (!bg) {
+      bg = this.device.createBindGroup({
+        layout: this.pipelines.computeBindGroupLayout,
+        entries: [
+          {
+            binding: 0,
+            resource: {
+              buffer: state.stepUniformRingBuffer,
+              offset: 0,
+              size: STEP_UNIFORM_FLOATS * 4
+            }
+          },
+          { binding: 1, resource: { buffer: state.particleBuffer } },
+          { binding: 2, resource: { buffer: prevTargetBuf.buffer } },
+          { binding: 3, resource: { buffer: currTargetBuf.buffer } }
+        ]
+      });
+      state.stepBindGroups.set(key, bg);
+    }
+    return bg;
+  }
+  captureSnapshot(encoder, state, step) {
+    const maxSnapshots = state.count > 15e4 ? 6 : 12;
+    const byteSize = state.count * PARTICLE_BYTES;
+    const existing = state.snapshots.find((s) => s.step === step);
+    if (existing) {
+      existing.lastUsed = ++state.snapshotUseCounter;
+      encoder.copyBufferToBuffer(state.particleBuffer, 0, existing.buffer, 0, byteSize);
+      return;
+    }
+    let buf;
+    if (state.snapshots.length >= maxSnapshots) {
+      let victimIdx = 0;
+      let minUse = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < state.snapshots.length; i++) {
+        if (state.snapshots[i].lastUsed < minUse) {
+          minUse = state.snapshots[i].lastUsed;
+          victimIdx = i;
+        }
+      }
+      buf = state.snapshots[victimIdx].buffer;
+      state.snapshots.splice(victimIdx, 1);
+    } else {
+      buf = this.device.createBuffer({
+        size: byteSize,
+        usage: BUF_COPY_SRC | BUF_COPY_DST
+      });
+    }
+    encoder.copyBufferToBuffer(state.particleBuffer, 0, buf, 0, byteSize);
+    state.snapshots.push({ step, buffer: buf, lastUsed: ++state.snapshotUseCounter });
+  }
+  fillStepUniforms(dst, slotIndex, config, layerFrom, step, pointerLocal) {
+    const off = slotIndex * STEP_UNIFORM_STRIDE_FLOATS;
+    const evalT = evaluateGpuParticleTargetsAtStep(config, layerFrom, step);
+    const simTime = step * GPU_PARTICLE_FIXED_DT;
+    dst[off + 0] = config.count;
+    dst[off + 1] = config.seed;
+    dst[off + 2] = GPU_PARTICLE_FIXED_DT;
+    dst[off + 3] = simTime;
+    dst[off + 4] = step;
+    dst[off + 5] = config.width;
+    dst[off + 6] = config.height;
+    dst[off + 7] = config.curlStrength;
+    dst[off + 8] = config.curlScale;
+    dst[off + 9] = config.vortex;
+    dst[off + 10] = config.repellerRadius;
+    dst[off + 11] = config.repellerStrength;
+    dst[off + 12] = config.gravity;
+    dst[off + 13] = config.drag;
+    dst[off + 14] = config.springStiffness;
+    dst[off + 15] = config.springDamping;
+    dst[off + 16] = config.turbulence;
+    dst[off + 17] = evalT.targetBlend;
+    dst[off + 18] = evalT.springEnvelope;
+    dst[off + 19] = evalT.springStrengthScale;
+    dst[off + 20] = evalT.burstKind;
+    dst[off + 21] = evalT.burstImpulse;
+    dst[off + 22] = evalT.burstCx;
+    dst[off + 23] = evalT.burstCy;
+    const shardPool = config.shardShapes;
+    const poolCount = Math.min(4, Math.max(1, shardPool.length));
+    dst[off + 24] = GPU_PARTICLE_COLOR_MODE_INDEX[evalT.colorMode] ?? 0;
+    dst[off + 25] = config.shardRatio;
+    dst[off + 26] = GPU_PARTICLE_SHAPE_INDEX[config.shape] ?? 0;
+    dst[off + 27] = poolCount;
+    dst[off + 28] = GPU_PARTICLE_SHAPE_INDEX[shardPool[0] ?? "tri"] ?? 3;
+    dst[off + 29] = GPU_PARTICLE_SHAPE_INDEX[shardPool[1 % poolCount] ?? "square"] ?? 4;
+    dst[off + 30] = GPU_PARTICLE_SHAPE_INDEX[shardPool[2 % poolCount] ?? "diamond"] ?? 5;
+    dst[off + 31] = GPU_PARTICLE_SHAPE_INDEX[shardPool[3 % poolCount] ?? "ring"] ?? 6;
+    if (pointerLocal && pointerLocal.active) {
+      dst[off + 32] = pointerLocal.x;
+      dst[off + 33] = pointerLocal.y;
+      dst[off + 34] = pointerLocal.vx;
+      dst[off + 35] = pointerLocal.vy;
+      dst[off + 36] = 1;
+      dst[off + 37] = GPU_PARTICLE_POINTER_MODE_INDEX[config.interactive.mode] ?? 2;
+      dst[off + 38] = config.interactive.radius;
+      dst[off + 39] = pointerLocal.strength;
+    } else {
+      dst[off + 32] = 0;
+      dst[off + 33] = 0;
+      dst[off + 34] = 0;
+      dst[off + 35] = 0;
+      dst[off + 36] = 0;
+      dst[off + 37] = 0;
+      dst[off + 38] = 0;
+      dst[off + 39] = 0;
+    }
+    writePaletteColors(dst, off, evalT.palette, evalT.shardPalette, evalT.targetCx, evalT.targetCy);
+    const currKind = evalT.currTarget?.kind ?? "field";
+    const initNearTarget = step === 0 && evalT.currTarget !== null && (currKind === "vortex" || currKind === "ring" || currKind === "figure8");
+    dst[off + 76] = evalT.activeInnerRadius;
+    dst[off + 77] = evalT.activeOuterRadius;
+    dst[off + 78] = GPU_PARTICLE_TARGET_KIND_INDEX[currKind] ?? 0;
+    dst[off + 79] = initNearTarget ? 1 : 0;
+    return { prevIdx: evalT.prevIdx, activeIdx: evalT.activeIdx };
+  }
+  /**
+   * Advances simulation to `tSec` (using deterministic fixed 120 Hz steps and 1 s GPU snapshots)
+   * and encodes the instanced SDF render (+ HDR soft-shoulder composite for additive) directly
+   * onto `srcTextureView` inside `frameEncoder` with zero CPU readback.
+   */
+  encodeLayer(frameEncoder, args) {
+    const { scene, layer, tSec, cam, srcTextureView, srcW, srcH, assets, pointer, deterministic } = args;
+    const layerFrom = layer.from ?? 0;
+    const layerTo = layer.to ?? Number.POSITIVE_INFINITY;
+    if (tSec < layerFrom || tSec > layerTo)
+      return;
+    const opacity = clamp(evalAnimatable(layer.opacity, tSec, 1), 0, 1);
+    if (opacity <= 2e-3)
+      return;
+    const config = resolveGpuParticlesConfig(layer, scene.width, scene.height);
+    const state = this.getOrCreateLayerState(layer.id, config, layerFrom);
+    const targetStep = Math.max(0, Math.round((tSec - layerFrom) * 120));
+    const lx = evalAnimatable(layer.x, tSec, 0);
+    const ly = evalAnimatable(layer.y, tSec, 0);
+    const ls = evalAnimatable(layer.scale, tSec, 1);
+    const lsx = layer.scaleX !== void 0 ? evalAnimatable(layer.scaleX, tSec, 1) : ls;
+    const lsy = layer.scaleY !== void 0 ? evalAnimatable(layer.scaleY, tSec, 1) : ls;
+    const lrotDeg = evalAnimatable(layer.rotate, tSec, 0);
+    const lrotRad = lrotDeg * Math.PI / 180;
+    let pointerLocal = null;
+    if (!deterministic && config.interactive.enabled && pointer && pointer.active) {
+      const screenX = pointer.x * scene.width;
+      const screenY = pointer.y * scene.height;
+      const screenVx = pointer.vx * scene.width;
+      const screenVy = pointer.vy * scene.height;
+      let wx = screenX;
+      let wy = screenY;
+      let wvx = screenVx;
+      let wvy = screenVy;
+      if (!layer.fixed) {
+        const invZoom = 1 / Math.max(0.05, cam.zoom);
+        const cr = Math.cos(-cam.rotate * Math.PI / 180);
+        const sr = Math.sin(-cam.rotate * Math.PI / 180);
+        const dx = (screenX - scene.width * 0.5) * invZoom;
+        const dy = (screenY - scene.height * 0.5) * invZoom;
+        wx = cam.x + dx * cr - dy * sr;
+        wy = cam.y + dx * sr + dy * cr;
+        wvx = screenVx * invZoom * cr - screenVy * invZoom * sr;
+        wvy = screenVx * invZoom * sr + screenVy * invZoom * cr;
+      }
+      const cl = Math.cos(-lrotRad);
+      const sl = Math.sin(-lrotRad);
+      const rlx = (wx - lx) * cl - (wy - ly) * sl;
+      const rly = (wx - lx) * sl + (wy - ly) * cl;
+      const invSx = Math.abs(lsx) > 1e-4 ? 1 / lsx : 1;
+      const invSy = Math.abs(lsy) > 1e-4 ? 1 / lsy : 1;
+      pointerLocal = {
+        active: true,
+        x: rlx * invSx,
+        y: rly * invSy,
+        vx: (wvx * cl - wvy * sl) * invSx,
+        vy: (wvx * sl + wvy * cl) * invSy,
+        strength: config.interactive.strength * (pointer.down ? config.interactive.dragBoost : 1)
+      };
+    }
+    let needInit = !state.initialized;
+    let restoreSnapshot = null;
+    const mustRestoreClean = deterministic && state.hadLivePointerPerturbation || targetStep < state.currentStep || targetStep - state.currentStep > 24 && state.initialized;
+    if (mustRestoreClean && state.initialized) {
+      let best = null;
+      for (const snap of state.snapshots) {
+        if (snap.step <= targetStep && (!best || snap.step > best.step)) {
+          best = snap;
+        }
+      }
+      const canContinueCurrent = !state.hadLivePointerPerturbation && targetStep >= state.currentStep && (!best || state.currentStep >= best.step);
+      if (!canContinueCurrent) {
+        if (best) {
+          restoreSnapshot = best;
+          best.lastUsed = ++state.snapshotUseCounter;
+          state.currentStep = best.step;
+        } else {
+          needInit = true;
+          state.currentStep = -1;
+        }
+        state.hadLivePointerPerturbation = false;
+      }
+    }
+    const startStep = needInit ? 0 : Math.max(0, state.currentStep);
+    const totalSimSteps = Math.max(0, targetStep - startStep);
+    const totalDispatches = (needInit ? 1 : 0) + totalSimSteps;
+    const applyPointerInBatch = pointerLocal !== null && totalSimSteps <= 24 && !needInit && !restoreSnapshot;
+    const cleanRun = !applyPointerInBatch && !state.hadLivePointerPerturbation;
+    if (applyPointerInBatch) {
+      state.hadLivePointerPerturbation = true;
+    }
+    const workgroups = Math.ceil(state.count / WORKGROUP_SIZE);
+    if (restoreSnapshot && totalDispatches === 0) {
+      frameEncoder.copyBufferToBuffer(restoreSnapshot.buffer, 0, state.particleBuffer, 0, state.count * PARTICLE_BYTES);
+      state.currentStep = restoreSnapshot.step;
+    } else if (totalDispatches > 0) {
+      let dispatchIdx = 0;
+      let didRestore = false;
+      while (dispatchIdx < totalDispatches) {
+        const chunkCount = Math.min(MAX_STEPS_PER_BATCH, totalDispatches - dispatchIdx);
+        const isFinalChunk = dispatchIdx + chunkCount >= totalDispatches;
+        const enc = isFinalChunk ? frameEncoder : this.device.createCommandEncoder();
+        if (restoreSnapshot && !didRestore) {
+          enc.copyBufferToBuffer(restoreSnapshot.buffer, 0, state.particleBuffer, 0, state.count * PARTICLE_BYTES);
+          didRestore = true;
+        }
+        const chunkOps = [];
+        for (let slot = 0; slot < chunkCount; slot++) {
+          const globalOp = dispatchIdx + slot;
+          const isInit = needInit && globalOp === 0;
+          const step = isInit ? 0 : startStep + (globalOp - (needInit ? 1 : 0)) + 1;
+          const stepPointer = !isInit && applyPointerInBatch ? pointerLocal : null;
+          const { prevIdx, activeIdx } = this.fillStepUniforms(state.stepStaging, slot, config, layerFrom, step, stepPointer);
+          const currBuf = this.getTargetGpuBuffer(state, config, activeIdx, assets);
+          const prevBuf = prevIdx >= 0 ? this.getTargetGpuBuffer(state, config, prevIdx, assets) : currBuf;
+          const bg = this.getStepBindGroup(state, prevBuf, currBuf);
+          chunkOps.push({ slot, isInit, step, bg });
+        }
+        this.device.queue.writeBuffer(state.stepUniformRingBuffer, 0, state.stepStaging, 0, chunkCount * STEP_UNIFORM_STRIDE_FLOATS);
+        for (const op of chunkOps) {
+          const pass = enc.beginComputePass();
+          pass.setPipeline(op.isInit ? this.pipelines.initPipeline : this.pipelines.stepPipeline);
+          pass.setBindGroup(0, op.bg, [op.slot * STEP_UNIFORM_STRIDE_BYTES]);
+          pass.dispatchWorkgroups(workgroups);
+          pass.end();
+          if (cleanRun && !op.isInit && op.step > 0 && op.step % SNAPSHOT_INTERVAL === 0) {
+            this.captureSnapshot(enc, state, op.step);
+          }
+        }
+        if (!isFinalChunk) {
+          this.device.queue.submit([enc.finish()]);
+        }
+        dispatchIdx += chunkCount;
+      }
+      state.initialized = true;
+      state.currentStep = targetStep;
+    }
+    const isAdditive = config.blend === "additive";
+    const evalFinal = evaluateGpuParticleTargetsAtStep(config, layerFrom, targetStep);
+    const springLockNow = clamp(evalFinal.springEnvelope * evalFinal.springStrengthScale, 0, 1);
+    const tightLockRaw = clamp((springLockNow - 0.72) / 0.26, 0, 1);
+    const tightLock = tightLockRaw * tightLockRaw * (3 - 2 * tightLockRaw);
+    const microGain = clamp(0.075 / Math.sqrt(Math.max(config.count, 1e4) / 8e4), 0.036, 0.18);
+    const shardGain = 0.85;
+    const ruData = new Float32Array([
+      scene.width,
+      scene.height,
+      srcW,
+      srcH,
+      cam.x,
+      cam.y,
+      cam.zoom,
+      cam.rotate * Math.PI / 180,
+      lx,
+      ly,
+      lsx,
+      lsy,
+      lrotRad,
+      opacity,
+      layer.fixed ? 1 : 0,
+      isAdditive ? 0 : 1,
+      config.size,
+      config.shardSize,
+      config.stretch,
+      config.shardStroke,
+      microGain,
+      shardGain,
+      config.count,
+      tightLock
+    ]);
+    this.device.queue.writeBuffer(state.renderUniformBuffer, 0, ruData);
+    if (isAdditive) {
+      const hdrView = this.ensureHdrTexture(srcW, srcH);
+      const accumPass = frameEncoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: hdrView,
+            loadOp: "clear",
+            clearValue: { r: 0, g: 0, b: 0, a: 0 },
+            storeOp: "store"
+          }
+        ]
+      });
+      accumPass.setPipeline(this.pipelines.renderAdditivePipeline);
+      accumPass.setBindGroup(0, state.renderBindGroup);
+      accumPass.draw(6, state.count, 0, 0);
+      accumPass.end();
+      this.device.queue.writeBuffer(state.compositeUniformBuffer, 0, new Float32Array([config.exposure, 0, 0, 0]));
+      const compPass = frameEncoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: srcTextureView,
+            loadOp: "load",
+            storeOp: "store"
+          }
+        ]
+      });
+      compPass.setPipeline(this.pipelines.compositePipeline);
+      compPass.setBindGroup(0, this.getCompositeBindGroup(state));
+      compPass.draw(3, 1, 0, 0);
+      compPass.end();
+    } else {
+      const alphaPass = frameEncoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: srcTextureView,
+            loadOp: "load",
+            storeOp: "store"
+          }
+        ]
+      });
+      alphaPass.setPipeline(this.pipelines.renderAlphaPipeline);
+      alphaPass.setBindGroup(0, state.renderBindGroup);
+      alphaPass.draw(6, state.count, 0, 0);
+      alphaPass.end();
+    }
+  }
+  dispose() {
+    for (const state of this.layers.values()) {
+      this.disposeLayerState(state);
+    }
+    this.layers.clear();
+    this.compositeBindGroups.clear();
+    try {
+      this.hdrTexture?.destroy();
+    } catch {
+    }
+    this.hdrTexture = null;
+    this.hdrView = null;
+    this.hdrW = 0;
+    this.hdrH = 0;
+  }
+};
+
+// dist/gpuParticlesFallback2d.js
+var FALLBACK_2D_MAX_PARTICLES = 4e3;
+var TAU = Math.PI * 2;
+var CPU_SNAPSHOT_INTERVAL = 120;
+var CPU_MAX_SNAPSHOTS = 8;
+var fallbackCache = /* @__PURE__ */ new Map();
+function clearGpuParticlesFallback2DCache() {
+  fallbackCache.clear();
+}
+function hash01U32(x) {
+  return (hashU32(x) & 16777215) / 16777216;
+}
+function hash2(ix, iy, seed) {
+  const hx = Math.imul(ix | 0, 668265261) >>> 0;
+  const hy = Math.imul(iy | 0, 374761393) >>> 0;
+  return hash01U32((hx ^ hy) + (seed >>> 0) >>> 0);
+}
+function valueNoise2D(px, py, seed) {
+  const fx = Math.floor(px);
+  const fy = Math.floor(py);
+  const tx = px - fx;
+  const ty = py - fy;
+  const ux = tx * tx * tx * (tx * (tx * 6 - 15) + 10);
+  const uy = ty * ty * ty * (ty * (ty * 6 - 15) + 10);
+  const a = hash2(fx, fy, seed);
+  const b = hash2(fx + 1, fy, seed);
+  const c = hash2(fx, fy + 1, seed);
+  const d = hash2(fx + 1, fy + 1, seed);
+  const m0 = a + (b - a) * ux;
+  const m1 = c + (d - c) * ux;
+  return (m0 + (m1 - m0) * uy) * 2 - 1;
+}
+function psiField(qx, qy, seed) {
+  const n1 = valueNoise2D(qx, qy, seed);
+  const n2 = valueNoise2D(qx * 2.03 + 17.3, qy * 2.03 - 11.7, (seed ^ 2654435769) >>> 0);
+  return n1 + 0.45 * n2;
+}
+function curlNoise2D(x, y, scale, time, seed) {
+  const qx = x * scale + time * 0.08;
+  const qy = y * scale + time * 0.18;
+  const eps = 0.015;
+  const inv2Eps = 1 / (2 * eps);
+  const dPsiDy = (psiField(qx, qy + eps, seed) - psiField(qx, qy - eps, seed)) * inv2Eps;
+  const dPsiDx = (psiField(qx + eps, qy, seed) - psiField(qx - eps, qy, seed)) * inv2Eps;
+  return [dPsiDy, -dPsiDx];
+}
+function smoothstep2(e0, e1, x) {
+  if (e1 <= e0)
+    return x >= e1 ? 1 : 0;
+  const t = clamp((x - e0) / (e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+function samplePaletteRgb(palette, u) {
+  if (palette.length === 0)
+    return [1, 1, 1];
+  if (palette.length === 1)
+    return palette[0];
+  const scaled = clamp(u, 0, 1) * (palette.length - 1);
+  const i = Math.min(palette.length - 2, Math.floor(scaled));
+  const f = scaled - i;
+  const a = palette[i];
+  const b = palette[i + 1];
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+}
+function initCpuState(layerId, config, layerFrom, count, sig, assets) {
+  const st = {
+    sig,
+    count,
+    currentStep: 0,
+    x: new Float32Array(count),
+    y: new Float32Array(count),
+    vx: new Float32Array(count),
+    vy: new Float32Array(count),
+    r: new Float32Array(count),
+    g: new Float32Array(count),
+    b: new Float32Array(count),
+    a: new Float32Array(count),
+    seed01: new Float32Array(count),
+    rot: new Float32Array(count),
+    angVel: new Float32Array(count),
+    shapeId: new Uint8Array(count),
+    isShard: new Uint8Array(count),
+    sizeJitter: new Float32Array(count),
+    speedSmooth: new Float32Array(count),
+    lifePhase: new Float32Array(count),
+    snapshots: []
+  };
+  const eval0 = evaluateGpuParticleTargetsAtStep(config, layerFrom, 0);
+  const currTarget = eval0.activeIdx >= 0 ? config.targets[eval0.activeIdx] : null;
+  const sampled0 = sampleGpuParticleTarget(layerId, currTarget, config, assets, count).data;
+  const initNearTarget = currTarget !== null && (currTarget.kind === "vortex" || currTarget.kind === "ring" || currTarget.kind === "figure8");
+  const palRgb = eval0.palette.map(parseHexRgb01);
+  const shardPalRgb = eval0.shardPalette.map(parseHexRgb01);
+  const baseShape = GPU_PARTICLE_SHAPE_INDEX[config.shape] ?? 0;
+  const shardPool = config.shardShapes.map((s) => GPU_PARTICLE_SHAPE_INDEX[s] ?? 3);
+  const poolLen = Math.max(1, shardPool.length);
+  const w = config.width;
+  const h = config.height;
+  const cx = eval0.targetCx;
+  const cy = eval0.targetCy;
+  const repR = config.repellerRadius;
+  const seed = config.seed >>> 0;
+  for (let i = 0; i < count; i++) {
+    const h0 = hash01U32((seed ^ Math.imul(i, 2654435769) + 1) >>> 0);
+    const h1 = hash01U32((seed ^ Math.imul(i, 2246822507) + 17) >>> 0);
+    const h2 = hash01U32((seed ^ Math.imul(i, 3266489909) + 53) >>> 0);
+    const h3 = hash01U32((seed ^ Math.imul(i, 668265263) + 97) >>> 0);
+    const h4 = hash01U32((seed ^ Math.imul(i, 374761393) + 131) >>> 0);
+    const tb = i * GPU_PARTICLE_TARGET_FLOATS;
+    let px = 0;
+    let py = 0;
+    if (initNearTarget && sampled0[tb + 3] > 0.5) {
+      const ja = h2 * TAU;
+      const jr = h3 * 22;
+      px = sampled0[tb] + Math.cos(ja) * jr;
+      py = sampled0[tb + 1] + Math.sin(ja) * jr;
+    } else if (repR > 1) {
+      const ang = (i + h0) / count * TAU;
+      const rMin = repR * 1.08;
+      const rMax = Math.min(w, h) * 0.48;
+      const rad = rMin + Math.pow(h1, 0.78) * Math.max(32, rMax - rMin);
+      px = cx + Math.cos(ang) * rad * 1.15;
+      py = cy + Math.sin(ang) * rad * 0.96;
+    } else {
+      px = w * (0.04 + h0 * 0.92);
+      py = h * (0.04 + h1 * 0.92);
+    }
+    const dx = px - cx;
+    const dy = py - cy;
+    const r = Math.hypot(dx, dy);
+    let vx = 0;
+    let vy = 0;
+    if (r > 1) {
+      const spd = config.vortex * 0.35 * (0.65 + 0.7 * h3);
+      vx = -dy / r * spd;
+      vy = dx / r * spd;
+    }
+    const isShard = h4 < config.shardRatio ? 1 : 0;
+    const shapeId = isShard ? shardPool[Math.floor(h2 * poolLen) % poolLen] : baseShape;
+    let rgb;
+    if (eval0.colorMode === "source" && sampled0[tb + 3] > 0.5) {
+      rgb = [sampled0[tb + 4], sampled0[tb + 5], sampled0[tb + 6]];
+    } else if (isShard) {
+      rgb = samplePaletteRgb(shardPalRgb, h0 * 1.73 % 1);
+    } else {
+      rgb = samplePaletteRgb(palRgb, h0);
+    }
+    st.x[i] = px;
+    st.y[i] = py;
+    st.vx[i] = vx;
+    st.vy[i] = vy;
+    st.r[i] = rgb[0];
+    st.g[i] = rgb[1];
+    st.b[i] = rgb[2];
+    st.a[i] = 1;
+    st.seed01[i] = h0;
+    st.rot[i] = h1 * TAU;
+    st.angVel[i] = (h3 - 0.5) * 2.8;
+    st.shapeId[i] = shapeId;
+    st.isShard[i] = isShard;
+    st.sizeJitter[i] = isShard ? 0.68 + h2 * 0.75 : 0.72 + h2 * 0.62;
+    st.speedSmooth[i] = Math.hypot(vx, vy);
+    st.lifePhase[i] = h1;
+  }
+  return st;
+}
+function captureCpuSnapshot(st, step) {
+  if (st.snapshots.some((s) => s.step === step))
+    return;
+  if (st.snapshots.length >= CPU_MAX_SNAPSHOTS) {
+    st.snapshots.shift();
+  }
+  st.snapshots.push({
+    step,
+    x: new Float32Array(st.x),
+    y: new Float32Array(st.y),
+    vx: new Float32Array(st.vx),
+    vy: new Float32Array(st.vy),
+    r: new Float32Array(st.r),
+    g: new Float32Array(st.g),
+    b: new Float32Array(st.b),
+    a: new Float32Array(st.a),
+    rot: new Float32Array(st.rot),
+    speedSmooth: new Float32Array(st.speedSmooth),
+    lifePhase: new Float32Array(st.lifePhase)
+  });
+}
+function stepCpuSimulation(st, layerId, config, layerFrom, step, assets) {
+  const dt = GPU_PARTICLE_FIXED_DT;
+  const simTime = step * dt;
+  const evalT = evaluateGpuParticleTargetsAtStep(config, layerFrom, step);
+  const currTarget = evalT.activeIdx >= 0 ? config.targets[evalT.activeIdx] : null;
+  const prevTarget = evalT.prevIdx >= 0 ? config.targets[evalT.prevIdx] : null;
+  const currData = sampleGpuParticleTarget(layerId, currTarget, config, assets, st.count).data;
+  const prevData = prevTarget ? sampleGpuParticleTarget(layerId, prevTarget, config, assets, st.count).data : currData;
+  const palRgb = evalT.palette.map(parseHexRgb01);
+  const shardPalRgb = evalT.shardPalette.map(parseHexRgb01);
+  const springLock = clamp(evalT.springEnvelope * evalT.springStrengthScale, 0, 1);
+  const isTightTarget = evalT.springStrengthScale > 0.85;
+  const flowDamp = isTightTarget ? 1 - 0.96 * springLock : clamp(1 - 0.52 * evalT.springEnvelope * Math.min(1, evalT.springStrengthScale * 1.8), 0.58, 1);
+  const dragMul = Math.exp(-config.drag * dt);
+  const w = config.width;
+  const h = config.height;
+  const rxBound = Math.max(64, w * 0.47);
+  const ryBound = Math.max(64, h * 0.47);
+  const effRepR = evalT.activeInnerRadius;
+  const voidGate = 1 - smoothstep2(0.35, 0.76, springLock);
+  const kBase = config.springStiffness * evalT.springEnvelope * evalT.springStrengthScale;
+  const dampScale = isTightTarget ? 1 : 0.28;
+  const seed = config.seed >>> 0;
+  const padX = w * 0.32;
+  const padY = h * 0.32;
+  for (let i = 0; i < st.count; i++) {
+    let px = st.x[i];
+    let py = st.y[i];
+    let vx = st.vx[i];
+    let vy = st.vy[i];
+    const s01 = st.seed01[i];
+    const isShard = st.isShard[i] !== 0;
+    const tb = i * GPU_PARTICLE_TARGET_FLOATS;
+    let ax = 0;
+    let ay = 0;
+    const isOuterDust = !isTightTarget && s01 > 0.85;
+    const [cxN, cyN] = curlNoise2D(px, py, config.curlScale, simTime, seed);
+    const dustCurl = isOuterDust ? 1.18 : 1;
+    ax += cxN * config.curlStrength * flowDamp * dustCurl;
+    ay += cyN * config.curlStrength * flowDamp * dustCurl;
+    const dx = px - evalT.targetCx;
+    const dy = py - evalT.targetCy;
+    const rCenter = Math.hypot(dx, dy);
+    const invR = 1 / Math.max(rCenter, 1);
+    if (Math.abs(config.vortex) > 0.01) {
+      const falloff = smoothstep2(12, 96, rCenter) / (1 + rCenter * 2e-3);
+      ax += -dy * invR * config.vortex * falloff * flowDamp;
+      ay += dx * invR * config.vortex * falloff * flowDamp;
+    }
+    const dustExpand = isOuterDust ? 1.48 : 1;
+    const normE = Math.hypot(dx / (rxBound * dustExpand), dy / (ryBound * dustExpand));
+    if (normE > 1 && springLock < 0.7 && rCenter > 1) {
+      const fPull = (normE - 1) * (isOuterDust ? 220 : 680) * (1 - springLock);
+      ax += -dx * invR * fPull;
+      ay += -dy * invR * fPull;
+    }
+    if (effRepR > 1 && config.repellerStrength > 0.1 && springLock < 0.78) {
+      const outerVoid = effRepR * 1.45;
+      if (rCenter < outerVoid) {
+        const push = smoothstep2(outerVoid, effRepR * 0.55, rCenter) * config.repellerStrength * voidGate;
+        const rxDir = rCenter > 0.5 ? dx * invR : Math.cos(s01 * TAU);
+        const ryDir = rCenter > 0.5 ? dy * invR : Math.sin(s01 * TAU);
+        ax += rxDir * push;
+        ay += ryDir * push;
+      }
+    }
+    if (evalT.springEnvelope > 1e-3 && evalT.springStrengthScale > 1e-3 && currData[tb + 3] > 0.5) {
+      let tx = currData[tb];
+      let ty = currData[tb + 1];
+      if (prevData[tb + 3] > 0.5) {
+        tx = prevData[tb] + (tx - prevData[tb]) * evalT.targetBlend;
+        ty = prevData[tb + 1] + (ty - prevData[tb + 1]) * evalT.targetBlend;
+      }
+      const kEff = kBase * (isTightTarget ? 1 + 1.6 * smoothstep2(0.75, 1, springLock) : isOuterDust ? 0.28 : 1);
+      const cSpring = 2 * Math.sqrt(Math.max(0.01, kEff)) * config.springDamping * dampScale;
+      ax += (tx - px) * kEff - vx * cSpring * evalT.springEnvelope;
+      ay += (ty - py) * kEff - vy * cSpring * evalT.springEnvelope;
+    }
+    if (evalT.burstKind > 0 && evalT.burstImpulse > 0.1) {
+      const dbx = px - evalT.burstCx;
+      const dby = py - evalT.burstCy;
+      const rb = Math.hypot(dbx, dby);
+      const bRand = hash01U32((seed ^ Math.imul(i, 2654435769) ^ Math.imul(step, 2246822507)) >>> 0);
+      const rdx = rb > 1 ? dbx / rb : Math.cos(s01 * TAU);
+      const rdy = rb > 1 ? dby / rb : Math.sin(s01 * TAU);
+      if (evalT.burstKind === 1) {
+        vx += (rdx * (0.62 + 0.76 * bRand) + cxN * 0.42) * evalT.burstImpulse;
+        vy += (rdy * (0.62 + 0.76 * bRand) + cyN * 0.42) * evalT.burstImpulse;
+      } else {
+        vx += (-rdy * (0.72 + 0.56 * bRand) + rdx * 0.28) * evalT.burstImpulse;
+        vy += (rdx * (0.72 + 0.56 * bRand) + rdy * 0.28) * evalT.burstImpulse;
+      }
+    }
+    ay += config.gravity * (1 - 0.86 * springLock);
+    if (config.turbulence > 0.05) {
+      const jx = hash01U32((Math.imul(i, 668265261) ^ Math.imul(step, 2654435769) ^ seed) >>> 0) * 2 - 1;
+      const jy = hash01U32((Math.imul(i, 374761393) ^ Math.imul(step, 3266489909) ^ seed + 37) >>> 0) * 2 - 1;
+      const tm = config.turbulence * (1 - 0.75 * springLock);
+      ax += jx * tm;
+      ay += jy * tm;
+    }
+    vx = (vx + ax * dt) * dragMul;
+    vy = (vy + ay * dt) * dragMul;
+    let spd = Math.hypot(vx, vy);
+    if (spd > 2400) {
+      const s = 2400 / spd;
+      vx *= s;
+      vy *= s;
+      spd = 2400;
+    }
+    px += vx * dt;
+    py += vy * dt;
+    if (px < -padX) {
+      px = -padX;
+      vx = Math.abs(vx) * 0.4;
+    } else if (px > w + padX) {
+      px = w + padX;
+      vx = -Math.abs(vx) * 0.4;
+    }
+    if (py < -padY) {
+      py = -padY;
+      vy = Math.abs(vy) * 0.4;
+    } else if (py > h + padY) {
+      py = h + padY;
+      vy = -Math.abs(vy) * 0.4;
+    }
+    const curlCross = vx * cyN - vy * cxN;
+    st.rot[i] += (st.angVel[i] + clamp(curlCross * 2e-3, -4, 4)) * dt;
+    const speedSmooth = st.speedSmooth[i] + (spd - st.speedSmooth[i]) * 0.14;
+    const lifePhase = st.lifePhase[i] + dt;
+    let tr = st.r[i];
+    let tg = st.g[i];
+    let tbC = st.b[i];
+    let ta = st.a[i];
+    if (evalT.colorMode === "source" && currData[tb + 3] > 0.5) {
+      const mr = clamp(dt * 7.5 + evalT.springEnvelope * 0.22, 0.04, 1);
+      tr += (currData[tb + 4] - tr) * mr;
+      tg += (currData[tb + 5] - tg) * mr;
+      tbC += (currData[tb + 6] - tbC) * mr;
+      ta += (currData[tb + 7] - ta) * mr;
+    } else if (evalT.colorMode === "velocity") {
+      const tv = clamp(speedSmooth / 520, 0, 1);
+      const base = samplePaletteRgb(palRgb, tv);
+      const hot = smoothstep2(0.62, 1, tv) * 0.55;
+      const mr = clamp(dt * 8, 0.02, 1);
+      tr += (base[0] + (1 - base[0]) * hot - tr) * mr;
+      tg += (base[1] + (0.98 - base[1]) * hot - tg) * mr;
+      tbC += (base[2] + (0.93 - base[2]) * hot - tbC) * mr;
+      ta = 1;
+    } else {
+      const targetRgb = isShard ? samplePaletteRgb(shardPalRgb, (s01 * 1.73 + lifePhase * 0.05) % 1) : samplePaletteRgb(palRgb, clamp(speedSmooth / 460 * 0.62 + s01 * 0.38, 0, 1));
+      const mr = clamp(dt * 6.5, 0.02, 1);
+      tr += (targetRgb[0] - tr) * mr;
+      tg += (targetRgb[1] - tg) * mr;
+      tbC += (targetRgb[2] - tbC) * mr;
+      ta = 1;
+    }
+    st.x[i] = px;
+    st.y[i] = py;
+    st.vx[i] = vx;
+    st.vy[i] = vy;
+    st.r[i] = tr;
+    st.g[i] = tg;
+    st.b[i] = tbC;
+    st.a[i] = ta;
+    st.speedSmooth[i] = speedSmooth;
+    st.lifePhase[i] = lifePhase;
+  }
+}
+function drawWireframeShape2D(ctx, shapeId, x, y, rad, rot, strokeRatio, colorCss) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.strokeStyle = colorCss;
+  ctx.lineWidth = Math.max(1, rad * strokeRatio * 1.4);
+  ctx.beginPath();
+  if (shapeId === 3) {
+    const r = rad * 0.85;
+    for (let k = 0; k < 3; k++) {
+      const a = -Math.PI / 2 + k * TAU / 3;
+      const px = Math.cos(a) * r;
+      const py = Math.sin(a) * r;
+      if (k === 0)
+        ctx.moveTo(px, py);
+      else
+        ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  } else if (shapeId === 4) {
+    const s = rad * 0.65;
+    ctx.rect(-s, -s, s * 2, s * 2);
+  } else if (shapeId === 5) {
+    const s = rad * 0.82;
+    ctx.moveTo(0, -s);
+    ctx.lineTo(s, 0);
+    ctx.lineTo(0, s);
+    ctx.lineTo(-s, 0);
+    ctx.closePath();
+  } else if (shapeId === 6) {
+    ctx.arc(0, 0, rad * 0.72, 0, TAU);
+  } else {
+    const s = rad * 0.75;
+    ctx.moveTo(-s, 0);
+    ctx.lineTo(s, 0);
+    ctx.moveTo(0, -s);
+    ctx.lineTo(0, s);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+function renderGpuParticlesFallback2D(ctx, layer, tSec, sceneW, sceneH, assets) {
+  const layerFrom = layer.from ?? 0;
+  const config = resolveGpuParticlesConfig(layer, sceneW, sceneH);
+  const count = Math.min(config.count, FALLBACK_2D_MAX_PARTICLES);
+  const targetStep = Math.max(0, Math.round((tSec - layerFrom) * 120));
+  const sig = fnv1aHash(JSON.stringify({
+    id: layer.id,
+    from: layerFrom,
+    count,
+    w: config.width,
+    h: config.height,
+    seed: config.seed,
+    preset: config.preset,
+    curl: config.curlStrength,
+    vortex: config.vortex,
+    targets: config.targets.map((t) => `${t.at}:${t.kind}:${t.text ?? ""}:${t.assetId ?? ""}`)
+  }));
+  let st = fallbackCache.get(layer.id);
+  if (!st || st.sig !== sig) {
+    st = initCpuState(layer.id, config, layerFrom, count, sig, assets);
+    fallbackCache.set(layer.id, st);
+  }
+  if (targetStep < st.currentStep) {
+    let bestSnap = null;
+    for (const snap of st.snapshots) {
+      if (snap.step <= targetStep && (!bestSnap || snap.step > bestSnap.step)) {
+        bestSnap = snap;
+      }
+    }
+    if (bestSnap) {
+      st.x.set(bestSnap.x);
+      st.y.set(bestSnap.y);
+      st.vx.set(bestSnap.vx);
+      st.vy.set(bestSnap.vy);
+      st.r.set(bestSnap.r);
+      st.g.set(bestSnap.g);
+      st.b.set(bestSnap.b);
+      st.a.set(bestSnap.a);
+      st.rot.set(bestSnap.rot);
+      st.speedSmooth.set(bestSnap.speedSmooth);
+      st.lifePhase.set(bestSnap.lifePhase);
+      st.currentStep = bestSnap.step;
+    } else {
+      st = initCpuState(layer.id, config, layerFrom, count, sig, assets);
+      fallbackCache.set(layer.id, st);
+    }
+  }
+  const maxSteps = Math.min(targetStep, st.currentStep + 1440);
+  for (let s = st.currentStep + 1; s <= maxSteps; s++) {
+    stepCpuSimulation(st, layer.id, config, layerFrom, s, assets);
+    if (s % CPU_SNAPSHOT_INTERVAL === 0) {
+      captureCpuSnapshot(st, s);
+    }
+  }
+  st.currentStep = maxSteps;
+  ctx.save();
+  const baseAlpha = ctx.globalAlpha;
+  if (config.blend === "additive") {
+    ctx.globalCompositeOperation = "lighter";
+  }
+  ctx.lineCap = "round";
+  const microAlphaScale = config.blend === "additive" ? 0.72 : 0.92;
+  for (let i = 0; i < st.count; i++) {
+    const px = st.x[i];
+    const py = st.y[i];
+    const r255 = Math.round(clamp(st.r[i], 0, 1) * 255);
+    const g255 = Math.round(clamp(st.g[i], 0, 1) * 255);
+    const b255 = Math.round(clamp(st.b[i], 0, 1) * 255);
+    const isShard = st.isShard[i] !== 0;
+    const shapeId = st.shapeId[i];
+    const rad = (isShard ? config.shardSize : config.size) * st.sizeJitter[i];
+    const alpha = clamp(st.a[i] * (isShard ? 0.95 : microAlphaScale) * baseAlpha, 0, 1);
+    if (alpha <= 0.01)
+      continue;
+    const css = `rgba(${r255},${g255},${b255},${alpha.toFixed(3)})`;
+    if (shapeId >= 3) {
+      drawWireframeShape2D(ctx, shapeId, px, py, rad, st.rot[i], config.shardStroke, css);
+    } else if (shapeId === 0) {
+      const vx = st.vx[i];
+      const vy = st.vy[i];
+      const spd = Math.hypot(vx, vy);
+      const halfLen = rad * clamp(1 + spd * config.stretch * 4e-3, 1, 8.5);
+      const dx = spd > 6 ? vx / spd * halfLen : Math.cos(st.rot[i]) * halfLen;
+      const dy = spd > 6 ? vy / spd * halfLen : Math.sin(st.rot[i]) * halfLen;
+      ctx.strokeStyle = css;
+      ctx.lineWidth = Math.max(1, rad * 1.45);
+      ctx.beginPath();
+      ctx.moveTo(px - dx, py - dy);
+      ctx.lineTo(px + dx, py + dy);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = css;
+      ctx.beginPath();
+      ctx.arc(px, py, Math.max(0.8, rad * (shapeId === 2 ? 1.35 : 0.95)), 0, TAU);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+// dist/renderer2d.js
+var FONT_STACKS2 = {
+  sans: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif',
+  rounded: 'ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif',
+  mono: 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace'
+};
+function applyShadow(ctx, shadow) {
+  if (!shadow)
+    return;
+  ctx.shadowColor = shadow.color;
+  ctx.shadowBlur = shadow.blur;
+  ctx.shadowOffsetX = shadow.offsetX ?? 0;
+  ctx.shadowOffsetY = shadow.offsetY ?? 0;
+}
+function clearShadow(ctx) {
+  ctx.shadowColor = "transparent";
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+}
+function drawLayeredRoundedShadow(ctx, w, h, r, shadow) {
+  if (!shadow || shadow.blur <= 0)
+    return;
+  const oy = shadow.offsetY ?? Math.round(shadow.blur * 0.42);
+  const ox = shadow.offsetX ?? 0;
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(0, 0, w, h, r);
+  ctx.shadowColor = "rgba(15, 23, 42, 0.08)";
+  ctx.shadowBlur = shadow.blur * 1.45;
+  ctx.shadowOffsetX = ox;
+  ctx.shadowOffsetY = oy * 1.35;
+  ctx.fillStyle = "rgba(0,0,0,0.01)";
+  ctx.fill();
+  ctx.beginPath();
+  ctx.roundRect(0, 0, w, h, r);
+  ctx.shadowColor = shadow.color;
+  ctx.shadowBlur = shadow.blur * 0.65;
+  ctx.shadowOffsetX = ox;
+  ctx.shadowOffsetY = oy * 0.62;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.roundRect(0, 0, w, h, r);
+  ctx.shadowColor = "rgba(15, 23, 42, 0.10)";
+  ctx.shadowBlur = Math.max(4, shadow.blur * 0.16);
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = Math.max(1.5, oy * 0.14);
+  ctx.fill();
+  ctx.restore();
+}
+function fontString(size, weight = 500, family = "sans") {
+  const key = family === "pixel" ? "mono" : family;
+  return `${weight} ${size}px ${FONT_STACKS2[key]}`;
+}
+function drawTrackedText(ctx, text, x, y, letterSpacing = 0, align = "left") {
+  if (!letterSpacing || Math.abs(letterSpacing) < 0.05) {
+    ctx.textAlign = align;
+    ctx.fillText(text, x, y);
+    return ctx.measureText(text).width;
+  }
+  const chars = [...text];
+  let totalW = 0;
+  const widths = chars.map((ch) => {
+    const w = ctx.measureText(ch).width;
+    totalW += w;
+    return w;
+  });
+  totalW += letterSpacing * Math.max(0, chars.length - 1);
+  let cursor = x;
+  if (align === "center")
+    cursor = x - totalW * 0.5;
+  else if (align === "right")
+    cursor = x - totalW;
+  ctx.textAlign = "left";
+  for (let i = 0; i < chars.length; i++) {
+    ctx.fillText(chars[i], cursor, y);
+    cursor += widths[i] + letterSpacing;
+  }
+  return totalW;
+}
+function measureTrackedText(ctx, text, letterSpacing = 0) {
+  if (!letterSpacing || Math.abs(letterSpacing) < 0.05) {
+    return ctx.measureText(text).width;
+  }
+  const chars = [...text];
+  let w = 0;
+  for (const ch of chars)
+    w += ctx.measureText(ch).width;
+  return w + letterSpacing * Math.max(0, chars.length - 1);
+}
+function drawGrid(ctx, layer, w, h) {
+  const sp = Math.max(8, layer.spacing);
+  const pad = Math.max(w, h) * 0.5;
+  const x0 = Math.floor(-pad / sp) * sp;
+  const y0 = Math.floor(-pad / sp) * sp;
+  const x1 = w + pad;
+  const y1 = h + pad;
+  if (layer.variant === "lines") {
+    ctx.strokeStyle = layer.color;
+    ctx.lineWidth = layer.lineWidth ?? 1;
+    ctx.beginPath();
+    for (let x = x0; x <= x1; x += sp) {
+      ctx.moveTo(x, y0);
+      ctx.lineTo(x, y1);
+    }
+    for (let y = y0; y <= y1; y += sp) {
+      ctx.moveTo(x0, y);
+      ctx.lineTo(x1, y);
+    }
+    ctx.stroke();
+    return;
+  }
+  ctx.fillStyle = layer.color;
+  const r = layer.dotRadius ?? 1.25;
+  for (let y = y0; y <= y1; y += sp) {
+    for (let x = x0; x <= x1; x += sp) {
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+function drawCardOrRect(ctx, layer, t) {
+  const w = Math.max(0, evalAnimatable(layer.width, t, 100));
+  const h = Math.max(0, evalAnimatable(layer.height, t, 100));
+  const r = layer.radius ?? 0;
+  if (layer.fill) {
+    drawLayeredRoundedShadow(ctx, w, h, r, layer.shadow);
+    ctx.beginPath();
+    ctx.roundRect(0, 0, w, h, r);
+    ctx.fillStyle = layer.fill;
+    ctx.fill();
+  }
+  if (layer.stroke) {
+    ctx.beginPath();
+    ctx.roundRect(0, 0, w, h, r);
+    ctx.strokeStyle = layer.stroke;
+    ctx.lineWidth = layer.strokeWidth ?? 1;
+    ctx.stroke();
+  }
+}
+function drawCircle(ctx, layer, t) {
+  const r = Math.max(0, evalAnimatable(layer.radius, t, 16));
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  if (layer.fill) {
+    ctx.fillStyle = layer.fill;
+    ctx.fill();
+  }
+  if (layer.stroke) {
+    ctx.strokeStyle = layer.stroke;
+    ctx.lineWidth = layer.strokeWidth ?? 1.5;
+    ctx.stroke();
+  }
+}
+function drawText(ctx, layer, t) {
+  const localT = t - (layer.from ?? 0);
+  const family = layer.fontFamily ?? "sans";
+  const weight = layer.fontWeight ?? 600;
+  const ls = layer.letterSpacing ?? 0;
+  const align = layer.align ?? "left";
+  const baseline = layer.baseline ?? "top";
+  const lineH = (layer.lineHeight ?? 1.18) * layer.fontSize;
+  const blur = evalAnimatable(layer.blur, t, 0);
+  const strike = evalAnimatable(layer.strikethrough, t, 0);
+  ctx.font = fontString(layer.fontSize, weight, family);
+  ctx.fillStyle = layer.color;
+  ctx.textBaseline = baseline;
+  if (blur > 0.15) {
+    ctx.filter = `blur(${blur.toFixed(2)}px)`;
+  }
+  const rawLines = layer.text.split("\n");
+  const stagger = layer.stagger ?? "none";
+  const staggerDelay = layer.staggerDelay ?? 0.065;
+  const staggerDur = layer.staggerDuration ?? 0.48;
+  const staggerOffsetY = layer.staggerOffsetY ?? layer.fontSize * 0.42;
+  if (family === "pixel") {
+    for (let li = 0; li < rawLines.length; li++) {
+      const y = li * lineH;
+      const w = drawPixelBitmapText(ctx, rawLines[li], 0, y, layer.fontSize, layer.color, align, baseline, ls);
+      if (strike > 0.01) {
+        const sx = align === "center" ? -w * 0.5 : align === "right" ? -w : 0;
+        const sy = baseline === "middle" ? y : y + layer.fontSize * 0.5;
+        ctx.strokeStyle = layer.strikethroughColor ?? layer.color;
+        ctx.lineWidth = Math.max(2, layer.fontSize * 0.08);
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(sx + w * clamp(strike, 0, 1), sy);
+        ctx.stroke();
+      }
+    }
+    ctx.filter = "none";
+    return;
+  }
+  if (stagger === "none") {
+    for (let li = 0; li < rawLines.length; li++) {
+      const y = li * lineH;
+      const w = drawTrackedText(ctx, rawLines[li], 0, y, ls, align);
+      if (strike > 0.01) {
+        drawStrikethrough(ctx, w, y, layer.fontSize, baseline, align, strike, layer.strikethroughColor ?? "#D3336A");
+      }
+    }
+    ctx.filter = "none";
+    return;
+  }
+  if (stagger === "line") {
+    for (let li = 0; li < rawLines.length; li++) {
+      const start = li * staggerDelay;
+      const u = clamp((localT - start) / staggerDur, 0, 1);
+      if (u <= 0)
+        continue;
+      const e = applyEasing(u, "springSnappy", Math.max(0, localT - start));
+      const alpha = clamp(u * 2.2, 0, 1);
+      const yBase = li * lineH;
+      ctx.save();
+      ctx.globalAlpha *= alpha;
+      ctx.beginPath();
+      ctx.rect(-2e3, yBase - layer.fontSize * 0.25, 4e3, lineH * 1.25);
+      ctx.clip();
+      const w = drawTrackedText(ctx, rawLines[li], 0, yBase + (1 - e) * staggerOffsetY, ls, align);
+      if (strike > 0.01) {
+        drawStrikethrough(ctx, w, yBase, layer.fontSize, baseline, align, strike, layer.strikethroughColor ?? "#D3336A");
+      }
+      ctx.restore();
+    }
+    ctx.filter = "none";
+    return;
+  }
+  let tokenIdx = 0;
+  for (let li = 0; li < rawLines.length; li++) {
+    const tokens = stagger === "word" ? rawLines[li].split(/(\s+)/) : [...rawLines[li]];
+    const totalW = measureTrackedText(ctx, rawLines[li], ls);
+    let cursorX = align === "center" ? -totalW * 0.5 : align === "right" ? -totalW : 0;
+    const yBase = li * lineH;
+    for (const tok of tokens) {
+      const tokW = measureTrackedText(ctx, tok, ls);
+      if (tok.trim().length > 0) {
+        const start = tokenIdx * staggerDelay;
+        tokenIdx++;
+        const elapsed = localT - start;
+        if (elapsed > 0) {
+          const u = clamp(elapsed / staggerDur, 0, 1);
+          const e = applyEasing(u, "springSnappy", elapsed);
+          const alpha = clamp(u * 2.5, 0, 1);
+          ctx.save();
+          ctx.globalAlpha *= alpha;
+          ctx.beginPath();
+          ctx.rect(cursorX - 8, yBase - layer.fontSize * 0.3, tokW + 16, lineH * 1.3);
+          ctx.clip();
+          drawTrackedText(ctx, tok, cursorX, yBase + (1 - e) * staggerOffsetY, ls, "left");
+          ctx.restore();
+        }
+      }
+      cursorX += tokW + (stagger === "char" ? ls : 0);
+    }
+    if (strike > 0.01) {
+      drawStrikethrough(ctx, totalW, yBase, layer.fontSize, baseline, align, strike, layer.strikethroughColor ?? "#D3336A");
+    }
+  }
+  ctx.filter = "none";
+}
+function drawStrikethrough(ctx, width, y, fontSize, baseline, align, progress, color) {
+  const x0 = align === "center" ? -width * 0.5 : align === "right" ? -width : 0;
+  const cy = baseline === "middle" ? y : baseline === "alphabetic" ? y - fontSize * 0.34 : y + fontSize * 0.54;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(2.5, fontSize * 0.075);
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(x0 - 4, cy);
+  ctx.lineTo(x0 - 4 + (width + 8) * clamp(progress, 0, 1), cy);
+  ctx.stroke();
+  ctx.restore();
+}
+function drawCounter(ctx, layer, t) {
+  const val = evalAnimatable(layer.value, t, 0);
+  const decimals = layer.decimals ?? 0;
+  const formatted = val.toLocaleString("en-US", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals
+  });
+  const text = `${layer.prefix ?? ""}${formatted}${layer.suffix ?? ""}`;
+  ctx.font = fontString(layer.fontSize, layer.fontWeight ?? 700, layer.fontFamily ?? "sans");
+  ctx.fillStyle = layer.color;
+  ctx.textBaseline = "top";
+  drawTrackedText(ctx, text, 0, 0, layer.letterSpacing ?? -layer.fontSize * 0.03, layer.align ?? "left");
+}
+function drawBadge(ctx, layer) {
+  const fs = layer.fontSize ?? 13;
+  const px = layer.paddingX ?? 12;
+  const py = layer.paddingY ?? 6;
+  const dotSpace = layer.dotColor ? 14 : 0;
+  ctx.font = fontString(fs, layer.fontWeight ?? 600, "sans");
+  const tw = ctx.measureText(layer.text).width;
+  const w = px * 2 + tw + dotSpace;
+  const h = fs + py * 2;
+  const r = layer.radius ?? h * 0.5;
+  ctx.beginPath();
+  ctx.roundRect(0, 0, w, h, r);
+  ctx.fillStyle = layer.fill;
+  ctx.fill();
+  if (layer.stroke) {
+    ctx.strokeStyle = layer.stroke;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+  if (layer.dotColor) {
+    ctx.fillStyle = layer.dotColor;
+    ctx.beginPath();
+    ctx.arc(px + 4, h * 0.5, 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = layer.color;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(layer.text, px + dotSpace, h * 0.5 + 0.5);
+}
+function buildRoundedPolyline(ctx, points, radius) {
+  if (points.length < 2)
+    return;
+  ctx.beginPath();
+  ctx.moveTo(points[0][0], points[0][1]);
+  if (points.length === 2 || radius <= 0) {
+    for (let i = 1; i < points.length; i++)
+      ctx.lineTo(points[i][0], points[i][1]);
+    return;
+  }
+  for (let i = 1; i < points.length - 1; i++) {
+    const [x0, y0] = points[i - 1];
+    const [x1, y1] = points[i];
+    const [x2, y2] = points[i + 1];
+    const l1 = Math.hypot(x1 - x0, y1 - y0);
+    const l2 = Math.hypot(x2 - x1, y2 - y1);
+    const r = Math.min(radius, l1 * 0.45, l2 * 0.45);
+    ctx.arcTo(x1, y1, x2, y2, r);
+  }
+  const last2 = points[points.length - 1];
+  ctx.lineTo(last2[0], last2[1]);
+}
+function drawPath(ctx, layer, t) {
+  const drawProg = clamp(evalAnimatable(layer.draw, t, 1), 0, 1);
+  if (drawProg <= 1e-3)
+    return;
+  ctx.lineCap = layer.lineCap ?? "round";
+  ctx.lineJoin = layer.lineJoin ?? "round";
+  ctx.lineWidth = layer.strokeWidth ?? 2.5;
+  ctx.strokeStyle = layer.stroke;
+  if (layer.points && layer.points.length >= 2) {
+    const sample = samplePolyline(layer.points, drawProg);
+    const total = Math.max(1, sample.totalLength);
+    buildRoundedPolyline(ctx, layer.points, layer.cornerRadius ?? 12);
+    if (layer.fill) {
+      ctx.fillStyle = layer.fill;
+      ctx.fill();
+    }
+    if (layer.dash) {
+      ctx.setLineDash(layer.dash);
+    } else if (drawProg < 0.999) {
+      ctx.setLineDash([total * drawProg, total]);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (layer.arrowEnd && drawProg > 0.1) {
+      const sz = layer.arrowSize ?? 8;
+      ctx.save();
+      ctx.translate(sample.x, sample.y);
+      ctx.rotate(sample.angle);
+      ctx.fillStyle = layer.stroke;
+      ctx.beginPath();
+      ctx.moveTo(2, 0);
+      ctx.lineTo(-sz, -sz * 0.56);
+      ctx.lineTo(-sz * 0.72, 0);
+      ctx.lineTo(-sz, sz * 0.56);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+    if (layer.pulse !== void 0) {
+      const pulseP = evalAnimatable(layer.pulse, t, -1);
+      if (pulseP >= 0 && pulseP <= 1) {
+        const pt = samplePolyline(layer.points, pulseP);
+        const pr = layer.pulseRadius ?? 5;
+        ctx.save();
+        ctx.fillStyle = layer.pulseColor ?? layer.stroke;
+        ctx.globalAlpha *= 0.25;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pr * 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pr, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+    return;
+  }
+  if (layer.d && typeof Path2D !== "undefined") {
+    const p2d = new Path2D(layer.d);
+    if (layer.fill) {
+      ctx.fillStyle = layer.fill;
+      ctx.fill(p2d);
+    }
+    if (layer.dash)
+      ctx.setLineDash(layer.dash);
+    else if (drawProg < 0.999)
+      ctx.setLineDash([2e3 * drawProg, 2e3]);
+    ctx.stroke(p2d);
+    ctx.setLineDash([]);
+  }
+}
+function drawSparkline(ctx, layer, t) {
+  const { width, height, values } = layer;
+  if (values.length < 2)
+    return;
+  const drawProg = clamp(evalAnimatable(layer.draw, t, 1), 0, 1);
+  if (layer.gridLines && layer.gridLines > 0) {
+    ctx.strokeStyle = layer.gridColor ?? "rgba(148, 163, 184, 0.22)";
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= layer.gridLines; i++) {
+      const y = height * i / layer.gridLines;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(width, y);
+      ctx.stroke();
+    }
+  }
+  const minV = Math.min(...values);
+  const maxV = Math.max(...values);
+  const span = Math.max(1e-6, maxV - minV);
+  const padY = height * 0.1;
+  const pts = values.map((v, i) => [
+    i / (values.length - 1) * width,
+    height - padY - (v - minV) / span * (height - padY * 2)
+  ]);
+  if (drawProg <= 1e-3)
+    return;
+  const clipW = width * drawProg;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(-6, -12, clipW + 6, height + 24);
+  ctx.clip();
+  const buildCurve = () => {
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length - 1; i++) {
+      const xc = (pts[i][0] + pts[i + 1][0]) * 0.5;
+      const yc = (pts[i][1] + pts[i + 1][1]) * 0.5;
+      ctx.quadraticCurveTo(pts[i][0], pts[i][1], xc, yc);
+    }
+    const last2 = pts[pts.length - 1];
+    ctx.lineTo(last2[0], last2[1]);
+  };
+  if (layer.fillTop) {
+    buildCurve();
+    ctx.lineTo(width, height);
+    ctx.lineTo(0, height);
+    ctx.closePath();
+    const grad = ctx.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, layer.fillTop);
+    grad.addColorStop(1, layer.fillBottom ?? "rgba(255,255,255,0)");
+    ctx.fillStyle = grad;
+    ctx.fill();
+  }
+  buildCurve();
+  ctx.strokeStyle = layer.stroke;
+  ctx.lineWidth = layer.strokeWidth ?? 3;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.stroke();
+  ctx.restore();
+  if (layer.showEndDot !== false && drawProg > 0.02) {
+    const exactIdx = drawProg * (pts.length - 1);
+    const i0 = Math.floor(exactIdx);
+    const i1 = Math.min(pts.length - 1, i0 + 1);
+    const frac = exactIdx - i0;
+    const dx = lerp(pts[i0][0], pts[i1][0], frac);
+    const dy = lerp(pts[i0][1], pts[i1][1], frac);
+    ctx.fillStyle = layer.stroke;
+    ctx.globalAlpha *= 0.22;
+    ctx.beginPath();
+    ctx.arc(dx, dy, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.arc(dx, dy, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#FFFFFF";
+    ctx.beginPath();
+    ctx.arc(dx, dy, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+function drawBarChart(ctx, layer, t) {
+  const localT = t - (layer.from ?? 0);
+  const baseProg = evalAnimatable(layer.progress, t, 1);
+  const barH = layer.barHeight ?? 14;
+  const gap = layer.gap ?? 24;
+  const stagger = layer.stagger ?? 0.08;
+  const labelColor = layer.labelColor ?? "#52525B";
+  const trackColor = layer.trackColor ?? "#EBEBF0";
+  for (let i = 0; i < layer.bars.length; i++) {
+    const bar = layer.bars[i];
+    const y = i * (barH + gap + 18);
+    const itemProg = layer.progress !== void 0 ? clamp(baseProg, 0, 1) : clamp(applyEasing(clamp((localT - i * stagger) / 0.65, 0, 1), "springSnappy", Math.max(0, localT - i * stagger)), 0, 1.04);
+    ctx.font = fontString(13, 600, "sans");
+    ctx.fillStyle = labelColor;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillText(bar.label, 0, y);
+    if (bar.valueLabel) {
+      ctx.textAlign = "right";
+      ctx.font = fontString(13, 700, "mono");
+      ctx.fillText(bar.valueLabel, layer.width, y);
+    }
+    const trackY = y + 20;
+    ctx.fillStyle = trackColor;
+    ctx.beginPath();
+    ctx.roundRect(0, trackY, layer.width, barH, barH * 0.5);
+    ctx.fill();
+    const ratio = clamp(bar.value / Math.max(1e-6, bar.max), 0, 1) * clamp(itemProg, 0, 1);
+    const fillW = Math.max(barH * 0.5, layer.width * ratio);
+    if (ratio > 5e-3) {
+      ctx.fillStyle = bar.color;
+      ctx.beginPath();
+      ctx.roundRect(0, trackY, fillW, barH, barH * 0.5);
+      ctx.fill();
+    }
+  }
+}
+function drawProgressRing(ctx, layer, t) {
+  const prog = clamp(evalAnimatable(layer.progress, t, 0), 0, 1);
+  ctx.lineWidth = layer.thickness;
+  ctx.lineCap = "round";
+  ctx.strokeStyle = layer.trackColor;
+  ctx.beginPath();
+  ctx.arc(0, 0, layer.radius, 0, Math.PI * 2);
+  ctx.stroke();
+  if (prog > 1e-3) {
+    ctx.strokeStyle = layer.color;
+    ctx.beginPath();
+    ctx.arc(0, 0, layer.radius, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * prog);
+    ctx.stroke();
+  }
+  if (layer.label) {
+    ctx.fillStyle = layer.labelColor ?? "#18181B";
+    ctx.font = fontString(Math.round(layer.radius * 0.42), 700, "sans");
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(layer.label, 0, 1);
+  }
+}
+function tokenizeCodeLine(line, dark) {
+  const palette = dark ? {
+    plain: "#E4E4E7",
+    comment: "#71717A",
+    string: "#86EFAC",
+    key: "#93C5FD",
+    keyword: "#F472B6",
+    number: "#FDE047",
+    punct: "#A1A1AA"
+  } : {
+    plain: "#18181B",
+    comment: "#71717A",
+    string: "#15803D",
+    key: "#2563EB",
+    keyword: "#C42C61",
+    number: "#B45309",
+    punct: "#52525B"
+  };
+  const trimmed = line.trimStart();
+  if (trimmed.startsWith("//") || trimmed.startsWith("#")) {
+    return [{ text: line, color: palette.comment }];
+  }
+  const tokens = [];
+  const regex = /(\/\/.*$|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b(?:const|let|export|import|from|return|async|await|true|false|null|type)\b|\b\d+(?:\.\d+)?\b|[A-Za-z_][\w-]*(?=\s*:)|[{}\[\](),:;=>]+|\s+|[^\s{}\[\](),:;=>"']+)/g;
+  let match;
+  while ((match = regex.exec(line)) !== null) {
+    const raw = match[0];
+    let color = palette.plain;
+    if (raw.startsWith("//"))
+      color = palette.comment;
+    else if (raw.startsWith('"') || raw.startsWith("'"))
+      color = palette.string;
+    else if (/^(const|let|export|import|from|return|async|await|true|false|null|type)$/.test(raw))
+      color = palette.keyword;
+    else if (/^\d/.test(raw))
+      color = palette.number;
+    else if (/^[{}\[\](),:;=>]+$/.test(raw))
+      color = palette.punct;
+    else if (line.slice(match.index + raw.length).trimStart().startsWith(":"))
+      color = palette.key;
+    tokens.push({ text: raw, color });
+  }
+  return tokens;
+}
+function drawCode(ctx, layer, t) {
+  const dark = (layer.theme ?? "dark") === "dark";
+  const r = layer.radius ?? 14;
+  const fs = layer.fontSize ?? 13.5;
+  const lh = Math.round(fs * 1.62);
+  const headerH = layer.title || layer.showDots !== false ? 38 : 12;
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(0, 0, layer.width, layer.height, r);
+  applyShadow(ctx, layer.shadow);
+  ctx.fillStyle = dark ? "#18181B" : "#FFFFFF";
+  ctx.fill();
+  clearShadow(ctx);
+  ctx.strokeStyle = dark ? "#27272A" : "#E4E4E7";
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+  ctx.clip();
+  if (headerH > 12) {
+    ctx.fillStyle = dark ? "#1F1F23" : "#F5F5F7";
+    ctx.fillRect(0, 0, layer.width, headerH);
+    ctx.strokeStyle = dark ? "#27272A" : "#E4E4E7";
+    ctx.beginPath();
+    ctx.moveTo(0, headerH);
+    ctx.lineTo(layer.width, headerH);
+    ctx.stroke();
+    if (layer.showDots !== false) {
+      const dots = ["#FF5F56", "#FFBD2E", "#27C93F"];
+      for (let i = 0; i < 3; i++) {
+        ctx.fillStyle = dots[i];
+        ctx.beginPath();
+        ctx.arc(18 + i * 16, headerH * 0.5, 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    if (layer.title) {
+      ctx.font = fontString(12, 600, "mono");
+      ctx.fillStyle = dark ? "#A1A1AA" : "#52525B";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(layer.title, layer.width * 0.5, headerH * 0.5 + 0.5);
+    }
+  }
+  const padTop = headerH + 14;
+  const gutterW = 42;
+  const highlightLine = layer.highlightLine !== void 0 ? evalAnimatable(layer.highlightLine, t, -1) : -1;
+  if (highlightLine >= 1 && highlightLine <= layer.lines.length + 0.5) {
+    const hy = padTop + (highlightLine - 1) * lh - 3;
+    ctx.fillStyle = dark ? "rgba(255, 210, 63, 0.12)" : "rgba(211, 51, 106, 0.08)";
+    ctx.fillRect(0, hy, layer.width, lh);
+    ctx.fillStyle = dark ? "#FFD23F" : "#D3336A";
+    ctx.fillRect(0, hy, 3, lh);
+  }
+  let charsLeft = layer.visibleChars !== void 0 ? Math.max(0, Math.floor(evalAnimatable(layer.visibleChars, t, 1e9))) : 1e9;
+  const totalChars = layer.lines.reduce((sum, l) => sum + l.length + 1, 0);
+  const isTyping = layer.visibleChars !== void 0 && charsLeft < totalChars;
+  ctx.font = fontString(fs, 500, "mono");
+  ctx.textBaseline = "top";
+  for (let i = 0; i < layer.lines.length; i++) {
+    if (charsLeft <= 0 && isTyping)
+      break;
+    const lineNum = i + 1;
+    const y = padTop + i * lh;
+    const dimmed = layer.focusRange && (lineNum < layer.focusRange[0] || lineNum > layer.focusRange[1]);
+    ctx.save();
+    if (dimmed)
+      ctx.globalAlpha *= 0.34;
+    ctx.fillStyle = dark ? "#52525B" : "#A1A1AA";
+    ctx.textAlign = "right";
+    ctx.fillText(String(lineNum), gutterW - 12, y);
+    const rawLine = layer.lines[i];
+    const shownLine = isTyping ? rawLine.slice(0, charsLeft) : rawLine;
+    charsLeft -= rawLine.length + 1;
+    ctx.textAlign = "left";
+    const tokens = tokenizeCodeLine(shownLine, dark);
+    let cx = gutterW;
+    for (const tok of tokens) {
+      ctx.fillStyle = tok.color;
+      ctx.fillText(tok.text, cx, y);
+      cx += ctx.measureText(tok.text).width;
+    }
+    if (isTyping && charsLeft <= 0 && Math.floor(t * 3) % 2 === 0) {
+      ctx.fillStyle = dark ? "#FFD23F" : "#D3336A";
+      ctx.fillRect(cx + 1, y + 1, 2, fs + 2);
+    }
+    ctx.restore();
+  }
+  ctx.restore();
+}
+function traceMacPointer(ctx) {
+  ctx.beginPath();
+  ctx.moveTo(0.8, 1);
+  ctx.lineTo(0.8, 18.6);
+  ctx.quadraticCurveTo(0.8, 20.1, 2, 19.2);
+  ctx.lineTo(5.9, 15.5);
+  ctx.lineTo(9.1, 22.1);
+  ctx.quadraticCurveTo(9.6, 23, 10.6, 22.6);
+  ctx.lineTo(12.6, 21.7);
+  ctx.quadraticCurveTo(13.5, 21.2, 13, 20.2);
+  ctx.lineTo(9.9, 13.7);
+  ctx.lineTo(15.4, 13.2);
+  ctx.quadraticCurveTo(16.9, 13, 15.9, 11.9);
+  ctx.lineTo(2.2, 0.5);
+  ctx.quadraticCurveTo(0.8, -0.3, 0.8, 1);
+  ctx.closePath();
+}
+function drawCursor(ctx, layer, t) {
+  const cur = evalCursor(layer.waypoints, t);
+  const size = layer.size ?? 28;
+  const speed = Math.hypot(cur.vx, cur.vy);
+  const accent = layer.rippleColor ?? "#D3336A";
+  if (cur.clickAge !== null) {
+    const p = clamp(cur.clickAge / 0.6, 0, 1);
+    const e = applyEasing(p, "easeOutExpo");
+    ctx.save();
+    ctx.fillStyle = accent;
+    ctx.globalAlpha *= (1 - p) * 0.16;
+    ctx.beginPath();
+    ctx.arc(cur.clickX, cur.clickY, 6 + e * 24, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = Math.max(1, 2.6 * (1 - p));
+    ctx.globalAlpha = (1 - p) * 0.85;
+    ctx.beginPath();
+    ctx.arc(cur.clickX, cur.clickY, 7 + e * 30, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (cur.dragging) {
+    ctx.save();
+    ctx.fillStyle = accent;
+    ctx.globalAlpha *= 0.15;
+    ctx.beginPath();
+    ctx.arc(cur.x + 2, cur.y + 2, 17, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(cur.x + 2, cur.y + 2, 13, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+  const lift = cur.pressed ? 0.35 : clamp(1 + speed * 45e-5, 1, 1.45);
+  const scale = size / 23 * (cur.pressed ? 0.86 : 1 + (lift - 1) * 0.08);
+  const tilt = clamp(cur.vx * 14e-5, -0.14, 0.14);
+  const bodyFill = layer.stroke ?? "#111113";
+  const haloStroke = layer.fill ?? "#FFFFFF";
+  if (cur.clickAge !== null && cur.clickAge < 0.38) {
+    const sp = clamp(cur.clickAge / 0.38, 0, 1);
+    const se = applyEasing(sp, "easeOutExpo");
+    ctx.save();
+    ctx.strokeStyle = accent;
+    ctx.lineCap = "round";
+    ctx.lineWidth = Math.max(1, 2.2 * (1 - sp));
+    ctx.globalAlpha *= (1 - sp) * 0.9;
+    for (let k = 0; k < 6; k++) {
+      const ang = k / 6 * Math.PI * 2 + 0.35;
+      const r0 = 10 + se * 14;
+      const r1 = 15 + se * 24;
+      ctx.beginPath();
+      ctx.moveTo(cur.clickX + Math.cos(ang) * r0, cur.clickY + Math.sin(ang) * r0);
+      ctx.lineTo(cur.clickX + Math.cos(ang) * r1, cur.clickY + Math.sin(ang) * r1);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  if (speed > 240) {
+    const ux = cur.vx / speed;
+    const uy = cur.vy / speed;
+    const trailDist = Math.min(20, speed * 0.013);
+    for (const [step, alpha] of [
+      [1, 0.07],
+      [0.5, 0.14]
+    ]) {
+      ctx.save();
+      ctx.globalAlpha *= alpha;
+      ctx.translate(cur.x - ux * trailDist * step, cur.y - uy * trailDist * step);
+      ctx.rotate(tilt);
+      ctx.scale(scale, scale);
+      traceMacPointer(ctx);
+      ctx.fillStyle = bodyFill;
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+  ctx.save();
+  ctx.translate(cur.x, cur.y);
+  ctx.rotate(tilt);
+  ctx.scale(scale, scale);
+  applyShadow(ctx, {
+    color: `rgba(15, 23, 42, ${cur.pressed ? 0.28 : 0.34})`,
+    blur: Math.round(12 * lift),
+    offsetX: Math.round(1.5 * lift),
+    offsetY: Math.round(5.5 * lift)
+  });
+  traceMacPointer(ctx);
+  ctx.strokeStyle = haloStroke;
+  ctx.lineWidth = 3.2;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.stroke();
+  clearShadow(ctx);
+  traceMacPointer(ctx);
+  ctx.fillStyle = bodyFill;
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+  ctx.lineWidth = 0.7;
+  ctx.stroke();
+  ctx.restore();
+}
+function drawCallout(ctx, layer) {
+  const padX = 14;
+  const padY = 10;
+  const dotSpace = layer.accent ? 14 : 0;
+  ctx.font = fontString(14, 600, "sans");
+  const titleW = ctx.measureText(layer.text).width;
+  let subW = 0;
+  if (layer.subtext) {
+    ctx.font = fontString(12, 500, "sans");
+    subW = ctx.measureText(layer.subtext).width;
+  }
+  const w = Math.max(titleW, subW) + padX * 2 + dotSpace;
+  const h = layer.subtext ? padY * 2 + 34 : padY * 2 + 18;
+  ctx.save();
+  applyShadow(ctx, layer.shadow ?? { color: "rgba(15, 23, 42, 0.16)", blur: 20, offsetY: 8 });
+  ctx.fillStyle = layer.fill ?? "#18181B";
+  ctx.beginPath();
+  ctx.roundRect(0, 0, w, h, 12);
+  ctx.fill();
+  clearShadow(ctx);
+  if (layer.stroke) {
+    ctx.strokeStyle = layer.stroke;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+  const ptr = layer.pointer ?? "none";
+  if (ptr !== "none") {
+    ctx.fillStyle = layer.fill ?? "#18181B";
+    ctx.beginPath();
+    if (ptr === "left") {
+      ctx.moveTo(0, h * 0.5 - 6);
+      ctx.lineTo(-7, h * 0.5);
+      ctx.lineTo(0, h * 0.5 + 6);
+    } else if (ptr === "right") {
+      ctx.moveTo(w, h * 0.5 - 6);
+      ctx.lineTo(w + 7, h * 0.5);
+      ctx.lineTo(w, h * 0.5 + 6);
+    } else if (ptr === "top") {
+      ctx.moveTo(w * 0.5 - 6, 0);
+      ctx.lineTo(w * 0.5, -7);
+      ctx.lineTo(w * 0.5 + 6, 0);
+    } else if (ptr === "bottom") {
+      ctx.moveTo(w * 0.5 - 6, h);
+      ctx.lineTo(w * 0.5, h + 7);
+      ctx.lineTo(w * 0.5 + 6, h);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+  if (layer.accent) {
+    ctx.fillStyle = layer.accent;
+    ctx.beginPath();
+    ctx.arc(padX + 4, padY + 9, 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.font = fontString(14, 600, "sans");
+  ctx.fillStyle = layer.color ?? "#FFFFFF";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.fillText(layer.text, padX + dotSpace, padY);
+  if (layer.subtext) {
+    ctx.font = fontString(12, 500, "sans");
+    ctx.fillStyle = layer.subColor ?? "#A1A1AA";
+    ctx.fillText(layer.subtext, padX + dotSpace, padY + 19);
+  }
+  ctx.restore();
+}
+function drawKeycap(ctx, layer, t) {
+  const pressed = clamp(evalAnimatable(layer.pressed, t, 0), 0, 1);
+  const dark = (layer.theme ?? "light") === "dark";
+  let cx = 0;
+  for (const key of layer.keys) {
+    ctx.font = fontString(14, 600, "mono");
+    const tw = ctx.measureText(key).width;
+    const kw = Math.max(34, tw + 22);
+    const kh = 34;
+    const dy = pressed * 2.5;
+    ctx.fillStyle = dark ? "#09090B" : "#D4D4D8";
+    ctx.beginPath();
+    ctx.roundRect(cx, 3, kw, kh, 8);
+    ctx.fill();
+    ctx.fillStyle = dark ? "#27272A" : "#FFFFFF";
+    ctx.strokeStyle = dark ? "#3F3F46" : "#E4E4E7";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(cx, dy, kw, kh, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = dark ? "#FAFAFA" : "#18181B";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(key, cx + kw * 0.5, dy + kh * 0.5 + 0.5);
+    cx += kw + 8;
+  }
+}
+function drawSourceFit(ctx, src, dx, dy, dw, dh, fit = "cover") {
+  const sw = "videoWidth" in src && src.videoWidth ? src.videoWidth : src.width;
+  const sh = "videoHeight" in src && src.videoHeight ? src.videoHeight : src.height;
+  if (!sw || !sh)
+    return;
+  const sRatio = sw / sh;
+  const dRatio = dw / dh;
+  let sx = 0;
+  let sy = 0;
+  let sWidth = sw;
+  let sHeight = sh;
+  if (fit === "cover") {
+    if (sRatio > dRatio) {
+      sWidth = sh * dRatio;
+      sx = (sw - sWidth) * 0.5;
+    } else {
+      sHeight = sw / dRatio;
+      sy = (sh - sHeight) * 0.5;
+    }
+    ctx.drawImage(src, sx, sy, sWidth, sHeight, dx, dy, dw, dh);
+  } else {
+    let rw = dw;
+    let rh = dh;
+    if (sRatio > dRatio) {
+      rh = dw / sRatio;
+    } else {
+      rw = dh * sRatio;
+    }
+    ctx.drawImage(src, dx + (dw - rw) * 0.5, dy + (dh - rh) * 0.5, rw, rh);
+  }
+}
+function resolveAsset(assets, assetId, mediaTimeSec) {
+  if (!assets)
+    return null;
+  if (assets.videoFrameAt) {
+    const dyn = assets.videoFrameAt(assetId, mediaTimeSec);
+    if (dyn)
+      return dyn;
+  }
+  return assets.images.get(assetId) ?? null;
+}
+function drawMedia(ctx, layer, t, assets) {
+  const r = layer.radius ?? 14;
+  const chromeH = layer.chromeTitle ? 34 : 0;
+  const totalH = layer.height + chromeH;
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(0, 0, layer.width, totalH, r);
+  applyShadow(ctx, layer.shadow);
+  ctx.fillStyle = layer.chromeTheme === "dark" ? "#18181B" : "#FFFFFF";
+  ctx.fill();
+  clearShadow(ctx);
+  ctx.clip();
+  if (chromeH > 0) {
+    const dark = layer.chromeTheme === "dark";
+    ctx.fillStyle = dark ? "#1F1F23" : "#F5F5F7";
+    ctx.fillRect(0, 0, layer.width, chromeH);
+    const dots = ["#FF5F56", "#FFBD2E", "#27C93F"];
+    for (let i = 0; i < 3; i++) {
+      ctx.fillStyle = dots[i];
+      ctx.beginPath();
+      ctx.arc(16 + i * 14, chromeH * 0.5, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.font = fontString(12, 600, "sans");
+    ctx.fillStyle = dark ? "#A1A1AA" : "#52525B";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(layer.chromeTitle ?? "", layer.width * 0.5, chromeH * 0.5 + 0.5);
+    ctx.strokeStyle = dark ? "#27272A" : "#E4E4E7";
+    ctx.beginPath();
+    ctx.moveTo(0, chromeH);
+    ctx.lineTo(layer.width, chromeH);
+    ctx.stroke();
+  }
+  const localT = Math.max(0, t - (layer.from ?? 0));
+  const mediaT = (layer.mediaStart ?? 0) + localT * (layer.playbackRate ?? 1);
+  const src = resolveAsset(assets, layer.assetId, mediaT);
+  if (src) {
+    drawSourceFit(ctx, src, 0, chromeH, layer.width, layer.height, layer.fit ?? "cover");
+  } else {
+    ctx.fillStyle = "#F5F5F7";
+    ctx.fillRect(0, chromeH, layer.width, layer.height);
+    ctx.fillStyle = "#71717A";
+    ctx.font = fontString(14, 600, "mono");
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`Asset: ${layer.assetId}`, layer.width * 0.5, chromeH + layer.height * 0.5);
+  }
+  ctx.restore();
+  if (layer.stroke) {
+    ctx.beginPath();
+    ctx.roundRect(0, 0, layer.width, totalH, r);
+    ctx.strokeStyle = layer.stroke;
+    ctx.lineWidth = layer.strokeWidth ?? 1.25;
+    ctx.stroke();
+  }
+}
+function drawWipe(ctx, layer, t, assets) {
+  const r = layer.radius ?? 16;
+  const split = clamp(evalAnimatable(layer.split, t, 0.5), 0, 1);
+  const divX = layer.width * split;
+  const localT = Math.max(0, t - (layer.from ?? 0));
+  const before = resolveAsset(assets, layer.beforeAssetId, localT);
+  const after = resolveAsset(assets, layer.afterAssetId, localT);
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(0, 0, layer.width, layer.height, r);
+  applyShadow(ctx, layer.shadow);
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fill();
+  clearShadow(ctx);
+  ctx.clip();
+  if (after)
+    drawSourceFit(ctx, after, 0, 0, layer.width, layer.height, "cover");
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, divX, layer.height);
+  ctx.clip();
+  if (before)
+    drawSourceFit(ctx, before, 0, 0, layer.width, layer.height, "cover");
+  ctx.restore();
+  const divColor = layer.dividerColor ?? "#18181B";
+  ctx.strokeStyle = divColor;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(divX, 0);
+  ctx.lineTo(divX, layer.height);
+  ctx.stroke();
+  ctx.fillStyle = divColor;
+  ctx.beginPath();
+  ctx.arc(divX, layer.height * 0.5, 16, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#FFFFFF";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(divX - 5, layer.height * 0.5 - 4);
+  ctx.lineTo(divX - 9, layer.height * 0.5);
+  ctx.lineTo(divX - 5, layer.height * 0.5 + 4);
+  ctx.moveTo(divX + 5, layer.height * 0.5 - 4);
+  ctx.lineTo(divX + 9, layer.height * 0.5);
+  ctx.lineTo(divX + 5, layer.height * 0.5 + 4);
+  ctx.stroke();
+  if (layer.beforeLabel && split > 0.16) {
+    drawCornerPill(ctx, 16, 16, layer.beforeLabel, "#18181B", "#FFFFFF");
+  }
+  if (layer.afterLabel && split < 0.84) {
+    ctx.font = fontString(12, 600, "sans");
+    const pw = ctx.measureText(layer.afterLabel).width + 22;
+    drawCornerPill(ctx, layer.width - pw - 16, 16, layer.afterLabel, "#FFD23F", "#2B1A10");
+  }
+  ctx.restore();
+  if (layer.stroke) {
+    ctx.beginPath();
+    ctx.roundRect(0, 0, layer.width, layer.height, r);
+    ctx.strokeStyle = layer.stroke;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+}
+function drawCornerPill(ctx, x, y, text, fill, color) {
+  ctx.save();
+  ctx.font = fontString(12, 600, "sans");
+  const w = ctx.measureText(text).width + 22;
+  const h = 26;
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 8);
+  ctx.fill();
+  ctx.fillStyle = color;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x + w * 0.5, y + h * 0.5 + 0.5);
+  ctx.restore();
+}
+function drawHtml(ctx, layer, assets) {
+  const key = htmlLayerCacheKey(layer);
+  const src = assets?.images.get(key) ?? null;
+  const r = layer.radius ?? 0;
+  ctx.save();
+  drawLayeredRoundedShadow(ctx, layer.width, layer.height, r, layer.shadow);
+  if (r > 0) {
+    ctx.beginPath();
+    ctx.roundRect(0, 0, layer.width, layer.height, r);
+    ctx.clip();
+  }
+  if (src) {
+    ctx.drawImage(src, 0, 0, layer.width, layer.height);
+  } else {
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, layer.width, layer.height);
+  }
+  ctx.restore();
+}
+function measureChildExtent(layer, t) {
+  if ("width" in layer && "height" in layer) {
+    return {
+      w: evalAnimatable(layer.width, t, 0),
+      h: evalAnimatable(layer.height, t, 0)
+    };
+  }
+  if (layer.type === "circle") {
+    const d = evalAnimatable(layer.radius, t, 16) * 2;
+    return { w: d, h: d };
+  }
+  if (layer.type === "text") {
+    return { w: 220, h: layer.fontSize * (layer.lineHeight ?? 1.2) };
+  }
+  return { w: 120, h: 48 };
+}
+function hash012(n) {
+  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+function hexToRgba(hex, alpha) {
+  const a = clamp(alpha, 0, 1).toFixed(3);
+  if (!hex.startsWith("#"))
+    return hex;
+  const clean = hex.slice(1).trim();
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    return `rgba(${r},${g},${b},${a})`;
+  }
+  if (clean.length >= 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return `rgba(${r},${g},${b},${a})`;
+  }
+  return `rgba(255,210,63,${a})`;
+}
+function drawParticles(ctx, layer, t) {
+  const count = clamp(Math.round(layer.count ?? 48), 1, 260);
+  const spreadX = layer.spreadX ?? 120;
+  const spreadY = layer.spreadY ?? 40;
+  const seed = (layer.seed ?? 1) * 97.31;
+  const preset = layer.preset;
+  const baseAlpha = ctx.globalAlpha;
+  ctx.save();
+  if (preset === "fire" || preset === "embers" || preset === "aura" || preset === "spores") {
+    ctx.globalCompositeOperation = "lighter";
+  }
+  for (let i = 0; i < count; i++) {
+    const h0 = hash012(seed + i * 13.7);
+    const h1 = hash012(seed + i * 29.3 + 5.1);
+    const h2 = hash012(seed + i * 47.9 + 11.7);
+    const h3 = hash012(seed + i * 71.1 + 19.3);
+    if (preset === "fire") {
+      const lifeDur = (layer.lifetime ?? 0.95) * (0.65 + h2 * 0.7);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 125) * (0.75 + h1 * 0.55);
+      const wind = layer.windX ?? 8;
+      const sway = Math.sin(t * (7 + h3 * 6) + i * 2.1) * (6 + life * 16);
+      const px = (h1 - 0.5) * spreadX * (1 - life * 0.55) + sway + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY * 0.4 - life * spd * lifeDur;
+      const sz = (layer.size ?? 12) * (0.65 + h3 * 0.75) * (1 - life * 0.72);
+      const alpha = Math.sin(Math.min(1, life * 4.5) * Math.PI * 0.5) * (1 - life) * (1 - life * 0.35);
+      if (sz < 0.8 || alpha < 0.01)
+        continue;
+      const coreCol = life < 0.28 ? "#FFF7C4" : life < 0.62 ? layer.color ?? "#FF9B26" : layer.colorEnd ?? "#DC2626";
+      const g = ctx.createRadialGradient(px, py, 0, px, py, sz * 1.45);
+      g.addColorStop(0, hexToRgba(coreCol, alpha * 0.92));
+      g.addColorStop(0.55, hexToRgba(layer.color ?? "#FF7B1A", alpha * 0.48));
+      g.addColorStop(1, "rgba(220,38,38,0)");
+      ctx.globalAlpha = baseAlpha;
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(px, py, sz * 1.05, sz * 1.65, sway * 0.012, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === "smoke") {
+      const lifeDur = (layer.lifetime ?? 2.8) * (0.7 + h2 * 0.6);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 58) * (0.7 + h1 * 0.6);
+      const wind = layer.windX ?? 26;
+      const curl = Math.sin(t * (1.8 + h3 * 1.6) + i * 1.7) * (10 + life * 24);
+      const px = (h1 - 0.5) * spreadX + curl + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY - life * spd * lifeDur;
+      const sz = (layer.size ?? 20) * (0.7 + h3 * 0.7) * (0.65 + life * 2.1);
+      const fadeIn = clamp(life * 4, 0, 1);
+      const fadeOut = clamp((1 - life) * 1.4, 0, 1);
+      const alpha = fadeIn * fadeOut * 0.28;
+      if (alpha < 6e-3)
+        continue;
+      const col = layer.color ?? "#2D242E";
+      const g = ctx.createRadialGradient(px, py, 0, px, py, sz);
+      g.addColorStop(0, hexToRgba(col, alpha));
+      g.addColorStop(0.6, hexToRgba(col, alpha * 0.45));
+      g.addColorStop(1, hexToRgba(col, 0));
+      ctx.globalAlpha = baseAlpha;
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(px, py, sz, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === "embers") {
+      const lifeDur = (layer.lifetime ?? 2.2) * (0.6 + h2 * 0.85);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 155) * (0.65 + h1 * 0.85);
+      const wind = (layer.windX ?? 42) * (0.5 + h3);
+      const swirl = Math.sin(t * (3.5 + h3 * 4.5) + i * 2.9) * (18 + life * 34);
+      const px = (h1 - 0.5) * spreadX + swirl + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY - life * spd * lifeDur;
+      const prevLife = Math.max(0, life - 0.032);
+      const prevSwirl = Math.sin((t - 0.032 * lifeDur) * (3.5 + h3 * 4.5) + i * 2.9) * (18 + prevLife * 34);
+      const ppx = (h1 - 0.5) * spreadX + prevSwirl + wind * prevLife * lifeDur;
+      const ppy = (h2 - 0.5) * spreadY - prevLife * spd * lifeDur;
+      const flicker = 0.65 + 0.35 * Math.sin(t * (16 + h2 * 14) + i);
+      const alpha = clamp(life * 6, 0, 1) * (1 - life) * flicker;
+      if (alpha < 0.02)
+        continue;
+      const r = (layer.size ?? 3.6) * (0.55 + h3 * 0.85) * (1 - life * 0.45);
+      ctx.globalAlpha = baseAlpha * alpha;
+      ctx.strokeStyle = h3 > 0.55 ? layer.color ?? "#FFD23F" : layer.colorEnd ?? "#FF6B2B";
+      ctx.lineWidth = Math.max(1.2, r * 0.9);
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(ppx, ppy);
+      ctx.lineTo(px, py);
+      ctx.stroke();
+      ctx.fillStyle = "#FFF8DC";
+      ctx.beginPath();
+      ctx.arc(px, py, Math.max(1, r * 0.62), 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === "spores") {
+      const lifeDur = (layer.lifetime ?? 4.8) * (0.7 + h2 * 0.7);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 38) * (0.5 + h1 * 0.9);
+      const wind = layer.windX ?? 24;
+      const drift = Math.sin(t * (1.2 + h3 * 1.4) + i * 3.1) * 28;
+      const px = (h1 - 0.5) * spreadX + drift + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY - life * spd * lifeDur;
+      const twinkle = 0.4 + 0.6 * Math.pow(0.5 + 0.5 * Math.sin(t * (2.6 + h2 * 3.4) + i * 1.9), 2);
+      const env = Math.sin(life * Math.PI);
+      const alpha = env * twinkle * 0.92;
+      if (alpha < 0.02)
+        continue;
+      const r = (layer.size ?? 3.8) * (0.55 + h3 * 0.9);
+      const col = h3 > 0.45 ? layer.color ?? "#FFE8A3" : layer.colorEnd ?? "#FFD23F";
+      const g = ctx.createRadialGradient(px, py, 0, px, py, r * 2.6);
+      g.addColorStop(0, hexToRgba("#FFFFFF", alpha));
+      g.addColorStop(0.35, hexToRgba(col, alpha * 0.85));
+      g.addColorStop(1, hexToRgba(col, 0));
+      ctx.globalAlpha = baseAlpha;
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(px, py, r * 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === "aura") {
+      const lifeDur = (layer.lifetime ?? 1.1) * (0.55 + h2 * 0.75);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 340) * (0.7 + h1 * 0.7);
+      const sway = Math.sin(t * (9 + h3 * 8) + i * 2.3) * 14;
+      const px = (h1 - 0.5) * spreadX + sway;
+      const py = (h2 - 0.5) * spreadY - life * spd * lifeDur;
+      const len = (layer.size ?? 24) * (0.7 + h3 * 1.4) * (1 - life * 0.4);
+      const alpha = clamp(life * 5, 0, 1) * (1 - life) * 0.9;
+      if (alpha < 0.02)
+        continue;
+      const col = h3 > 0.42 ? layer.color ?? "#38BDF8" : layer.colorEnd ?? "#818CF8";
+      ctx.globalAlpha = baseAlpha * alpha;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = Math.max(1.6, 1.5 + h2 * 2.8);
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(px, py + len);
+      ctx.lineTo(px + sway * 0.14, py - len * 0.35);
+      ctx.stroke();
+      ctx.fillStyle = "#E0F2FE";
+      ctx.beginPath();
+      ctx.arc(px + sway * 0.14, py - len * 0.35, 2 + h2 * 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === "snow") {
+      const lifeDur = (layer.lifetime ?? 4.2) * (0.65 + h2 * 0.75);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 125) * (0.6 + h1 * 0.9);
+      const wind = layer.windX ?? -72;
+      const flutter = Math.sin(t * (2.2 + h3 * 2.4) + i * 2.7) * 18;
+      const px = (h1 - 0.5) * spreadX + flutter + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY + life * spd * lifeDur;
+      const r = (layer.size ?? 3.2) * (0.45 + h3 * 0.95);
+      const alpha = Math.sin(life * Math.PI) * (0.45 + h2 * 0.5);
+      if (alpha < 0.02)
+        continue;
+      ctx.globalAlpha = baseAlpha * alpha;
+      ctx.fillStyle = layer.color ?? "#F1F5F9";
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (preset === "rain") {
+      const lifeDur = (layer.lifetime ?? 0.75) * (0.65 + h2 * 0.65);
+      const life = ((t / lifeDur + h0) % 1 + 1) % 1;
+      const spd = (layer.speed ?? 680) * (0.8 + h1 * 0.4);
+      const wind = layer.windX ?? -160;
+      const px = (h1 - 0.5) * spreadX + wind * life * lifeDur;
+      const py = (h2 - 0.5) * spreadY + life * spd * lifeDur;
+      const len = (layer.size ?? 26) * (0.7 + h3 * 0.7);
+      const alpha = Math.sin(life * Math.PI) * 0.55;
+      if (alpha < 0.02)
+        continue;
+      ctx.globalAlpha = baseAlpha * alpha;
+      ctx.strokeStyle = layer.color ?? "#BAE6FD";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + wind / Math.max(1, spd) * len, py + len);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+function drawLight(ctx, layer, t) {
+  const kind = layer.kind;
+  const intensity = clamp(layer.intensity ?? 0.55, 0, 1);
+  const speed = layer.speed ?? 1;
+  const seed = (layer.seed ?? 1) * 3.7;
+  const baseAlpha = ctx.globalAlpha;
+  ctx.save();
+  if (kind === "torch") {
+    const flicker = 0.82 + 0.13 * Math.sin(t * 10.5 * speed + seed) + 0.07 * Math.sin(t * 23.1 * speed + seed * 2.3) + 0.05 * Math.cos(t * 15.7 * speed - seed);
+    const r = (layer.radius ?? 190) * (0.92 + 0.12 * flicker);
+    const col = layer.color ?? "#FF9A2E";
+    ctx.globalCompositeOperation = "lighter";
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+    g.addColorStop(0, hexToRgba("#FFF4C4", intensity * flicker * 0.55));
+    g.addColorStop(0.32, hexToRgba(col, intensity * flicker * 0.34));
+    g.addColorStop(0.7, hexToRgba(col, intensity * flicker * 0.1));
+    g.addColorStop(1, hexToRgba(col, 0));
+    ctx.globalAlpha = baseAlpha;
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (kind === "beam") {
+    const baseAngle = (layer.angle ?? 125) * Math.PI / 180;
+    const swayRad = (layer.sway ?? 8) * Math.PI / 180 * Math.sin(t * 0.85 * speed + seed);
+    const pulse = 0.84 + 0.16 * Math.sin(t * 1.45 * speed + seed * 1.7);
+    const halfW = (layer.radius ?? 260) * 0.5;
+    const len = layer.length ?? 720;
+    const col = layer.color ?? "#FFE8A3";
+    ctx.globalCompositeOperation = "lighter";
+    ctx.rotate(baseAngle + swayRad);
+    const g = ctx.createLinearGradient(0, 0, len, 0);
+    g.addColorStop(0, hexToRgba("#FFFFFF", intensity * pulse * 0.45));
+    g.addColorStop(0.22, hexToRgba(col, intensity * pulse * 0.34));
+    g.addColorStop(0.75, hexToRgba(col, intensity * pulse * 0.1));
+    g.addColorStop(1, hexToRgba(col, 0));
+    ctx.globalAlpha = baseAlpha;
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(0, -halfW * 0.28);
+    ctx.lineTo(len, -halfW);
+    ctx.lineTo(len, halfW);
+    ctx.lineTo(0, halfW * 0.28);
+    ctx.closePath();
+    ctx.fill();
+  } else if (kind === "shadow") {
+    const travel = (layer.sway ?? 280) * Math.sin(t * 0.55 * speed + seed);
+    const driftY = Math.cos(t * 0.35 * speed + seed) * 28;
+    const rx = layer.radius ?? 380;
+    const ry = rx * 0.58;
+    const col = layer.color ?? "#05040A";
+    ctx.translate(travel, driftY);
+    const g = ctx.createRadialGradient(0, 0, rx * 0.12, 0, 0, rx);
+    g.addColorStop(0, hexToRgba(col, intensity * 0.62));
+    g.addColorStop(0.55, hexToRgba(col, intensity * 0.3));
+    g.addColorStop(1, hexToRgba(col, 0));
+    ctx.globalAlpha = baseAlpha;
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, -0.22, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+function drawGroup(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false) {
+  const stagger = layer.staggerDelay ?? 0;
+  for (let i = 0; i < layer.children.length; i++) {
+    const child = layer.children[i];
+    const shiftedT = stagger > 0 ? t - i * stagger : t;
+    drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets, skipGpuParticles);
+  }
+}
+function drawStack(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false) {
+  const dir = layer.direction ?? "column";
+  const gap = layer.gap ?? 16;
+  const pad = layer.padding ?? 0;
+  const stagger = layer.staggerDelay ?? 0;
+  let offset = pad;
+  for (let i = 0; i < layer.children.length; i++) {
+    const child = layer.children[i];
+    const shiftedT = stagger > 0 ? t - i * stagger : t;
+    const ext = measureChildExtent(child, shiftedT);
+    ctx.save();
+    if (dir === "row")
+      ctx.translate(offset, pad);
+    else
+      ctx.translate(pad, offset);
+    drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets, skipGpuParticles);
+    ctx.restore();
+    offset += (dir === "row" ? ext.w : ext.h) + gap;
+  }
+}
+function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false) {
+  if (skipGpuParticles && layer.type === "gpuParticles")
+    return;
+  const from = layer.from ?? 0;
+  const to = layer.to ?? Number.POSITIVE_INFINITY;
+  if (t < from || t > to)
+    return;
+  const opacity = clamp(evalAnimatable(layer.opacity, t, 1), 0, 1);
+  if (opacity <= 2e-3)
+    return;
+  const x = evalAnimatable(layer.x, t, 0);
+  const y = evalAnimatable(layer.y, t, 0);
+  const s = evalAnimatable(layer.scale, t, 1);
+  const sx = layer.scaleX !== void 0 ? evalAnimatable(layer.scaleX, t, 1) : s;
+  const sy = layer.scaleY !== void 0 ? evalAnimatable(layer.scaleY, t, 1) : s;
+  const rot = evalAnimatable(layer.rotate, t, 0);
+  ctx.save();
+  ctx.globalAlpha = opacity;
+  ctx.translate(x, y);
+  if (rot !== 0)
+    ctx.rotate(rot * Math.PI / 180);
+  if (sx !== 1 || sy !== 1)
+    ctx.scale(sx, sy);
+  if (layer.reveal !== void 0) {
+    const rev = clamp(evalAnimatable(layer.reveal, t, 1), 0, 1);
+    if (rev <= 1e-3) {
+      ctx.restore();
+      return;
+    }
+    if (rev < 0.999) {
+      const rw = "width" in layer && typeof layer.width === "number" ? layer.width : sceneW;
+      const rh = "height" in layer && typeof layer.height === "number" ? layer.height : sceneH;
+      const dir = layer.revealDirection ?? "up";
+      ctx.beginPath();
+      if (dir === "up")
+        ctx.rect(-100, rh * (1 - rev), rw + 200, rh * rev + 100);
+      else if (dir === "down")
+        ctx.rect(-100, -100, rw + 200, rh * rev + 100);
+      else if (dir === "left")
+        ctx.rect(rw * (1 - rev), -100, rw * rev + 100, rh + 200);
+      else
+        ctx.rect(-100, -100, rw * rev + 100, rh + 200);
+      ctx.clip();
+    }
+  }
+  switch (layer.type) {
+    case "grid":
+      drawGrid(ctx, layer, sceneW, sceneH);
+      break;
+    case "card":
+    case "rect":
+      drawCardOrRect(ctx, layer, t);
+      break;
+    case "circle":
+      drawCircle(ctx, layer, t);
+      break;
+    case "text":
+      drawText(ctx, layer, t);
+      break;
+    case "counter":
+      drawCounter(ctx, layer, t);
+      break;
+    case "badge":
+      drawBadge(ctx, layer);
+      break;
+    case "path":
+      drawPath(ctx, layer, t);
+      break;
+    case "sparkline":
+      drawSparkline(ctx, layer, t);
+      break;
+    case "barChart":
+      drawBarChart(ctx, layer, t);
+      break;
+    case "progressRing":
+      drawProgressRing(ctx, layer, t);
+      break;
+    case "code":
+      drawCode(ctx, layer, t);
+      break;
+    case "cursor":
+      drawCursor(ctx, layer, t);
+      break;
+    case "callout":
+      drawCallout(ctx, layer);
+      break;
+    case "keycap":
+      drawKeycap(ctx, layer, t);
+      break;
+    case "media":
+      drawMedia(ctx, layer, t, assets);
+      break;
+    case "wipe":
+      drawWipe(ctx, layer, t, assets);
+      break;
+    case "html":
+      drawHtml(ctx, layer, assets);
+      break;
+    case "particles":
+      drawParticles(ctx, layer, t);
+      break;
+    case "gpuParticles":
+      renderGpuParticlesFallback2D(ctx, layer, t, sceneW, sceneH, assets);
+      break;
+    case "light":
+      drawLight(ctx, layer, t);
+      break;
+    case "group":
+      drawGroup(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
+      break;
+    case "stack":
+      drawStack(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
+      break;
+  }
+  ctx.restore();
+}
+function hasVisibleFixedLayers(scene, tSec) {
+  const t = clamp(tSec, 0, scene.duration);
+  for (const layer of scene.layers) {
+    if (!layer.fixed || layer.type === "gpuParticles")
+      continue;
+    const from = layer.from ?? 0;
+    const to = layer.to ?? Number.POSITIVE_INFINITY;
+    if (t >= from && t <= to)
+      return true;
+  }
+  return false;
+}
+function renderScene2D(ctx, scene, tSec, assets, pixelScale = 1, layerFilter = "all", options) {
+  const t = clamp(tSec, 0, scene.duration);
+  const cam = evalCamera(scene, t);
+  const skipGpu = options?.skipGpuParticles ?? false;
+  const startIdx = options?.layerRange ? Math.max(0, options.layerRange[0]) : 0;
+  const endIdx = options?.layerRange ? Math.min(scene.layers.length, options.layerRange[1]) : scene.layers.length;
+  ctx.save();
+  ctx.setTransform(pixelScale, 0, 0, pixelScale, 0, 0);
+  if (layerFilter === "fixed") {
+    ctx.clearRect(0, 0, scene.width, scene.height);
+    for (let i = startIdx; i < endIdx; i++) {
+      const layer = scene.layers[i];
+      if (layer.fixed) {
+        drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu);
+      }
+    }
+    ctx.restore();
+    return cam;
+  }
+  if (options?.clearTransparent) {
+    ctx.clearRect(0, 0, scene.width, scene.height);
+  } else {
+    ctx.fillStyle = scene.background;
+    ctx.fillRect(0, 0, scene.width, scene.height);
+  }
+  ctx.save();
+  ctx.translate(scene.width * 0.5, scene.height * 0.5);
+  ctx.scale(cam.zoom, cam.zoom);
+  if (cam.rotate !== 0)
+    ctx.rotate(cam.rotate * Math.PI / 180);
+  ctx.translate(-cam.x, -cam.y);
+  for (let i = startIdx; i < endIdx; i++) {
+    const layer = scene.layers[i];
+    if (!layer.fixed) {
+      drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu);
+    }
+  }
+  ctx.restore();
+  if (layerFilter === "all") {
+    for (let i = startIdx; i < endIdx; i++) {
+      const layer = scene.layers[i];
+      if (layer.fixed) {
+        drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu);
+      }
+    }
+  }
+  ctx.restore();
+  return cam;
+}
 
 // dist/audioTimeline.js
 var AUDIO_HEADER_FLOATS = 20;
@@ -5959,6 +9090,55 @@ function extractLayerEventsAndBeds(scene, layers, ox, oy, scaleX, scaleY, timeSh
       });
       continue;
     }
+    if (layer.type === "gpuParticles") {
+      const gp = layer;
+      const targets = gp.targets ?? [];
+      const centerX = wx + (gp.width ?? scene.width) * 0.5 * sx;
+      for (let ti = 0; ti < targets.length; ti++) {
+        const target = targets[ti];
+        const tt = target.at + timeShift;
+        if (tt < from - 0.02 || tt > to + 0.02)
+          continue;
+        const tx = target.offsetX !== void 0 ? wx + target.offsetX * sx : centerX;
+        const pan = panForWorldX(scene, tx, tt, fixed);
+        const seed = hashFloat(gp.id, ti * 53 + 19);
+        if (target.transition === "shatter") {
+          events.push({
+            startSec: clamp(tt, 0, scene.duration),
+            durationSec: 0.34,
+            kind: AUDIO_EVENT_KIND.flashImpact,
+            gain: clamp(0.38 + Math.min(0.24, (target.burstImpulse ?? gp.burstImpulse ?? 650) * 25e-5), 0.35, 0.65),
+            pan,
+            pitch: 0.95 + seed * 0.22,
+            brightness: 0.84,
+            seed
+          });
+        } else if (target.transition === "swirl") {
+          events.push({
+            startSec: clamp(tt, 0, scene.duration),
+            durationSec: clamp((target.transitionDuration ?? 0.9) * 0.55, 0.28, 0.58),
+            kind: AUDIO_EVENT_KIND.slashWhoosh,
+            gain: 0.44,
+            pan,
+            pitch: 0.86 + seed * 0.24,
+            brightness: 0.76,
+            seed
+          });
+        }
+      }
+      const midT = (from + to) * 0.5;
+      beds.push({
+        fromSec: from,
+        toSec: to,
+        kind: AUDIO_BED_KIND.aura,
+        intensity: 0.18,
+        pan: panForWorldX(scene, centerX, midT, fixed),
+        rate: 0.85,
+        brightness: 0.62,
+        seed: (gp.seed ?? idx + 1) * 1.19 + hashFloat(gp.id, 31)
+      });
+      continue;
+    }
     if (layer.type === "light") {
       const ll = layer;
       const lk = ll.kind;
@@ -6283,11 +9463,13 @@ async function getWasmExports() {
   }
   return wasmInstancePromise;
 }
-async function renderAudioWasm(compiled) {
+async function renderAudioWasm(compiled, slice) {
   const wasm = await getWasmExports();
   const { totalSamples, header, controls, events, beds, binMeta, binIndices } = compiled;
+  const startSample = slice ? Math.max(0, Math.min(Math.max(0, totalSamples - 1), Math.round(slice.startSample))) : 0;
+  const sampleCount = slice ? Math.max(1, Math.min(totalSamples - startSample, Math.round(slice.sampleCount))) : totalSamples;
   const haloSamples = Math.max(1024, Math.round(header[16]));
-  const chunkCap = Math.min(WASM_CHUNK_SAMPLES, totalSamples);
+  const chunkCap = Math.min(WASM_CHUNK_SAMPLES, sampleCount);
   wasm.wasm_reset_arena();
   const hdrPtr = wasm.wasm_alloc(header.byteLength, 16);
   const ctrlPtr = wasm.wasm_alloc(controls.byteLength, 16);
@@ -6311,22 +9493,22 @@ async function renderAudioWasm(compiled) {
   new Uint32Array(memBuf, binIdxPtr, binIndices.length).set(binIndices);
   const outLView = new Float32Array(memBuf, outLPtr, chunkCap);
   const outRView = new Float32Array(memBuf, outRPtr, chunkCap);
-  const left = new Float32Array(totalSamples);
-  const right = new Float32Array(totalSamples);
-  for (let start = 0; start < totalSamples; start += chunkCap) {
-    const count = Math.min(chunkCap, totalSamples - start);
-    hdrView[14] = start;
+  const left = new Float32Array(sampleCount);
+  const right = new Float32Array(sampleCount);
+  for (let offset = 0; offset < sampleCount; offset += chunkCap) {
+    const count = Math.min(chunkCap, sampleCount - offset);
+    hdrView[14] = startSample + offset;
     hdrView[15] = count;
     wasm.wasm_audio_render_chunk(hdrPtr, ctrlPtr, evPtr, bedPtr, binMetaPtr, binIdxPtr, pass1Ptr, outLPtr, outRPtr);
-    left.set(outLView.subarray(0, count), start);
-    right.set(outRView.subarray(0, count), start);
+    left.set(outLView.subarray(0, count), offset);
+    right.set(outRView.subarray(0, count), offset);
   }
   return { left, right };
 }
 
 // dist/audioWebgpu.js
 var GPU_CHUNK_SAMPLES = 262144;
-var WORKGROUP_SIZE = 256;
+var WORKGROUP_SIZE2 = 256;
 var AUDIO_COMPUTE_WGSL = (
   /* wgsl */
   `
@@ -7248,15 +10430,17 @@ function createAndWriteBuffer(device, data, usage) {
   device.queue.writeBuffer(buf, 0, data);
   return buf;
 }
-async function renderAudioWebGPU(compiled) {
+async function renderAudioWebGPU(compiled, slice) {
   const device = await getSharedWebGPUDevice();
   if (!device || typeof device.createComputePipeline !== "function") {
     return null;
   }
   const { pass1Pipeline, pass2Pipeline } = getAudioPipelines(device);
   const { totalSamples, header, controls, events, beds, binMeta, binIndices } = compiled;
+  const startSample = slice ? Math.max(0, Math.min(Math.max(0, totalSamples - 1), Math.round(slice.startSample))) : 0;
+  const sampleCount = slice ? Math.max(1, Math.min(totalSamples - startSample, Math.round(slice.sampleCount))) : totalSamples;
   const haloSamples = Math.max(1024, Math.round(header[16]));
-  const chunkCap = Math.min(GPU_CHUNK_SAMPLES, totalSamples);
+  const chunkCap = Math.min(GPU_CHUNK_SAMPLES, sampleCount);
   const pass1Frames = haloSamples + chunkCap;
   const hdrBuf = createAndWriteBuffer(device, header, GPU_BUF_UNIFORM);
   const ctrlBuf = createAndWriteBuffer(device, controls.length >= AUDIO_CTRL_FLOATS ? controls : new Float32Array(AUDIO_CTRL_FLOATS * 2), GPU_BUF_STORAGE);
@@ -7270,12 +10454,12 @@ async function renderAudioWebGPU(compiled) {
     // STORAGE
   });
   const outBuf = device.createBuffer({
-    size: chunkCap * 8,
+    size: Math.max(16, chunkCap * 8),
     usage: 128 | 4
     // STORAGE | COPY_SRC
   });
   const readbackBuf = device.createBuffer({
-    size: chunkCap * 8,
+    size: Math.max(16, chunkCap * 8),
     usage: GPU_BUF_READBACK
   });
   const pass1BindGroup = device.createBindGroup({
@@ -7299,33 +10483,33 @@ async function renderAudioWebGPU(compiled) {
       { binding: 7, resource: { buffer: outBuf } }
     ]
   });
-  const left = new Float32Array(totalSamples);
-  const right = new Float32Array(totalSamples);
+  const left = new Float32Array(sampleCount);
+  const right = new Float32Array(sampleCount);
   const hdrScratch = new Float32Array(header);
   try {
-    for (let start = 0; start < totalSamples; start += chunkCap) {
-      const count = Math.min(chunkCap, totalSamples - start);
-      hdrScratch[14] = start;
+    for (let offset = 0; offset < sampleCount; offset += chunkCap) {
+      const count = Math.min(chunkCap, sampleCount - offset);
+      hdrScratch[14] = startSample + offset;
       hdrScratch[15] = count;
       device.queue.writeBuffer(hdrBuf, 0, hdrScratch);
       const encoder = device.createCommandEncoder();
       const cPass1 = encoder.beginComputePass();
       cPass1.setPipeline(pass1Pipeline);
       cPass1.setBindGroup(0, pass1BindGroup);
-      cPass1.dispatchWorkgroups(Math.ceil((haloSamples + count) / WORKGROUP_SIZE));
+      cPass1.dispatchWorkgroups(Math.ceil((haloSamples + count) / WORKGROUP_SIZE2));
       cPass1.end();
       const cPass2 = encoder.beginComputePass();
       cPass2.setPipeline(pass2Pipeline);
       cPass2.setBindGroup(0, pass2BindGroup);
-      cPass2.dispatchWorkgroups(Math.ceil(count / WORKGROUP_SIZE));
+      cPass2.dispatchWorkgroups(Math.ceil(count / WORKGROUP_SIZE2));
       cPass2.end();
       encoder.copyBufferToBuffer(outBuf, 0, readbackBuf, 0, count * 8);
       device.queue.submit([encoder.finish()]);
       await readbackBuf.mapAsync(1, 0, count * 8);
       const mapped = new Float32Array(readbackBuf.getMappedRange(0, count * 8));
       for (let j = 0; j < count; j++) {
-        left[start + j] = mapped[j * 2];
-        right[start + j] = mapped[j * 2 + 1];
+        left[offset + j] = mapped[j * 2];
+        right[offset + j] = mapped[j * 2 + 1];
       }
       readbackBuf.unmap();
     }
@@ -7393,17 +10577,21 @@ function computeAudioStats(left, right) {
   return { peak, rms };
 }
 async function renderSceneAudio(scene, options = {}) {
+  const range = resolveSceneTimeRange(scene.duration, options.from, options.to);
   const cfg = mergeAudioConfig(scene, options.audio);
   const sampleRate = cfg.sampleRate;
-  const durationSec = Math.max(0.05, scene.duration);
-  const totalSamples = Math.max(1, Math.round(durationSec * sampleRate));
+  const fullDurationSec = Math.max(0.05, scene.duration);
+  const fullTotalSamples = Math.max(1, Math.round(fullDurationSec * sampleRate));
+  const startSample = clamp(Math.round(range.fromSec * sampleRate), 0, Math.max(0, fullTotalSamples - 1));
+  const endSample = clamp(Math.round(range.toSec * sampleRate), startSample + 1, fullTotalSamples);
+  const sampleCount = endSample - startSample;
   const engine = options.engine ?? "auto";
   if (isExplicitlyDisabled(scene, options)) {
     return {
-      left: new Float32Array(totalSamples),
-      right: new Float32Array(totalSamples),
+      left: new Float32Array(sampleCount),
+      right: new Float32Array(sampleCount),
       sampleRate,
-      durationSec,
+      durationSec: range.durationSec,
       backend: engine === "webgpu" ? "webgpu" : "wasm",
       renderMs: 0,
       eventCount: 0,
@@ -7418,10 +10606,11 @@ async function renderSceneAudio(scene, options = {}) {
     audio: options.audio,
     shader: options.shader
   });
+  const slice = { startSample, sampleCount };
   let backend = "wasm";
   let pcm = null;
   if (engine === "webgpu" || engine === "auto") {
-    pcm = await renderAudioWebGPU(compiled);
+    pcm = await renderAudioWebGPU(compiled, slice);
     if (pcm) {
       backend = "webgpu";
     } else if (engine === "webgpu") {
@@ -7429,20 +10618,45 @@ async function renderSceneAudio(scene, options = {}) {
     }
   }
   if (!pcm) {
-    pcm = await renderAudioWasm(compiled);
+    pcm = await renderAudioWasm(compiled, slice);
     backend = "wasm";
   }
+  if (startSample > 0 || endSample < fullTotalSamples) {
+    const cutFadeSamples = Math.min(Math.round(compiled.sampleRate * 0.01), Math.floor(sampleCount * 0.25));
+    if (startSample > 0 && cutFadeSamples > 0) {
+      pcm.left[0] = 0;
+      pcm.right[0] = 0;
+      for (let k = 1; k < cutFadeSamples; k++) {
+        const f = 0.5 - 0.5 * Math.cos(Math.PI * k / cutFadeSamples);
+        pcm.left[k] *= f;
+        pcm.right[k] *= f;
+      }
+    }
+    if (endSample < fullTotalSamples && cutFadeSamples > 0) {
+      const last2 = sampleCount - 1;
+      pcm.left[last2] = 0;
+      pcm.right[last2] = 0;
+      for (let rem = 1; rem < cutFadeSamples; rem++) {
+        const idx = last2 - rem;
+        const f = 0.5 - 0.5 * Math.cos(Math.PI * rem / cutFadeSamples);
+        pcm.left[idx] *= f;
+        pcm.right[idx] *= f;
+      }
+    }
+  }
+  const eventCount = range.isSliced ? compiled.discreteEvents.filter((ev) => ev.startSec < range.toSec && ev.startSec + ev.durationSec > range.fromSec).length : compiled.eventCount;
+  const bedCount = range.isSliced ? compiled.bedSpecs.filter((bed) => bed.fromSec < range.toSec && bed.toSec > range.fromSec).length : compiled.bedCount;
   const renderMs = Math.max(0.1, Math.round((performance.now() - t0) * 10) / 10);
   const { peak, rms } = computeAudioStats(pcm.left, pcm.right);
   return {
     left: pcm.left,
     right: pcm.right,
     sampleRate: compiled.sampleRate,
-    durationSec: compiled.durationSec,
+    durationSec: range.durationSec,
     backend,
     renderMs,
-    eventCount: compiled.eventCount,
-    bedCount: compiled.bedCount,
+    eventCount,
+    bedCount,
     peak,
     rms,
     enabled: true
@@ -7599,14 +10813,22 @@ var MotionAudioPlayer = class {
 };
 
 // dist/compositor.js
+function isLayerActiveAt(from, to, t) {
+  const f = from ?? 0;
+  const e = to ?? Number.POSITIVE_INFINITY;
+  return t >= f && t <= e;
+}
 var MotionCompositor = class _MotionCompositor {
   outputCanvas;
   stageCanvas;
   stageCtx;
+  fgCanvas = null;
+  fgCtx = null;
   hudCanvas = null;
   hudCtx = null;
   outCtx;
   gpu = null;
+  gpuParticles = null;
   pixelScale;
   frameCounter = 0;
   constructor(outputCanvas, stageCanvas, stageCtx, gpu, pixelScale) {
@@ -7640,11 +10862,13 @@ var MotionCompositor = class _MotionCompositor {
     this.pixelScale = clamp(scale, 0.5, 4);
   }
   renderFrame(scene, tSec, assets, shutterOrOpts) {
+    const tClamped = clamp(tSec, 0, scene.duration);
     const outW = Math.max(2, Math.round(scene.width * this.pixelScale / 2) * 2);
     const outH = Math.max(2, Math.round(scene.height * this.pixelScale / 2) * 2);
     const opts = typeof shutterOrOpts === "number" ? { shutterAngle: shutterOrOpts } : shutterOrOpts ?? {};
     const shutter = opts.shutterAngle ?? scene.shutterAngle ?? 180;
-    const { shader, background: activeBg } = resolveSceneShaderAtTime(scene, tSec, opts.shader);
+    const deterministic = opts.deterministic === true;
+    const { shader, background: activeBg } = resolveSceneShaderAtTime(scene, tClamped, opts.shader);
     const maxStageH = this.gpu && shader.pixelSize >= 1.5 ? 1080 : outH;
     const stageScale = Math.min(outH, maxStageH) / Math.max(1, scene.height);
     const stageW = Math.max(2, Math.round(scene.width * stageScale / 2) * 2);
@@ -7654,9 +10878,48 @@ var MotionCompositor = class _MotionCompositor {
       this.stageCanvas.width = stageW;
       this.stageCanvas.height = stageH;
     }
-    const hasHud = this.gpu !== null && hasVisibleFixedLayers(scene, tSec);
-    const cam = renderScene2D(this.stageCtx, scene, tSec, assets, effectiveStageScale, this.gpu ? "world" : "all");
+    const visibleGpuParticles = [];
+    let firstGpuIdx = -1;
+    let hasTrailingWorld2D = false;
     if (this.gpu) {
+      for (let i = 0; i < scene.layers.length; i++) {
+        const layer = scene.layers[i];
+        if (!isLayerActiveAt(layer.from, layer.to, tClamped))
+          continue;
+        if (layer.type === "gpuParticles") {
+          visibleGpuParticles.push(layer);
+          if (firstGpuIdx < 0)
+            firstGpuIdx = i;
+        } else if (firstGpuIdx >= 0 && !layer.fixed) {
+          hasTrailingWorld2D = true;
+        }
+      }
+    }
+    const hasHud = this.gpu !== null && hasVisibleFixedLayers(scene, tClamped);
+    const cam = renderScene2D(this.stageCtx, scene, tClamped, assets, effectiveStageScale, this.gpu ? "world" : "all", this.gpu ? {
+      layerRange: firstGpuIdx >= 0 ? [0, firstGpuIdx] : void 0,
+      skipGpuParticles: true
+    } : void 0);
+    if (this.gpu) {
+      let activeFgCanvas = null;
+      if (hasTrailingWorld2D && firstGpuIdx >= 0) {
+        if (!this.fgCanvas) {
+          this.fgCanvas = document.createElement("canvas");
+          this.fgCtx = this.fgCanvas.getContext("2d");
+        }
+        if (this.fgCanvas && this.fgCtx) {
+          if (this.fgCanvas.width !== stageW || this.fgCanvas.height !== stageH) {
+            this.fgCanvas.width = stageW;
+            this.fgCanvas.height = stageH;
+          }
+          renderScene2D(this.fgCtx, scene, tClamped, assets, effectiveStageScale, "world", {
+            layerRange: [firstGpuIdx + 1, scene.layers.length],
+            clearTransparent: true,
+            skipGpuParticles: true
+          });
+          activeFgCanvas = this.fgCanvas;
+        }
+      }
       let activeHudCanvas = null;
       if (hasHud) {
         if (!this.hudCanvas) {
@@ -7668,9 +10931,36 @@ var MotionCompositor = class _MotionCompositor {
             this.hudCanvas.width = outW;
             this.hudCanvas.height = outH;
           }
-          renderScene2D(this.hudCtx, scene, tSec, assets, outW / Math.max(1, scene.width), "fixed");
+          renderScene2D(this.hudCtx, scene, tClamped, assets, outW / Math.max(1, scene.width), "fixed", { skipGpuParticles: true });
           activeHudCanvas = this.hudCanvas;
         }
+      }
+      let gpuOverlay;
+      if (visibleGpuParticles.length > 0) {
+        if (!this.gpuParticles) {
+          this.gpuParticles = new GpuParticlesEngine(this.gpu.getDevice());
+        }
+        const particleEngine = this.gpuParticles;
+        const activePointer = deterministic ? null : opts.pointer ?? null;
+        gpuOverlay = {
+          fgCanvas: activeFgCanvas,
+          encodeBeforeOptical: (encoder, srcTextureView, srcW, srcH) => {
+            for (const gpLayer of visibleGpuParticles) {
+              particleEngine.encodeLayer(encoder, {
+                scene,
+                layer: gpLayer,
+                tSec: tClamped,
+                cam,
+                srcTextureView,
+                srcW,
+                srcH,
+                assets,
+                pointer: activePointer,
+                deterministic
+              });
+            }
+          }
+        };
       }
       const shutterSec = shutter / 360 / Math.max(24, scene.fps);
       const blurX = cam.vx * cam.zoom * shutterSec / scene.width;
@@ -7686,7 +10976,7 @@ var MotionCompositor = class _MotionCompositor {
       const zoomDofBoost = alwaysBand ? shader.dof : clamp((cam.zoom - 1.16) * 0.75, 0, 1) * shader.dof;
       const effectiveDof = Math.max(cam.dof, zoomDofBoost);
       const [bgR, bgG, bgB] = parseHexRgb01(activeBg);
-      const frameIndex = opts.frameIndex ?? Math.round(tSec * scene.fps);
+      const frameIndex = opts.frameIndex ?? Math.round(tClamped * scene.fps);
       this.frameCounter = frameIndex;
       this.gpu.render(this.stageCanvas, {
         blurX,
@@ -7729,7 +11019,7 @@ var MotionCompositor = class _MotionCompositor {
         crtMask: shader.crtMask,
         shadowInk: shader.shadowInk,
         halationTint: HALATION_TINT_INDEX[shader.halationTint] ?? 0
-      }, outW, outH, activeHudCanvas);
+      }, outW, outH, activeHudCanvas, gpuOverlay);
     } else if (this.outCtx) {
       if (this.outputCanvas.width !== outW || this.outputCanvas.height !== outH) {
         this.outputCanvas.width = outW;
@@ -7741,6 +11031,8 @@ var MotionCompositor = class _MotionCompositor {
     return cam;
   }
   dispose() {
+    this.gpuParticles?.dispose();
+    this.gpuParticles = null;
     this.gpu?.dispose();
     this.gpu = null;
   }
@@ -41638,7 +44930,9 @@ async function exportSceneAudioToWav(scene, options = {}) {
   const res = await renderSceneAudio(scene, {
     audio: options.audio,
     shader: options.shader,
-    engine: options.audioEngine
+    engine: options.audioEngine,
+    from: options.from,
+    to: options.to
   });
   const wav = encodeWavPcm16(res.left, res.right, res.sampleRate);
   return {
@@ -41661,6 +44955,7 @@ async function exportSceneAudioToWav(scene, options = {}) {
   };
 }
 async function exportSceneToMp4(scene, options = {}) {
+  const range = resolveSceneTimeRange(scene.duration, options.from, options.to);
   if (typeof VideoEncoder === "undefined") {
     throw new Error("WebCodecs VideoEncoder is not available in this browser.");
   }
@@ -41696,7 +44991,9 @@ async function exportSceneToMp4(scene, options = {}) {
     audioRes = await renderSceneAudio(renderScene, {
       audio: synthConfig,
       shader: options.shader,
-      engine: options.audioEngine ?? (options.preferWebGPU === false ? "wasm" : "auto")
+      engine: options.audioEngine ?? (options.preferWebGPU === false ? "wasm" : "auto"),
+      from: range.fromSec,
+      to: range.toSec
     });
     if (wantSeparateWav) {
       const wav = encodeWavPcm16(audioRes.left, audioRes.right, audioRes.sampleRate);
@@ -41728,7 +45025,7 @@ async function exportSceneToMp4(scene, options = {}) {
     });
     output.addAudioTrack(audioSource);
   }
-  const totalFrames = Math.max(1, Math.round(renderScene.duration * fps));
+  const totalFrames = Math.max(1, Math.round(range.durationSec * fps));
   const frameDuration = 1 / fps;
   const t0 = performance.now();
   const audioChunkFrames = audioRes ? Math.max(1024, Math.round(audioRes.sampleRate * 0.25)) : 12e3;
@@ -41765,10 +45062,13 @@ async function exportSceneToMp4(scene, options = {}) {
         throw new DOMException("Export cancelled", "AbortError");
       }
       const timestamp = i * frameDuration;
-      compositor.renderFrame(renderScene, timestamp, resolvedAssets, {
+      const sceneTime = Math.min(range.toSec, range.fromSec + timestamp);
+      compositor.renderFrame(renderScene, sceneTime, resolvedAssets, {
         shutterAngle: options.shutterAngle,
         shader: options.shader,
-        frameIndex: i
+        frameIndex: Math.round(sceneTime * fps),
+        pointer: null,
+        deterministic: true
       });
       await videoSource.add(timestamp, frameDuration, {
         keyFrame: i === 0 || i % Math.round(fps * 2) === 0
@@ -41781,7 +45081,7 @@ async function exportSceneToMp4(scene, options = {}) {
       }
     }
     if (audioSource) {
-      await pushAudioUpTo(renderScene.duration + 1);
+      await pushAudioUpTo(range.durationSec + 1);
       audioSource.close();
     }
     videoSource.close();
@@ -41797,7 +45097,7 @@ async function exportSceneToMp4(scene, options = {}) {
       audioWav,
       metrics: {
         frames: totalFrames,
-        durationSec: renderScene.duration,
+        durationSec: range.durationSec,
         encodeMs: Math.round(encodeMs),
         effectiveFps: Math.round(totalFrames / (encodeMs / 1e3) * 10) / 10,
         bytes: buffer.byteLength,
@@ -41924,7 +45224,9 @@ async function renderContactSheetPng(scene, timestamps, options = {}) {
       compositor.renderFrame(scene, t, resolvedAssets, {
         shutterAngle: options.shutterAngle,
         shader: options.shader,
-        frameIndex: Math.round(t * scene.fps)
+        frameIndex: Math.round(t * scene.fps),
+        pointer: null,
+        deterministic: true
       });
       const col = i % cols;
       const row = Math.floor(i / cols);
@@ -45562,7 +48864,7 @@ function createFlagshipReelScene(assetOverrides) {
   return {
     id: "motion-flagship-reel",
     title: "Bebou Motion \u2014 73s 4K Flagship Reel",
-    description: "73s WPM-paced flagship showcase: clean cinematographic Code + live inline HTML/CSS, GitHub PR diff + AI code review, HD-2D burning cathedral & live-stacked hd2d+crt16 boss fight with pixel-art HUD, Apple-Bento 4K performance telemetry, plus Procedural Audio Shaders with separate 48 kHz SFX WAV stem export.",
+    description: "73s WPM-paced flagship showcase: clean cinematographic Code + live inline HTML/CSS, GitHub PR diff + AI code review, WebGPU compute particle shatter transition into HD-2D burning cathedral & live-stacked hd2d+crt16 boss fight with pixel-art HUD, Apple-Bento 4K performance telemetry, Procedural Audio Shaders with separate 48 kHz SFX WAV stem export, and an interactive 90k WebGPU particle assembly closing lockup.",
     width: 1280,
     height: 720,
     fps: 60,
@@ -45683,12 +48985,13 @@ function createFlagshipReelScene(assetOverrides) {
       {
         start: 67,
         preset: "cinema",
-        dof: 0.18,
-        bloom: 0.18,
+        dof: 0.16,
+        bloom: 0.36,
+        vignette: 0.16,
         grain: 0,
         scanlines: 0,
         background: "#09090D",
-        label: "Act 8 \xB7 motion.bebou.app Lockup (cinema)"
+        label: "Act 8 \xB7 GPU Particles Lockup (cinema)"
       }
     ],
     assets,
@@ -47564,7 +50867,7 @@ function createFlagshipReelScene(assetOverrides) {
         ]
       },
       // =========================================================================
-      // ACT 8 (67.0s – 73.0s): CLEAN CINEMATOGRAPHIC `motion.bebou.app` LOCKUP
+      // ACT 8 (67.0s – 73.0s): WEBGPU PARTICLE TRANSITION + `motion.bebou.app` LOCKUP
       // =========================================================================
       {
         id: "act7-bg",
@@ -47588,16 +50891,89 @@ function createFlagshipReelScene(assetOverrides) {
         lineWidth: 1
       },
       {
+        id: "act8-gpu-particles",
+        type: "gpuParticles",
+        from: 66.85,
+        to: 73,
+        fixed: true,
+        preset: "shards",
+        count: 9e4,
+        shape: "spark",
+        shardRatio: 0.014,
+        shardShapes: ["tri", "square", "diamond", "ring"],
+        size: 1.7,
+        shardSize: 7.4,
+        stretch: 2.4,
+        blend: "additive",
+        exposure: 1.15,
+        springStiffness: 56,
+        springDamping: 0.88,
+        palette: ["#FFD23F", "#FF7EA7", "#FF6B2B", "#FFF6D8"],
+        shardPalette: ["#38BDF8", "#34D399", "#FF7EA7", "#FFD23F"],
+        seed: 808,
+        opacity: [
+          { t: 66.85, value: 0 },
+          { t: 67.02, value: 1, easing: "easeOutCubic" },
+          { t: 68.7, value: 1 },
+          { t: 69.3, value: 0.72, easing: "easeInOutCubic" },
+          { t: 73, value: 0.72 }
+        ],
+        interactive: {
+          enabled: true,
+          mode: "vortex",
+          radius: 195,
+          strength: 2200,
+          dragBoost: 2.2
+        },
+        targets: [
+          {
+            at: 66.85,
+            kind: "vortex",
+            radius: 230,
+            innerRadius: 95,
+            palette: ["#FFD23F", "#FF7EA7", "#FF6B2B", "#FFF6D8"],
+            shardPalette: ["#38BDF8", "#34D399", "#FF7EA7", "#FFD23F"]
+          },
+          {
+            at: 67.15,
+            kind: "text",
+            text: "BEBOU MOTION",
+            fontSize: 80,
+            fontWeight: 900,
+            letterSpacing: 7,
+            offsetX: 640,
+            offsetY: 318,
+            edgeWeight: 2.3,
+            transition: "morph",
+            transitionDuration: 0.72,
+            hold: 0.82,
+            palette: ["#FFD23F", "#FF7EA7", "#FFFFFF"],
+            shardPalette: ["#38BDF8", "#FFD23F", "#FF7EA7"]
+          },
+          {
+            at: 68.7,
+            kind: "vortex",
+            radius: 405,
+            innerRadius: 295,
+            transition: "shatter",
+            burstImpulse: 560,
+            transitionDuration: 0.78,
+            palette: ["#38BDF8", "#818CF8", "#FF7EA7", "#FFD23F"],
+            shardPalette: ["#38BDF8", "#34D399", "#FF7EA7", "#FFD23F"]
+          }
+        ]
+      },
+      {
         id: "act7-lockup",
         type: "group",
         fixed: true,
-        from: 67.1,
+        from: 68.3,
         to: 73,
         x: 640,
         y: 344,
         opacity: [
-          { t: 67.1, value: 0 },
-          { t: 67.8, value: 1, easing: "easeOutCubic" },
+          { t: 68.3, value: 0 },
+          { t: 68.7, value: 1, easing: "easeOutCubic" },
           { t: 73, value: 1 }
         ],
         children: [
@@ -47606,18 +50982,22 @@ function createFlagshipReelScene(assetOverrides) {
             type: "text",
             x: 0,
             y: -92,
-            text: "OPEN-SOURCE 4K WEBGPU MOTION & AUDIO ENGINE",
-            fontSize: 15,
+            text: "OPEN-SOURCE 4K WEBGPU MOTION, PARTICLES & AUDIO ENGINE",
+            fontSize: 14.5,
             fontWeight: 800,
-            letterSpacing: 5,
+            letterSpacing: 4.5,
             color: "#FF7EA7",
             align: "center",
-            baseline: "middle"
+            baseline: "middle",
+            opacity: [
+              { t: 68.6, value: 0 },
+              { t: 69.05, value: 1, easing: "easeOutCubic" }
+            ]
           },
           {
             id: "a7-title",
             type: "text",
-            from: 67.1,
+            from: 68.3,
             x: 0,
             y: -26,
             text: "BEBOU MOTION",
@@ -47627,9 +51007,9 @@ function createFlagshipReelScene(assetOverrides) {
             color: "#FFFFFF",
             align: "center",
             baseline: "middle",
-            blur: [
-              { t: 67.1, value: 14 },
-              { t: 68.1, value: 0, easing: "easeOutCubic" }
+            opacity: [
+              { t: 68.3, value: 0 },
+              { t: 68.7, value: 1, easing: "easeOutCubic" }
             ]
           },
           {
@@ -47641,8 +51021,8 @@ function createFlagshipReelScene(assetOverrides) {
             height: 3,
             fill: "#FFD23F",
             scaleX: [
-              { t: 67.5, value: 0 },
-              { t: 68.4, value: 1, easing: "easeOutExpo" }
+              { t: 68.3, value: 0 },
+              { t: 69.05, value: 1, easing: "easeOutExpo" }
             ]
           },
           {
@@ -47655,8 +51035,8 @@ function createFlagshipReelScene(assetOverrides) {
             radius: 12,
             fill: "#FFD23F",
             opacity: [
-              { t: 67.8, value: 0 },
-              { t: 68.3, value: 1, easing: "springSnappy" }
+              { t: 68.45, value: 0 },
+              { t: 68.95, value: 1, easing: "springSnappy" }
             ]
           },
           {
@@ -47672,8 +51052,8 @@ function createFlagshipReelScene(assetOverrides) {
             align: "center",
             baseline: "middle",
             opacity: [
-              { t: 67.8, value: 0 },
-              { t: 68.3, value: 1, easing: "springSnappy" }
+              { t: 68.45, value: 0 },
+              { t: 68.95, value: 1, easing: "springSnappy" }
             ]
           },
           {
@@ -47681,16 +51061,16 @@ function createFlagshipReelScene(assetOverrides) {
             type: "text",
             x: 0,
             y: 128,
-            text: "CODE + INLINE HTML/CSS  \xB7  STACKABLE GPU SHADERS  \xB7  SEPARATE SFX WAV STEM",
+            text: "CODE + HTML/CSS  \xB7  GPU SHADERS  \xB7  100K PARTICLES  \xB7  SFX WAV STEM",
             fontSize: 13.5,
             fontWeight: 700,
-            letterSpacing: 2,
+            letterSpacing: 1.9,
             color: "#CBD5E1",
             align: "center",
             baseline: "middle",
             opacity: [
-              { t: 68.2, value: 0 },
-              { t: 68.8, value: 1, easing: "easeOutCubic" }
+              { t: 68.8, value: 0 },
+              { t: 69.35, value: 1, easing: "easeOutCubic" }
             ]
           },
           {
@@ -47706,8 +51086,8 @@ function createFlagshipReelScene(assetOverrides) {
             align: "center",
             baseline: "middle",
             opacity: [
-              { t: 68.6, value: 0 },
-              { t: 69.2, value: 1, easing: "easeOutCubic" }
+              { t: 69.1, value: 0 },
+              { t: 69.65, value: 1, easing: "easeOutCubic" }
             ]
           }
         ]
@@ -47749,21 +51129,46 @@ function createFlagshipReelScene(assetOverrides) {
           { t: 18.72, value: 0, easing: "easeOutCubic" }
         ]
       },
+      // Physical WebGPU compute shards shatter bursting right on the Act 3 -> Act 4 (HD-2D Cathedral) cut
       {
-        id: "flash-3",
-        type: "rect",
+        id: "trans-a3-a4-particles",
+        type: "gpuParticles",
         fixed: true,
-        from: 28.92,
-        to: 29.22,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#FFF4D6",
+        from: 28.98,
+        to: 30.15,
+        preset: "shards",
+        count: 6e4,
+        shape: "spark",
+        shardRatio: 0.015,
+        shardShapes: ["tri", "square", "diamond", "ring"],
+        size: 1.8,
+        shardSize: 7.5,
+        stretch: 2.8,
+        blend: "additive",
+        exposure: 1.15,
+        palette: ["#FFD23F", "#FF7EA7", "#FF6B2B", "#FFF5D6"],
+        shardPalette: ["#38BDF8", "#FFD23F", "#FF7EA7"],
+        seed: 304,
         opacity: [
-          { t: 28.92, value: 0 },
-          { t: 29.02, value: 0.82 },
-          { t: 29.22, value: 0, easing: "easeOutCubic" }
+          { t: 28.98, value: 0 },
+          { t: 29.06, value: 0.96, easing: "easeOutCubic" },
+          { t: 29.35, value: 0.9 },
+          { t: 30.15, value: 0, easing: "easeOutCubic" }
+        ],
+        targets: [
+          {
+            at: 28.98,
+            kind: "vortex",
+            radius: 170,
+            innerRadius: 55
+          },
+          {
+            at: 29.04,
+            kind: "field",
+            transition: "shatter",
+            burstImpulse: 1050,
+            transitionDuration: 0.35
+          }
         ]
       },
       {
@@ -47833,23 +51238,146 @@ function createFlagshipReelScene(assetOverrides) {
           { t: 54.02, value: 0.8 },
           { t: 54.22, value: 0, easing: "easeOutCubic" }
         ]
+      }
+    ]
+  };
+}
+
+// dist/demos/gpuParticlesShowcase.js
+function createGpuParticlesShowcaseScene(trailerAssets) {
+  return {
+    id: "gpu-particles",
+    title: "WebGPU Compute Particles \u2014 Shards & Morph",
+    description: "100,000 WebGPU compute particles: curl-noise shards vortex, kinetic particle typography, figure-8 shatter fusion, and live cursor physics.",
+    width: 1280,
+    height: 720,
+    fps: 60,
+    duration: 9.5,
+    background: "#05060A",
+    shutterAngle: 180,
+    shader: {
+      preset: "studio",
+      bloom: 0.44,
+      vignette: 0.22,
+      clarity: 0.22
+    },
+    shaderCues: [
+      {
+        start: 0,
+        preset: "studio",
+        bloom: 0.44,
+        vignette: 0.22,
+        clarity: 0.22,
+        label: "Shards Vortex"
       },
       {
-        id: "flash-8",
-        type: "rect",
-        fixed: true,
-        from: 66.92,
-        to: 67.24,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#FFF4D6",
-        opacity: [
-          { t: 66.92, value: 0 },
-          { t: 67.02, value: 0.76 },
-          { t: 67.24, value: 0, easing: "easeOutCubic" }
+        start: 3,
+        fade: 0.35,
+        preset: "anamorphic",
+        bloom: 0.46,
+        dof: 0.14,
+        chromatic: 0.22,
+        vignette: 0.18,
+        label: "Kinetic Typography"
+      },
+      {
+        start: 6.2,
+        fade: 0.35,
+        preset: "manhwa",
+        animeInk: 0.28,
+        animeBands: 0,
+        animeHalation: 0.72,
+        bloom: 0.5,
+        chromatic: 0.32,
+        vignette: 0.2,
+        label: "Shader Fusion"
+      }
+    ],
+    assets: trailerAssets ? { ...trailerAssets } : void 0,
+    camera: [
+      { t: 0, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0 },
+      { t: 2.9, x: 640, y: 360, zoom: 1.03, tiltX: 0, tiltY: 0, easing: "easeInOutCubic" },
+      { t: 3.6, x: 640, y: 360, zoom: 1, tiltX: 1.5, tiltY: -2.5, easing: "springGentle" },
+      { t: 6.1, x: 640, y: 360, zoom: 1, tiltX: 1.5, tiltY: 2.5, easing: "easeInOutCubic" },
+      { t: 7.4, x: 640, y: 360, zoom: 1.06, tiltX: -3.5, tiltY: 5.5, easing: "springGentle" },
+      { t: 9.5, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, easing: "easeInOutCubic" }
+    ],
+    layers: [
+      {
+        id: "shards-sim",
+        type: "gpuParticles",
+        preset: "shards",
+        count: 1e5,
+        shape: "spark",
+        shardRatio: 0.012,
+        shardShapes: ["tri", "square", "diamond", "ring"],
+        size: 1.65,
+        shardSize: 8.2,
+        stretch: 2.8,
+        shardStroke: 0.14,
+        colorMode: "palette",
+        blend: "additive",
+        exposure: 1.2,
+        springStiffness: 40,
+        springDamping: 0.84,
+        seed: 1337,
+        interactive: {
+          enabled: true,
+          mode: "vortex",
+          radius: 190,
+          strength: 2200,
+          dragBoost: 2.2
+        },
+        targets: [
+          {
+            at: 0,
+            kind: "vortex",
+            radius: 220,
+            innerRadius: 105,
+            palette: ["#FF7A18", "#FF2E63", "#FFD166", "#FFF4D2"],
+            shardPalette: ["#38BDF8", "#34D399", "#F472B6", "#FACC15"]
+          },
+          {
+            at: 3,
+            kind: "text",
+            text: "BEBOU MOTION",
+            fontSize: 116,
+            fontWeight: 800,
+            letterSpacing: 6,
+            edgeWeight: 2.2,
+            transition: "morph",
+            transitionDuration: 0.95,
+            hold: 2.1,
+            palette: ["#38BDF8", "#818CF8", "#F8FAFC"],
+            shardPalette: ["#FFD23F", "#F472B6"]
+          },
+          {
+            at: 6.2,
+            kind: "figure8",
+            radius: 190,
+            lobeSpread: 1.45,
+            transition: "shatter",
+            burstImpulse: 740,
+            transitionDuration: 1,
+            palette: ["#10B981", "#06B6D4", "#EC4899", "#FEF08A"],
+            shardPalette: ["#FACC15", "#38BDF8", "#F472B6"]
+          }
         ]
+      },
+      {
+        id: "particles-hud",
+        type: "text",
+        fixed: true,
+        x: 32,
+        y: 682,
+        text: "100,000 WEBGPU COMPUTE PARTICLES \xB7 MOVE CURSOR TO DISTURB",
+        fontSize: 12,
+        fontWeight: 600,
+        fontFamily: "mono",
+        letterSpacing: 1.6,
+        color: "rgba(248, 250, 252, 0.64)",
+        align: "left",
+        baseline: "middle"
       }
     ]
   };
@@ -49327,6 +52855,7 @@ function createWebgpuCinemaScene() {
 function getBuiltInDemos(diagramsAssets, trailerAssets) {
   return [
     createFlagshipReelScene(trailerAssets),
+    createGpuParticlesShowcaseScene(trailerAssets),
     createIndieGameTrailerScene(trailerAssets),
     createAnimePvTrailerScene(trailerAssets),
     createWebgpuCinemaScene(),
@@ -49352,6 +52881,15 @@ export {
   AUDIO_HEADER_FLOATS,
   BOKEH_SHAPE_INDEX,
   COLOR_GRADE_INDEX,
+  FALLBACK_2D_MAX_PARTICLES,
+  GPU_PARTICLE_COLOR_MODE_INDEX,
+  GPU_PARTICLE_FIXED_DT,
+  GPU_PARTICLE_POINTER_MODE_INDEX,
+  GPU_PARTICLE_PRESETS,
+  GPU_PARTICLE_SHAPE_INDEX,
+  GPU_PARTICLE_TARGET_FLOATS,
+  GPU_PARTICLE_TARGET_KIND_INDEX,
+  GpuParticlesEngine,
   HALATION_TINT_INDEX,
   MotionAudioPlayer,
   MotionCompositor,
@@ -49361,6 +52899,8 @@ export {
   applyEasing,
   autoChoreographTake,
   clamp,
+  clearGpuParticleSamplerCache,
+  clearGpuParticlesFallback2DCache,
   compileAudioTimeline,
   createAiPrReviewScene,
   createAnimePvTrailerScene,
@@ -49369,6 +52909,7 @@ export {
   createCommandCenterScene,
   createDiagramsShowcaseScene,
   createFlagshipReelScene,
+  createGpuParticlesShowcaseScene,
   createIndieGameTrailerScene,
   createLaunchReelScene,
   createWebgpuCinemaScene,
@@ -49378,11 +52919,16 @@ export {
   evalAnimatable,
   evalCamera,
   evalCursor,
+  evaluateGpuParticleTargetsAtStep,
   exportSceneAudioToWav,
   exportSceneToMp4,
+  fnv1aHash,
   getBuiltInDemos,
   getSharedWebGPUDevice,
+  gpuParticleHtmlCacheKey,
   hasVisibleFixedLayers,
+  hash01,
+  hashU32,
   htmlLayerCacheKey,
   interpolate,
   isSceneAudioEnabled,
@@ -49399,15 +52945,22 @@ export {
   renderAudioWasm,
   renderAudioWebGPU,
   renderContactSheetPng,
+  renderGpuParticlesFallback2D,
   renderScene2D,
   renderSceneAudio,
+  resolveGpuParticlesConfig,
   resolveSceneAudioAtTime,
   resolveSceneShaderAtTime,
+  resolveSceneTimeRange,
   resolveShaderPreset,
+  sampleGeometricTarget,
+  sampleGpuParticleTarget,
+  sampleImageDataImportance,
   samplePolyline,
   solveSpring,
   springTo,
-  stringifySceneToml
+  stringifySceneToml,
+  targetSpringStrengthScale
 };
 /*! Bundled license information:
 

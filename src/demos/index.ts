@@ -4,6 +4,7 @@ import { createBentoMetricsScene } from './bentoMetrics.js';
 import { createCodeToMotionScene } from './codeToMotion.js';
 import { createDiagramsShowcaseScene } from './diagramsTake.js';
 import { createFlagshipReelScene } from './flagshipReel.js';
+import { createGpuParticlesShowcaseScene } from './gpuParticlesShowcase.js';
 import { createIndieGameTrailerScene } from './indieGameTrailer.js';
 import { createLaunchReelScene } from './launchReel.js';
 import { createCommandCenterScene } from './saasCommandCenter.js';
@@ -12,6 +13,7 @@ import type { MotionScene } from '../types.js';
 
 export {
   createFlagshipReelScene,
+  createGpuParticlesShowcaseScene,
   createIndieGameTrailerScene,
   createAnimePvTrailerScene,
   createWebgpuCinemaScene,
@@ -29,6 +31,7 @@ export function getBuiltInDemos(
 ): MotionScene[] {
   return [
     createFlagshipReelScene(trailerAssets),
+    createGpuParticlesShowcaseScene(trailerAssets),
     createIndieGameTrailerScene(trailerAssets),
     createAnimePvTrailerScene(trailerAssets),
     createWebgpuCinemaScene(),

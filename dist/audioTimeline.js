@@ -844,6 +844,56 @@ function extractLayerEventsAndBeds(scene, layers, ox, oy, scaleX, scaleY, timeSh
             });
             continue;
         }
+        if (layer.type === 'gpuParticles') {
+            const gp = layer;
+            const targets = gp.targets ?? [];
+            const centerX = wx + (gp.width ?? scene.width) * 0.5 * sx;
+            for (let ti = 0; ti < targets.length; ti++) {
+                const target = targets[ti];
+                const tt = target.at + timeShift;
+                if (tt < from - 0.02 || tt > to + 0.02)
+                    continue;
+                const tx = target.offsetX !== undefined ? wx + target.offsetX * sx : centerX;
+                const pan = panForWorldX(scene, tx, tt, fixed);
+                const seed = hashFloat(gp.id, ti * 53 + 19);
+                if (target.transition === 'shatter') {
+                    events.push({
+                        startSec: clamp(tt, 0, scene.duration),
+                        durationSec: 0.34,
+                        kind: AUDIO_EVENT_KIND.flashImpact,
+                        gain: clamp(0.38 + Math.min(0.24, (target.burstImpulse ?? gp.burstImpulse ?? 650) * 0.00025), 0.35, 0.65),
+                        pan,
+                        pitch: 0.95 + seed * 0.22,
+                        brightness: 0.84,
+                        seed,
+                    });
+                }
+                else if (target.transition === 'swirl') {
+                    events.push({
+                        startSec: clamp(tt, 0, scene.duration),
+                        durationSec: clamp((target.transitionDuration ?? 0.9) * 0.55, 0.28, 0.58),
+                        kind: AUDIO_EVENT_KIND.slashWhoosh,
+                        gain: 0.44,
+                        pan,
+                        pitch: 0.86 + seed * 0.24,
+                        brightness: 0.76,
+                        seed,
+                    });
+                }
+            }
+            const midT = (from + to) * 0.5;
+            beds.push({
+                fromSec: from,
+                toSec: to,
+                kind: AUDIO_BED_KIND.aura,
+                intensity: 0.18,
+                pan: panForWorldX(scene, centerX, midT, fixed),
+                rate: 0.85,
+                brightness: 0.62,
+                seed: (gp.seed ?? idx + 1) * 1.19 + hashFloat(gp.id, 31),
+            });
+            continue;
+        }
         if (layer.type === 'light') {
             const ll = layer;
             const lk = ll.kind;

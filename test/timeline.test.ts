@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { getBuiltInDemos } from '../src/demos/index.js';
-import { autoChoreographTake } from '../src/take.js';
-import { evalAnimatable, evalCamera, evalCursor } from '../src/timeline.js';
-import type { TakeManifest } from '../src/types.js';
+import {
+  autoChoreographTake,
+  evalAnimatable,
+  evalCamera,
+  evalCursor,
+  exportSceneToMp4,
+  getBuiltInDemos,
+  resolveSceneTimeRange,
+  type TakeManifest,
+} from '../src/index.js';
 
 describe('timeline & scenes', () => {
   it('evaluates animatable keyframes and camera velocity', () => {
@@ -16,7 +22,7 @@ describe('timeline & scenes', () => {
     expect(v).toBeCloseTo(50, 4);
 
     const demos = getBuiltInDemos();
-    expect(demos).toHaveLength(10);
+    expect(demos).toHaveLength(11);
     const launch = demos.find((d) => d.id === 'launch-reel')!;
     // At t=4.25 the camera is mid-zoom toward the Encode Speed card
     const camMoving = evalCamera(launch, 4.25);
@@ -63,5 +69,84 @@ describe('timeline & scenes', () => {
     expect(scene.layers.some((l) => l.type === 'cursor')).toBe(true);
     expect(scene.layers.some((l) => l.type === 'callout')).toBe(true);
     expect(scene.layers.some((l) => l.type === 'media')).toBe(true);
+  });
+
+  it('resolves, clamps, and validates scene time ranges', () => {
+    expect(resolveSceneTimeRange(60)).toEqual({
+      fromSec: 0,
+      toSec: 60,
+      durationSec: 60,
+      isSliced: false,
+    });
+    expect(resolveSceneTimeRange(60, 0, 60)).toEqual({
+      fromSec: 0,
+      toSec: 60,
+      durationSec: 60,
+      isSliced: false,
+    });
+    expect(resolveSceneTimeRange(60, -5, 10)).toEqual({
+      fromSec: 0,
+      toSec: 10,
+      durationSec: 10,
+      isSliced: true,
+    });
+    expect(resolveSceneTimeRange(60, 29, 120)).toEqual({
+      fromSec: 29,
+      toSec: 60,
+      durationSec: 31,
+      isSliced: true,
+    });
+    expect(resolveSceneTimeRange(60, -2, 80)).toEqual({
+      fromSec: 0,
+      toSec: 60,
+      durationSec: 60,
+      isSliced: false,
+    });
+
+    // Reject non-finite values BEFORE clamping
+    expect(() => resolveSceneTimeRange(60, Number.NaN, 10)).toThrow(/Invalid time range/);
+    expect(() => resolveSceneTimeRange(60, Number.POSITIVE_INFINITY, 10)).toThrow(
+      /Invalid time range/
+    );
+    expect(() => resolveSceneTimeRange(60, Number.NEGATIVE_INFINITY, 10)).toThrow(
+      /Invalid time range/
+    );
+    expect(() => resolveSceneTimeRange(60, 5, Number.NaN)).toThrow(/Invalid time range/);
+    expect(() => resolveSceneTimeRange(60, 5, Number.POSITIVE_INFINITY)).toThrow(
+      /Invalid time range/
+    );
+    expect(() => resolveSceneTimeRange(60, 5, Number.NEGATIVE_INFINITY)).toThrow(
+      /Invalid time range/
+    );
+
+    // Reject empty or inverted ranges after clamping
+    expect(() => resolveSceneTimeRange(60, 10, 10)).toThrow(/Invalid time range/);
+    expect(() => resolveSceneTimeRange(60, 20, 10)).toThrow(/Invalid time range/);
+    expect(() => resolveSceneTimeRange(60, -5, -1)).toThrow(/Invalid time range/);
+    expect(() => resolveSceneTimeRange(60, 65, 70)).toThrow(/Invalid time range/);
+
+    // Reject invalid duration
+    expect(() => resolveSceneTimeRange(0)).toThrow(/Invalid scene duration/);
+    expect(() => resolveSceneTimeRange(-5)).toThrow(/Invalid scene duration/);
+    expect(() => resolveSceneTimeRange(Number.NaN)).toThrow(/Invalid scene duration/);
+    expect(() => resolveSceneTimeRange(Number.POSITIVE_INFINITY)).toThrow(
+      /Invalid scene duration/
+    );
+  });
+
+  it('validates exportSceneToMp4 time ranges before checking VideoEncoder', async () => {
+    const launch = getBuiltInDemos().find((d) => d.id === 'launch-reel')!;
+    await expect(exportSceneToMp4(launch, { from: 8, to: 4 })).rejects.toThrow(
+      /Invalid time range/
+    );
+    await expect(exportSceneToMp4(launch, { from: 5, to: 5 })).rejects.toThrow(
+      /Invalid time range/
+    );
+    await expect(exportSceneToMp4(launch, { from: Number.NaN })).rejects.toThrow(
+      /Invalid time range/
+    );
+    await expect(exportSceneToMp4(launch, { from: 1, to: 3 })).rejects.toThrow(
+      /WebCodecs VideoEncoder/
+    );
   });
 });

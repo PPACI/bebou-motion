@@ -1360,6 +1360,34 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   return vec4<f32>(outColor, 1.0);
 }
 `;
+const FG_BLIT_WGSL = /* wgsl */ `
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var fgTex: texture_2d<f32>;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_fg(@builtin(vertex_index) idx: u32) -> VsOut {
+  var positions = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let p = positions[idx];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
+  return out;
+}
+
+@fragment
+fn fs_fg(inp: VsOut) -> @location(0) vec4<f32> {
+  return textureSampleLevel(fgTex, samp, inp.uv, 0.0);
+}
+`;
 let sharedGpuPromise = null;
 async function getSharedGpuContext() {
     if (typeof navigator === 'undefined')
@@ -1386,6 +1414,25 @@ async function getSharedGpuContext() {
                     },
                     primitive: { topology: 'triangle-list' },
                 });
+                const fgModule = device.createShaderModule({ code: FG_BLIT_WGSL });
+                const fgBlitPipeline = device.createRenderPipeline({
+                    layout: 'auto',
+                    vertex: { module: fgModule, entryPoint: 'vs_fg' },
+                    fragment: {
+                        module: fgModule,
+                        entryPoint: 'fs_fg',
+                        targets: [
+                            {
+                                format: 'rgba8unorm',
+                                blend: {
+                                    color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+                                    alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                                },
+                            },
+                        ],
+                    },
+                    primitive: { topology: 'triangle-list' },
+                });
                 const sampler = device.createSampler({
                     magFilter: 'linear',
                     minFilter: 'linear',
@@ -1402,7 +1449,7 @@ async function getSharedGpuContext() {
                 device.lost?.then(() => {
                     sharedGpuPromise = null;
                 });
-                return { device, pipeline, sampler, emptyHudView, format };
+                return { device, pipeline, fgBlitPipeline, sampler, emptyHudView, format };
             }
             catch {
                 sharedGpuPromise = null;
@@ -1423,11 +1470,17 @@ export class WebGPUPostProcessor {
     device;
     context;
     pipeline;
+    fgBlitPipeline;
     sampler;
     emptyHudView;
     uniformBuffer;
     uniformData = new Float32Array(40);
     srcTexture = null;
+    srcView = null;
+    fgTexture = null;
+    fgBindGroup = null;
+    fgWidth = 0;
+    fgHeight = 0;
     hudTexture = null;
     hudView = null;
     boundHudView = null;
@@ -1440,15 +1493,19 @@ export class WebGPUPostProcessor {
     outHeight = 0;
     format;
     canvas;
-    constructor(canvas, device, context, pipeline, sampler, emptyHudView, uniformBuffer, format) {
+    constructor(canvas, device, context, pipeline, fgBlitPipeline, sampler, emptyHudView, uniformBuffer, format) {
         this.canvas = canvas;
         this.device = device;
         this.context = context;
         this.pipeline = pipeline;
+        this.fgBlitPipeline = fgBlitPipeline;
         this.sampler = sampler;
         this.emptyHudView = emptyHudView;
         this.uniformBuffer = uniformBuffer;
         this.format = format;
+    }
+    getDevice() {
+        return this.device;
     }
     static async create(canvas) {
         const shared = await getSharedGpuContext();
@@ -1469,13 +1526,13 @@ export class WebGPUPostProcessor {
                 size: 160,
                 usage: 0x0040 | 0x0008,
             });
-            return new WebGPUPostProcessor(canvas, shared.device, context, shared.pipeline, shared.sampler, shared.emptyHudView, uniformBuffer, shared.format);
+            return new WebGPUPostProcessor(canvas, shared.device, context, shared.pipeline, shared.fgBlitPipeline, shared.sampler, shared.emptyHudView, uniformBuffer, shared.format);
         }
         catch {
             return null;
         }
     }
-    ensureBuffers(srcW, srcH, outW, outH, hudW, hudH) {
+    ensureBuffers(srcW, srcH, outW, outH, hudW, hudH, fgW, fgH) {
         if (this.outWidth !== outW || this.outHeight !== outH || this.canvas.width !== outW || this.canvas.height !== outH) {
             this.canvas.width = outW;
             this.canvas.height = outH;
@@ -1497,9 +1554,30 @@ export class WebGPUPostProcessor {
                 format: 'rgba8unorm',
                 usage: 0x04 | 0x02 | 0x10,
             });
+            this.srcView = this.srcTexture.createView();
             this.texWidth = srcW;
             this.texHeight = srcH;
             needBindGroup = true;
+        }
+        if (fgW > 0 && fgH > 0) {
+            if (!this.fgTexture || this.fgWidth !== fgW || this.fgHeight !== fgH) {
+                if (this.fgTexture)
+                    this.fgTexture.destroy();
+                this.fgTexture = this.device.createTexture({
+                    size: [fgW, fgH, 1],
+                    format: 'rgba8unorm',
+                    usage: 0x04 | 0x02 | 0x10,
+                });
+                this.fgBindGroup = this.device.createBindGroup({
+                    layout: this.fgBlitPipeline.getBindGroupLayout(0),
+                    entries: [
+                        { binding: 0, resource: this.sampler },
+                        { binding: 1, resource: this.fgTexture.createView() },
+                    ],
+                });
+                this.fgWidth = fgW;
+                this.fgHeight = fgH;
+            }
         }
         let activeHudView = this.emptyHudView;
         if (hudW > 0 && hudH > 0) {
@@ -1527,14 +1605,14 @@ export class WebGPUPostProcessor {
                 layout: this.pipeline.getBindGroupLayout(0),
                 entries: [
                     { binding: 0, resource: this.sampler },
-                    { binding: 1, resource: this.srcTexture.createView() },
+                    { binding: 1, resource: this.srcView },
                     { binding: 2, resource: { buffer: this.uniformBuffer } },
                     { binding: 3, resource: activeHudView },
                 ],
             });
         }
     }
-    render(sourceCanvas, uniforms, targetWidth, targetHeight, hudCanvas) {
+    render(sourceCanvas, uniforms, targetWidth, targetHeight, hudCanvas, overlay) {
         const srcW = sourceCanvas.width;
         const srcH = sourceCanvas.height;
         if (srcW === 0 || srcH === 0)
@@ -1543,8 +1621,14 @@ export class WebGPUPostProcessor {
         const outH = targetHeight && targetHeight > 0 ? targetHeight : srcH;
         const hudW = hudCanvas && hudCanvas.width > 0 ? hudCanvas.width : 0;
         const hudH = hudCanvas && hudCanvas.height > 0 ? hudCanvas.height : 0;
-        this.ensureBuffers(srcW, srcH, outW, outH, hudW, hudH);
+        const fgCanvas = overlay?.fgCanvas ?? null;
+        const fgW = fgCanvas && fgCanvas.width > 0 ? fgCanvas.width : 0;
+        const fgH = fgCanvas && fgCanvas.height > 0 ? fgCanvas.height : 0;
+        this.ensureBuffers(srcW, srcH, outW, outH, hudW, hudH, fgW, fgH);
         this.device.queue.copyExternalImageToTexture({ source: sourceCanvas }, { texture: this.srcTexture }, [srcW, srcH]);
+        if (fgCanvas && fgW > 0 && fgH > 0) {
+            this.device.queue.copyExternalImageToTexture({ source: fgCanvas }, { texture: this.fgTexture, premultipliedAlpha: true }, [fgW, fgH]);
+        }
         if (hudCanvas && hudW > 0 && hudH > 0) {
             this.device.queue.copyExternalImageToTexture({ source: hudCanvas }, { texture: this.hudTexture, premultipliedAlpha: true }, [hudW, hudH]);
         }
@@ -1591,6 +1675,24 @@ export class WebGPUPostProcessor {
         d[39] = uniforms.halationTint;
         this.device.queue.writeBuffer(this.uniformBuffer, 0, d);
         const encoder = this.device.createCommandEncoder();
+        if (overlay?.encodeBeforeOptical) {
+            overlay.encodeBeforeOptical(encoder, this.srcView, srcW, srcH);
+        }
+        if (fgCanvas && fgW > 0 && fgH > 0 && this.fgBindGroup) {
+            const fgPass = encoder.beginRenderPass({
+                colorAttachments: [
+                    {
+                        view: this.srcView,
+                        loadOp: 'load',
+                        storeOp: 'store',
+                    },
+                ],
+            });
+            fgPass.setPipeline(this.fgBlitPipeline);
+            fgPass.setBindGroup(0, this.fgBindGroup);
+            fgPass.draw(3, 1, 0, 0);
+            fgPass.end();
+        }
         const pass = encoder.beginRenderPass({
             colorAttachments: [
                 {
@@ -1611,6 +1713,10 @@ export class WebGPUPostProcessor {
         try {
             this.srcTexture?.destroy();
             this.srcTexture = null;
+            this.srcView = null;
+            this.fgTexture?.destroy();
+            this.fgTexture = null;
+            this.fgBindGroup = null;
             this.hudTexture?.destroy();
             this.hudTexture = null;
             this.hudView = null;
