@@ -10,6 +10,10 @@ export interface GpuParticleRenderArgs {
     assets?: RenderAssets;
     pointer?: PointerInteractionState | null;
     deterministic: boolean;
+    /** Target stage color attachment format ('rgba16float' HDR or 'rgba8unorm' SDR) */
+    targetFormat?: 'rgba16float' | 'rgba8unorm';
+    /** True when target stage is in linear light HDR */
+    hdrLinear?: boolean;
 }
 /**
  * Shared-device WebGPU Compute + Instanced SDF Particle Engine.

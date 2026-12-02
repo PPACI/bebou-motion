@@ -30,6 +30,7 @@ export function createIndieGameTrailerScene(assetOverrides, preset = 'hd2d') {
             length: 760,
             intensity: 0.46,
             color: '#FFE6A0',
+            emissive: 0.9,
             seed: 1,
         },
         {
@@ -186,6 +187,7 @@ export function createIndieGameTrailerScene(assetOverrides, preset = 'hd2d') {
             size: 4.2,
             color: '#FFF3C4',
             colorEnd: '#FFD23F',
+            emissive: 1.25,
             seed: 31,
         },
     ];
@@ -215,6 +217,7 @@ export function createIndieGameTrailerScene(assetOverrides, preset = 'hd2d') {
             radius: 440,
             intensity: 0.56,
             color: '#FF5A1F',
+            emissive: 1.0,
             speed: 1.3,
             seed: 6,
         },
@@ -229,6 +232,7 @@ export function createIndieGameTrailerScene(assetOverrides, preset = 'hd2d') {
             radius: 260,
             intensity: 0.58,
             color: '#FF8C24',
+            emissive: 1.2,
             speed: 1.45,
             seed: 7,
         },
@@ -313,6 +317,7 @@ export function createIndieGameTrailerScene(assetOverrides, preset = 'hd2d') {
             size: 4.0,
             color: '#FFD23F',
             colorEnd: '#FF4D29',
+            emissive: 1.5,
             seed: 45,
         },
     ];
@@ -332,6 +337,7 @@ export function createIndieGameTrailerScene(assetOverrides, preset = 'hd2d') {
             length: 560,
             intensity: 0.3,
             color: '#34D399',
+            emissive: 0.9,
             seed: 8,
         },
         {
@@ -366,39 +372,91 @@ export function createIndieGameTrailerScene(assetOverrides, preset = 'hd2d') {
             size: 4.2,
             color: '#A5F3FC',
             colorEnd: '#C4B5FD',
+            emissive: 1.35,
             seed: 62,
         },
     ];
     return {
         id: 'indie-game-trailer',
         title: 'Ashen Crown — Indie Game Trailer',
-        description: '14s Steam promo trailer combining HD-2D pixel-art plates, boss combat HUD, ember particles, and live-switchable Game-GPU shaders.',
+        description: '14s Steam promo trailer combining HD-2D pixel-art plates, HDR ACES Dual-Kawase bloom, Curl-FBM ember light leaks, 2.5D tilted title lockups with focal-plane DoF, and live-switchable Game-GPU shaders.',
         width: 1280,
         height: 720,
         fps: 60,
         duration: 14.0,
         background: '#08070C',
         shutterAngle: 165,
-        shader: { preset },
+        shader: {
+            preset,
+            hdr: true,
+            toneMap: 'aces',
+            bloomThreshold: 0.82,
+            bloomRadius: 1.25,
+        },
         assets,
         camera: [
-            // Act I: Rack-focus push-in through the Gothic cathedral sunbeams
-            { t: 0.0, x: 585, y: 378, zoom: 1.24, focusBlur: 0.72, focusX: 0.48, focusY: 0.64 },
-            { t: 1.5, x: 630, y: 362, zoom: 1.08, focusBlur: 0.0, focusX: 0.5, focusY: 0.62, easing: 'easeOutCubic' },
-            { t: 4.45, x: 655, y: 350, zoom: 1.18, focusBlur: 0.0, focusX: 0.54, focusY: 0.56, easing: 'easeInOutCubic' },
+            // Act I: Rack-focus push-in through the Gothic cathedral sunbeams onto 2.5D title card
+            { t: 0.0, x: 585, y: 378, zoom: 1.24, focusBlur: 0.72, focusX: 0.48, focusY: 0.64, focusDistance: 0, aperture: 0 },
+            { t: 1.5, x: 630, y: 362, zoom: 1.08, focusBlur: 0.0, focusX: 0.5, focusY: 0.62, focusDistance: 85, aperture: 0.48, easing: 'easeOutCubic' },
+            { t: 4.45, x: 655, y: 350, zoom: 1.18, focusBlur: 0.0, focusX: 0.54, focusY: 0.56, focusDistance: 0, aperture: 0, easing: 'easeInOutCubic' },
             // Act II: Explosive impact cut + micro camera shake on Boss Clash (no 3D card tilt on full-bleed dark letterbox)
-            { t: 4.65, x: 654, y: 364, zoom: 1.24, focusX: 0.56, focusY: 0.54, easing: 'easeOutExpo' },
-            { t: 5.05, x: 640, y: 360, zoom: 1.06, focusX: 0.54, focusY: 0.54, easing: 'springSnappy' },
+            { t: 4.65, x: 654, y: 364, zoom: 1.24, focusX: 0.56, focusY: 0.54, focusDistance: 0, aperture: 0, easing: 'easeOutExpo' },
+            { t: 5.05, x: 640, y: 360, zoom: 1.06, focusX: 0.54, focusY: 0.54, focusDistance: 0, aperture: 0, easing: 'springSnappy' },
             // Hit-stop jolt right as the warrior's blazing slash connects with the boss
-            { t: 5.85, x: 676, y: 348, zoom: 1.18, focusX: 0.6, focusY: 0.52, easing: 'easeOutExpo' },
-            { t: 6.25, x: 646, y: 356, zoom: 1.1, focusX: 0.56, focusY: 0.52, easing: 'springSnappy' },
-            { t: 9.25, x: 670, y: 346, zoom: 1.18, focusX: 0.58, focusY: 0.5, easing: 'easeInOutCubic' },
-            // Act III: Majestic pull-back revealing the Floating Citadel & Steam Title Card
-            { t: 9.45, x: 700, y: 342, zoom: 1.18, focusBlur: 0.35, focusX: 0.64, focusY: 0.48, easing: 'linear' },
-            { t: 10.6, x: 648, y: 356, zoom: 1.04, focusBlur: 0.0, focusX: 0.56, focusY: 0.52, easing: 'easeOutCubic' },
-            { t: 14.0, x: 640, y: 360, zoom: 1.0, focusBlur: 0.0, focusX: 0.52, focusY: 0.54, easing: 'easeOutCubic' },
+            { t: 5.85, x: 676, y: 348, zoom: 1.18, focusX: 0.6, focusY: 0.52, focusDistance: 0, aperture: 0, easing: 'easeOutExpo' },
+            { t: 6.25, x: 646, y: 356, zoom: 1.1, focusX: 0.56, focusY: 0.52, focusDistance: 0, aperture: 0, easing: 'springSnappy' },
+            { t: 9.25, x: 670, y: 346, zoom: 1.18, focusX: 0.58, focusY: 0.5, focusDistance: 0, aperture: 0, easing: 'easeInOutCubic' },
+            // Act III: Majestic pull-back revealing the Floating Citadel & 2.5D focal-plane Steam Title Card
+            { t: 9.45, x: 700, y: 342, zoom: 1.18, focusBlur: 0.35, focusX: 0.64, focusY: 0.48, focusDistance: 0, aperture: 0.25, easing: 'linear' },
+            { t: 10.6, x: 648, y: 356, zoom: 1.04, focusBlur: 0.0, focusX: 0.56, focusY: 0.52, focusDistance: 90, aperture: 0.56, easing: 'easeOutCubic' },
+            { t: 14.0, x: 640, y: 360, zoom: 1.0, focusBlur: 0.0, focusX: 0.52, focusY: 0.54, focusDistance: 90, aperture: 0.48, easing: 'easeOutCubic' },
         ],
         layers: [
+            // LEADING WEBGPU CURL-FBM EMBER & ARCANE BACKDROP (visible beneath plate fade-ins & cuts)
+            {
+                id: 'game-curl-backdrop',
+                type: 'gradient',
+                kind: 'shader',
+                width: 1280,
+                height: 720,
+                baseColor: '#08070C',
+                blobBlend: 'screen',
+                auroraNoise: 0.34,
+                auroraStyle: 'curl',
+                auroraScale: 1.15,
+                auroraSpeed: 0.45,
+                lightLeakStreak: 0.58,
+                blobs: [
+                    {
+                        from: 0.0,
+                        to: 9.5,
+                        x: 640,
+                        y: 520,
+                        radiusX: 640,
+                        radiusY: 280,
+                        angle: -10,
+                        color: '#FF5A1F',
+                        opacity: 0.38,
+                        emissive: 0.9,
+                        driftX: 30,
+                        speed: 0.7,
+                    },
+                    {
+                        from: 9.2,
+                        to: 14.0,
+                        x: 680,
+                        y: 260,
+                        radiusX: 600,
+                        radiusY: 260,
+                        angle: 12,
+                        color: '#34D399',
+                        opacity: 0.32,
+                        emissive: 0.75,
+                        driftX: -24,
+                        speed: 0.5,
+                    },
+                ],
+            },
             // ACT I PLATE: Gothic Cathedral Sanctuary
             {
                 id: 'plate-cathedral',
@@ -440,7 +498,48 @@ export function createIndieGameTrailerScene(assetOverrides, preset = 'hd2d') {
                     { t: 9.45, value: 0 },
                 ],
             },
-            // Dynamic glowing crimson-gold crescent slash energy accent syncing with hit-stop
+            // Volumetric Curl-FBM fire/ember light-leak wash sweeping across the molten arena
+            {
+                id: 'boss-ember-leak',
+                type: 'gradient',
+                kind: 'shader',
+                from: 4.6,
+                to: 9.45,
+                width: 1280,
+                height: 720,
+                baseColor: '#000000',
+                blendMode: 'screen',
+                auroraNoise: 0.38,
+                auroraStyle: 'curl',
+                auroraScale: 1.2,
+                auroraSpeed: 0.6,
+                lightLeakStreak: 0.65,
+                emissive: 0.85,
+                opacity: 0.38,
+                blobs: [
+                    {
+                        x: 960,
+                        y: 160,
+                        radiusX: 460,
+                        radiusY: 200,
+                        angle: -24,
+                        color: '#FF8C24',
+                        opacity: 0.52,
+                        emissive: 0.9,
+                    },
+                    {
+                        x: 480,
+                        y: 600,
+                        radiusX: 560,
+                        radiusY: 210,
+                        angle: 10,
+                        color: '#EF4444',
+                        opacity: 0.45,
+                        emissive: 0.75,
+                    },
+                ],
+            },
+            // Dynamic glowing crimson-gold crescent slash energy accent with HDR emissive + velocity blur
             {
                 id: 'boss-slash-arc',
                 type: 'path',
@@ -449,6 +548,8 @@ export function createIndieGameTrailerScene(assetOverrides, preset = 'hd2d') {
                 d: 'M 495 250 Q 775 215 805 445 Q 720 510 560 495',
                 stroke: '#FFF6B8',
                 strokeWidth: 7,
+                emissive: 2.2,
+                motionBlur: 0.85,
                 draw: [
                     { t: 5.65, value: 0 },
                     { t: 5.95, value: 1, easing: 'easeOutExpo' },
@@ -484,7 +585,6 @@ export function createIndieGameTrailerScene(assetOverrides, preset = 'hd2d') {
             {
                 id: 'finale-scrim',
                 type: 'rect',
-                fixed: true,
                 from: 9.8,
                 to: 14.0,
                 x: 0,
@@ -498,15 +598,29 @@ export function createIndieGameTrailerScene(assetOverrides, preset = 'hd2d') {
                     { t: 14.0, value: 1 },
                 ],
             },
-            // ACT I TITLE OVERLAY (centered cleanly inside the sharp HD-2D focal band)
+            // ACT I TITLE OVERLAY (2.5D tilted card floating cleanly in focal-plane DoF)
             {
                 id: 'act1-caption',
                 type: 'group',
-                fixed: true,
                 from: 0.75,
                 to: 4.1,
                 x: 640,
                 y: 238,
+                z: [
+                    { t: 0.75, value: 150 },
+                    { t: 1.45, value: 85, easing: 'easeOutCubic' },
+                ],
+                rotateY: [
+                    { t: 0.75, value: -10 },
+                    { t: 1.5, value: 2, easing: 'easeOutCubic' },
+                    { t: 4.1, value: -2, easing: 'easeInOutCubic' },
+                ],
+                rotateX: [
+                    { t: 0.75, value: 6 },
+                    { t: 1.45, value: 0, easing: 'easeOutCubic' },
+                ],
+                emissive: 0.45,
+                motionBlur: 0.45,
                 opacity: [
                     { t: 0.75, value: 0 },
                     { t: 1.35, value: 1, easing: 'easeOutCubic' },
@@ -517,12 +631,12 @@ export function createIndieGameTrailerScene(assetOverrides, preset = 'hd2d') {
                     {
                         id: 'act1-pill',
                         type: 'card',
-                        x: -400,
+                        x: -360,
                         y: -46,
-                        width: 800,
+                        width: 720,
                         height: 92,
                         radius: 10,
-                        fill: 'rgba(8, 7, 14, 0.72)',
+                        fill: 'rgba(8, 7, 14, 0.76)',
                     },
                     {
                         id: 'act1-kicker',
@@ -668,15 +782,29 @@ export function createIndieGameTrailerScene(assetOverrides, preset = 'hd2d') {
                     { t: 8.8, value: 0 },
                 ],
             },
-            // ACT III STEAM TITLE LOCKUP
+            // ACT III STEAM TITLE LOCKUP (2.5D tilted hero lockup with HDR ACES glow + focal-plane DoF)
             {
                 id: 'steam-lockup',
                 type: 'group',
-                fixed: true,
                 from: 10.0,
                 to: 14.0,
                 x: 640,
                 y: 344,
+                z: [
+                    { t: 10.0, value: 180 },
+                    { t: 10.85, value: 90, easing: 'easeOutCubic' },
+                ],
+                rotateX: [
+                    { t: 10.0, value: 7 },
+                    { t: 10.85, value: 0, easing: 'easeOutCubic' },
+                ],
+                rotateY: [
+                    { t: 10.0, value: -11 },
+                    { t: 11.1, value: 2.5, easing: 'easeOutCubic' },
+                    { t: 14.0, value: -2.5, easing: 'easeInOutCubic' },
+                ],
+                emissive: 0.65,
+                motionBlur: 0.5,
                 opacity: [
                     { t: 10.0, value: 0 },
                     { t: 10.65, value: 1, easing: 'easeOutCubic' },

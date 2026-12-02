@@ -1,4 +1,10 @@
-import type { MotionScene, RenderAssets } from './types.js';
+import type { Layer, MotionScene, RenderAssets } from './types.js';
+/**
+ * Rasterizes a single layer in its local coordinate space onto an offscreen transparent canvas
+ * for hardware WebGPU 2.5D/3D quad projection (`GpuLayerEngine`). Top-level transforms, opacity,
+ * blur, motionBlur, blurMask, emissive, and blendMode are applied natively on the GPU.
+ */
+export declare function renderLayerLocalToCanvas(ctx: CanvasRenderingContext2D, scene: MotionScene, layer: Layer, tSec: number, assets: RenderAssets | undefined, originX: number, originY: number, scale: number, skipGpuParticles?: boolean): void;
 /**
  * Returns true if any screen-space `fixed` HUD/title layer is active at `tSec`.
  */
@@ -8,8 +14,12 @@ export interface RenderScene2DOptions {
     layerRange?: [number, number];
     /** Clear transparent instead of filling `scene.background` (used for foreground overlay pass) */
     clearTransparent?: boolean;
+    /** Optional active background color override (e.g. interpolated from `shaderCues`) */
+    backgroundOverride?: string;
     /** Skip `type: 'gpuParticles'` layers (rendered directly on WebGPU) */
     skipGpuParticles?: boolean;
+    /** Skip Canvas 2D multi-stamp motionBlur loop (when GPU velocity blur handles the layer) */
+    skipMotionBlur?: boolean;
 }
 /**
  * Renders a MotionScene deterministically at exact time `tSec` onto a Canvas 2D context.

@@ -70,19 +70,19 @@ function buildStudioHtml(cinemaActive: boolean): string {
   return `
 <div class="wrap">
   <div class="hdr">
-    <div class="brand"><span class="dot-badge"></span><span>WebGPU Optical Pipeline · v0.3</span></div>
+    <div class="brand"><span class="dot-badge"></span><span>WebGPU Optical Pipeline · v1.0</span></div>
     <div class="chips">
-      <span class="chip ${cinemaActive ? '' : 'active'}">Studio</span>
-      <span class="chip ${cinemaActive ? 'sun' : ''}">Cinema · 3D</span>
-      <span class="chip">WGSL 25-tap IGN</span>
+      <span class="chip ${cinemaActive ? '' : 'active'}">HDR · AgX</span>
+      <span class="chip ${cinemaActive ? 'sun' : ''}">Cinema · 2.5D</span>
+      <span class="chip">Dual-Kawase</span>
     </div>
   </div>
 
   <div class="dark-hero">
     <div>
-      <div class="kicker">Single-Pass WGSL Optical Rig</div>
-      <div class="hero-h">3D Tilt. Real Blur.<br/>150+ fps Export.</div>
-      <div class="hero-p">Ray-plane perspective homography, 2-tier analytical shadows, Vogel disk bokeh, and IGN shutter blur.</div>
+      <div class="kicker">Linear rgba16float HDR Pipeline</div>
+      <div class="hero-h">2.5D Depth. HDR.<br/>150+ fps Export.</div>
+      <div class="hero-p">Dual-Kawase bloom, AgX highlight rolloff, Curl-FBM studio lighting, and focal-plane DoF.</div>
     </div>
     <div class="stat-row">
       <div class="stat-box"><div class="stat-k">GPU Frame Time</div></div>
@@ -95,19 +95,19 @@ function buildStudioHtml(cinemaActive: boolean): string {
       <div class="op-title">Active WGSL Stages</div>
       <div class="op-list">
         <div class="op-item">
-          <div><div class="op-name">Shutter Motion Blur</div><div class="op-desc">Interleaved Gradient Noise jitter</div></div>
-          <span class="op-val">25 taps</span>
+          <div><div class="op-name">Dual-Kawase Bloom + AgX</div><div class="op-desc">5-level linear HDR highlight rolloff</div></div>
+          <span class="op-val">rgba16f</span>
         </div>
         <div class="op-item">
-          <div><div class="op-name">3D Perspective &amp; Floor Shadow</div><div class="op-desc">Analytic SDF 2-tier occlusion</div></div>
-          <span class="op-val pink">${cinemaActive ? '3D Tilt On' : 'Inertial'}</span>
+          <div><div class="op-name">2.5D Quads &amp; Focal-Plane DoF</div><div class="op-desc">Per-pixel Z bokeh &amp; velocity blur</div></div>
+          <span class="op-val pink">${cinemaActive ? 'Rack Focus' : '32-tap'}</span>
         </div>
         <div class="op-item">
-          <div><div class="op-name">Vogel Disk Depth-of-Field</div><div class="op-desc">Rack focus &amp; zoom edge bokeh</div></div>
-          <span class="op-val">16 taps</span>
+          <div><div class="op-name">Curl-FBM Studio Lighting</div><div class="op-desc">Divergence-free light-leak streaks</div></div>
+          <span class="op-val">3-octave</span>
         </div>
         <div class="op-item">
-          <div><div class="op-name">Anti-Banding + Micro-Clarity</div><div class="op-desc">Perceptual IGN dither + unsharp</div></div>
+          <div><div class="op-name">Shutter Motion Blur + Clarity</div><div class="op-desc">25-tap IGN jitter + blurMask edges</div></div>
           <span class="op-val">Active</span>
         </div>
       </div>
@@ -130,15 +130,16 @@ function buildStudioHtml(cinemaActive: boolean): string {
 }
 
 /**
- * V3 Flagship Showcase — WebGPU Cinema Optical Pipeline (11.5s @ 60fps).
- * Demonstrates 3D perspective stage tilt + 2-tier analytical WebGPU shadows + specular sheen +
- * rack-focus DoF pull + 25-tap IGN whip-pan blur + tactile elevating cursor with click sparks.
+ * WebGPU Cinema Optical Pipeline (11.5s @ 60fps).
+ * Demonstrates linear HDR Dual-Kawase bloom + AgX, Curl-FBM studio lighting with light leaks,
+ * 2.5D perspective cards with live focusDistance/aperture rack-focus, blurMask, and GPU motionBlur.
  */
 export function createWebgpuCinemaScene(): MotionScene {
   return {
     id: 'webgpu-cinema',
-    title: 'WebGPU Cinema Optics (v0.3)',
-    description: '3D perspective stage with analytical shadows, rack-focus DoF, 25-tap IGN whip-pan blur, and tactile cursor.',
+    title: 'WebGPU Cinema Optics (v1.0)',
+    description:
+      'HDR Dual-Kawase bloom + AgX, Curl-FBM studio lighting, 2.5D Z-depth cards with live rack-focus DoF, blurMask, and GPU velocity motion blur.',
     width: 1280,
     height: 720,
     fps: 60,
@@ -147,6 +148,11 @@ export function createWebgpuCinemaScene(): MotionScene {
     shutterAngle: 200,
     shader: {
       preset: 'cinema',
+      hdr: true,
+      toneMap: 'agx',
+      bloom: 0.24,
+      bloomThreshold: 0.96,
+      bloomRadius: 1.15,
       chromatic: 0.36,
       dof: 0.38,
       vignette: 0.1,
@@ -156,36 +162,93 @@ export function createWebgpuCinemaScene(): MotionScene {
     },
     camera: [
       // Beat 1: Opens angled in 3D with soft rack-focus defocus, snapping cleanly into tack-sharp focus!
-      { t: 0.0, x: 640, y: 360, zoom: 1.0, tiltX: 6.5, tiltY: -10.5, focusBlur: 0.85, dof: 0.1 },
-      { t: 1.45, x: 640, y: 360, zoom: 1.0, tiltX: 0, tiltY: 0, focusBlur: 0.0, dof: 0.0, easing: 'springGentle' },
-      { t: 2.6, x: 640, y: 360, zoom: 1.0, tiltX: 0, tiltY: 0, focusBlur: 0.0, dof: 0.0 },
-      // Beat 2: Tight zoom onto the Dark Hero GPU stats card with subtle peripheral DoF
-      { t: 3.3, x: 380, y: 290, zoom: 1.5, tiltX: 1.5, tiltY: -3.5, focusBlur: 0.0, dof: 0.45, easing: 'spring' },
-      { t: 4.55, x: 380, y: 290, zoom: 1.5, tiltX: 1.5, tiltY: -3.5, focusBlur: 0.0, dof: 0.45 },
+      { t: 0.0, x: 640, y: 360, zoom: 1.0, tiltX: 6.5, tiltY: -10.5, focusBlur: 0.85, dof: 0.1, focusDistance: 0, aperture: 0 },
+      { t: 1.45, x: 640, y: 360, zoom: 1.0, tiltX: 0, tiltY: 0, focusBlur: 0.0, dof: 0.0, focusDistance: 0, aperture: 0, easing: 'springGentle' },
+      { t: 2.6, x: 640, y: 360, zoom: 1.0, tiltX: 0, tiltY: 0, focusBlur: 0.0, dof: 0.0, focusDistance: 0, aperture: 0 },
+      // Beat 2: Tight zoom onto the Dark Hero GPU stats card with live focal-plane DoF
+      { t: 3.3, x: 380, y: 290, zoom: 1.5, tiltX: 1.5, tiltY: -3.5, focusBlur: 0.0, dof: 0.45, focusDistance: 0, aperture: 0.55, easing: 'spring' },
+      { t: 4.55, x: 380, y: 290, zoom: 1.5, tiltX: 1.5, tiltY: -3.5, focusBlur: 0.0, dof: 0.45, focusDistance: 0, aperture: 0.55 },
       // Aggressive whip-pan right -> triggers 25-tap IGN streak + velocity chromatic micro-fringe + inertial bank!
-      { t: 5.2, x: 920, y: 295, zoom: 1.46, tiltX: 1.0, tiltY: 3.5, focusBlur: 0.0, dof: 0.42, easing: 'springSnappy' },
-      { t: 6.45, x: 920, y: 295, zoom: 1.46, tiltX: 1.0, tiltY: 3.5, focusBlur: 0.0, dof: 0.42 },
+      { t: 5.2, x: 920, y: 295, zoom: 1.46, tiltX: 1.0, tiltY: 3.5, focusBlur: 0.0, dof: 0.42, focusDistance: 0, aperture: 0.52, easing: 'springSnappy' },
+      { t: 6.45, x: 920, y: 295, zoom: 1.46, tiltX: 1.0, tiltY: 3.5, focusBlur: 0.0, dof: 0.42, focusDistance: 0, aperture: 0.52 },
       // Beat 3: Pull back cleanly for cursor click on Enable Cinema 3D button
-      { t: 7.1, x: 640, y: 360, zoom: 1.0, tiltX: 0, tiltY: 0, focusBlur: 0.0, dof: 0.0, easing: 'springGentle' },
-      { t: 8.5, x: 640, y: 360, zoom: 1.0, tiltX: 0, tiltY: 0, focusBlur: 0.0, dof: 0.0 },
-      // Beat 4: Signature 3D hero finish hovering above studio floor with 2-tier WebGPU drop shadows
-      { t: 9.65, x: 640, y: 360, zoom: 1.0, tiltX: 5.5, tiltY: 9.5, focusBlur: 0.0, dof: 0.08, easing: 'springGentle' },
-      { t: 11.5, x: 640, y: 360, zoom: 1.0, tiltX: 5.5, tiltY: 9.5, focusBlur: 0.0, dof: 0.08 },
+      { t: 7.1, x: 640, y: 360, zoom: 1.0, tiltX: 0, tiltY: 0, focusBlur: 0.0, dof: 0.0, focusDistance: 0, aperture: 0.0, easing: 'springGentle' },
+      { t: 8.2, x: 640, y: 360, zoom: 1.0, tiltX: 0, tiltY: 0, focusBlur: 0.0, dof: 0.0, focusDistance: 0, aperture: 0.0 },
+      // Beat 4: Live rack-focus onto elevated 2.5D callout (z=120) + 3D hero finish
+      { t: 8.85, x: 640, y: 360, zoom: 1.0, tiltX: 2.5, tiltY: 4.0, focusBlur: 0.0, dof: 0.04, focusDistance: 120, aperture: 0.68, easing: 'springGentle' },
+      { t: 10.1, x: 640, y: 360, zoom: 1.0, tiltX: 5.5, tiltY: 9.5, focusBlur: 0.0, dof: 0.08, focusDistance: 40, aperture: 0.42, easing: 'springGentle' },
+      { t: 11.5, x: 640, y: 360, zoom: 1.0, tiltX: 5.5, tiltY: 9.5, focusBlur: 0.0, dof: 0.08, focusDistance: 0, aperture: 0.25, easing: 'easeOutCubic' },
     ],
     layers: [
       {
+        id: 'cinema-curl-studio-light',
+        type: 'gradient',
+        kind: 'shader',
+        width: 1280,
+        height: 720,
+        baseColor: '#EFEFF3',
+        blobBlend: 'screen',
+        auroraNoise: 0.18,
+        auroraStyle: 'curl',
+        auroraScale: 0.85,
+        auroraSpeed: 0.26,
+        lightLeakStreak: 0.34,
+        blobs: [
+          {
+            x: 240,
+            y: 160,
+            radiusX: 540,
+            radiusY: 280,
+            angle: -18,
+            color: '#FFFFFF',
+            opacity: 0.42,
+            driftX: 22,
+            driftY: 12,
+            speed: 0.35,
+          },
+          {
+            x: 1060,
+            y: 560,
+            radiusX: 520,
+            radiusY: 260,
+            angle: 16,
+            color: '#E5E7F5',
+            opacity: 0.35,
+            driftX: -20,
+            driftY: -10,
+            speed: 0.3,
+          },
+        ],
+      },
+      {
         id: 'cinema-grid',
         type: 'grid',
+        z: -110,
         spacing: 28,
         color: '#DCDCE4',
         variant: 'dots',
         dotRadius: 1.15,
+        blurMask: { left: 72, right: 72, top: 52, bottom: 52, blur: 8 },
       },
       {
         id: 'studio-group',
         type: 'group',
         x: 64,
         y: 44,
+        z: [
+          { t: 0.0, value: -30 },
+          { t: 1.45, value: 0, easing: 'springGentle' },
+          { t: 8.2, value: 0 },
+          { t: 8.85, value: -35, easing: 'springGentle' },
+          { t: 10.6, value: 0, easing: 'springGentle' },
+        ],
+        rotateY: [
+          { t: 0.0, value: -4.5 },
+          { t: 1.45, value: 0, easing: 'springGentle' },
+          { t: 9.6, value: 0 },
+          { t: 11.5, value: 3.5, easing: 'easeOutCubic' },
+        ],
+        motionBlur: 0.4,
         children: [
           {
             id: 'studio-html-off',
@@ -271,6 +334,34 @@ export function createWebgpuCinemaScene(): MotionScene {
           },
         ],
       },
+      // Luminous HDR accent badge floating in 2.5D foreground depth
+      {
+        id: 'cinema-hdr-pill',
+        type: 'badge',
+        from: 1.3,
+        to: 8.0,
+        x: 926,
+        y: 44,
+        z: 70,
+        rotateY: [
+          { t: 1.3, value: -12 },
+          { t: 2.1, value: -4, easing: 'springGentle' },
+          { t: 7.6, value: 0, easing: 'easeOutCubic' },
+        ],
+        emissive: 0.55,
+        motionBlur: 0.48,
+        text: 'HDR AgX · 2.5D Rack Focus',
+        fill: '#18181B',
+        color: '#FFFFFF',
+        dotColor: '#FFD23F',
+        fontSize: 12,
+        opacity: [
+          { t: 1.3, value: 0 },
+          { t: 1.65, value: 1, easing: 'springSnappy' },
+          { t: 7.65, value: 1 },
+          { t: 8.0, value: 0 },
+        ],
+      },
       // Tactile macOS cursor sweeping to click Enable Cinema 3D
       {
         id: 'cinema-cursor',
@@ -293,16 +384,27 @@ export function createWebgpuCinemaScene(): MotionScene {
           { t: 9.8, value: 0 },
         ],
       },
-      // Floating badge celebrating Cinema mode activation (cleanly above button, clear of sparkline)
+      // Elevated 2.5D callout celebrating Cinema mode activation with live rack-focus DoF
       {
         id: 'cinema-callout',
         type: 'callout',
         from: 8.2,
         to: 11.2,
-        x: 882,
+        x: 866,
         y: springTo(8.2, 466, 444, { easing: 'springSnappy' }),
-        text: '3D Homography + 2-tier Shadow',
-        subtext: 'Pure WGSL · zero DOM screenshots',
+        z: [
+          { t: 8.2, value: 60 },
+          { t: 8.65, value: 120, easing: 'springSnappy' },
+        ],
+        rotateY: [
+          { t: 8.2, value: -10 },
+          { t: 8.75, value: -3.5, easing: 'springGentle' },
+        ],
+        rotateX: 2.5,
+        emissive: 0.45,
+        motionBlur: 0.55,
+        text: '2.5D Rack Focus + HDR AgX',
+        subtext: 'Dual-Kawase bloom · pure WGSL',
         fill: '#18181B',
         color: '#FFFFFF',
         subColor: '#A1A1AA',

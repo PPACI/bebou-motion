@@ -1,0 +1,995 @@
+# Flagship 2: Generative AI Spatial Audio & Brand Reel (12s @ 720p60, standalone TOML)
+# Render: node cli/bebou-motion.mjs render examples/flagship-sonic-aurora.toml --audio --out flagship-sonic-aurora.mp4
+
+id = "flagship-sonic-aurora"
+title = "Lyra Audio — Generative AI Spatial Audio & Brand Reel"
+description = "12s DeepMind/Stripe-style spatial audio brand reel featuring native WebGPU 3D instanced ribbon & dots constellation spheres, volumetric Curl-FBM aurora with light-leak streaks, Linear HDR AgX rolloff, glowing 2-tone bokeh pearls, blurMask staggered typography, and 32-bar audio waveform."
+width = 1280
+height = 720
+fps = 60
+duration = 12.0
+background = "#040711"
+shutterAngle = 180
+
+[shader]
+preset = "clean"
+hdr = true
+toneMap = "agx"
+bloom = 0.38
+bloomThreshold = 0.88
+bloomRadius = 1.15
+bokehShape = "circle"
+chromatic = 0.08
+dof = 0.0
+grain = 0.03
+vignette = 0.08
+clarity = 0.12
+
+[audio]
+enabled = true
+preset = "cinema"
+masterGain = 0.92
+shaderGain = 1.15
+particleGain = 1.05
+motionGain = 1.0
+reverb = 0.42
+
+# Camera choreography: gentle spatial drift + optical focus breaths + focal-plane DoF across constellation (z=-260) & primary orb (z=0)
+[[camera]]
+t = 0.0
+x = 640
+y = 360
+zoom = 1.04
+focusBlur = 0.32
+focusDistance = -120
+aperture = 0.42
+
+[[camera]]
+t = 1.4
+x = 640
+y = 360
+zoom = 1.0
+focusBlur = 0.0
+focusDistance = 0
+aperture = 0.38
+easing = "easeOutCubic"
+
+[[camera]]
+t = 3.85
+x = 640
+y = 360
+zoom = 1.0
+focusBlur = 0.0
+focusDistance = 0
+aperture = 0.42
+
+[[camera]]
+t = 4.35
+x = 642
+y = 360
+zoom = 1.01
+focusBlur = 0.22
+focusDistance = 6
+aperture = 0.44
+easing = "easeInOutSine"
+
+[[camera]]
+t = 4.95
+x = 644
+y = 358
+zoom = 1.02
+focusBlur = 0.0
+focusDistance = 12
+aperture = 0.45
+easing = "easeOutCubic"
+
+[[camera]]
+t = 7.95
+x = 644
+y = 358
+zoom = 1.02
+focusBlur = 0.0
+focusDistance = 12
+aperture = 0.42
+
+[[camera]]
+t = 8.45
+x = 640
+y = 360
+zoom = 1.0
+focusBlur = 0.22
+focusDistance = 0
+aperture = 0.38
+easing = "easeInOutSine"
+
+[[camera]]
+t = 9.15
+x = 640
+y = 360
+zoom = 1.0
+focusBlur = 0.0
+focusDistance = 0
+aperture = 0.34
+easing = "easeOutCubic"
+
+[[camera]]
+t = 12.0
+x = 640
+y = 360
+zoom = 1.03
+focusBlur = 0.0
+focusDistance = 0
+aperture = 0.3
+easing = "easeInOutSine"
+
+# =============================================================================
+# LEADING WEBGPU CURL-FBM VOLUMETRIC AURORA BACKDROP (SAPPHIRE -> EMERALD -> GOLD)
+# =============================================================================
+[[layers]]
+id = "aurora-backdrop"
+type = "gradient"
+kind = "shader"
+from = 0.0
+to = 12.0
+width = 1280
+height = 720
+baseColor = "#040711"
+blobBlend = "screen"
+auroraStyle = "curl"
+auroraNoise = 0.54
+auroraScale = 0.86
+auroraSpeed = 0.36
+lightLeakStreak = 0.6
+
+  # Phase 1: Deep Sapphire & Electric Azure (0.0 - 4.8s)
+  [[layers.blobs]]
+  from = 0.0
+  to = 5.0
+  x = [
+    { t = 0.0, value = 360 },
+    { t = 4.8, value = 240, easing = "easeInOutSine" },
+  ]
+  y = [
+    { t = 0.0, value = 260 },
+    { t = 4.8, value = 420, easing = "easeInOutSine" },
+  ]
+  radiusX = 760
+  radiusY = 360
+  angle = -16
+  falloff = 1.75
+  color = "#1D4ED8"
+  emissive = 0.72
+  opacity = [
+    { t = 0.0, value = 0.35 },
+    { t = 1.1, value = 0.85, easing = "easeOutQuad" },
+    { t = 3.6, value = 0.82 },
+    { t = 4.95, value = 0.0, easing = "easeInOutSine" },
+  ]
+  driftX = 55
+  driftY = 30
+  speed = 0.42
+
+  [[layers.blobs]]
+  from = 0.0
+  to = 4.9
+  x = [
+    { t = 0.0, value = 960 },
+    { t = 4.8, value = 720, easing = "easeInOutSine" },
+  ]
+  y = [
+    { t = 0.0, value = 460 },
+    { t = 4.8, value = 220, easing = "easeInOutSine" },
+  ]
+  radiusX = 680
+  radiusY = 310
+  angle = 20
+  falloff = 1.8
+  color = "#38BDF8"
+  emissive = 0.82
+  opacity = [
+    { t = 0.0, value = 0.22 },
+    { t = 1.3, value = 0.68, easing = "easeOutQuad" },
+    { t = 3.5, value = 0.62 },
+    { t = 4.85, value = 0.0, easing = "easeInOutSine" },
+  ]
+  driftX = 48
+  driftY = 26
+  speed = 0.48
+  phase = 1.6
+
+  # Phase 2: Emerald & Mint Spatial Aurora (3.5 - 8.9s)
+  [[layers.blobs]]
+  from = 3.4
+  to = 9.0
+  x = [
+    { t = 3.4, value = 260 },
+    { t = 6.2, value = 420, easing = "easeInOutSine" },
+    { t = 9.0, value = 580, easing = "easeInOutSine" },
+  ]
+  y = [
+    { t = 3.4, value = 520 },
+    { t = 6.2, value = 320, easing = "easeInOutSine" },
+    { t = 9.0, value = 220, easing = "easeInOutSine" },
+  ]
+  radiusX = 780
+  radiusY = 340
+  angle = -14
+  falloff = 1.75
+  color = "#059669"
+  emissive = 0.78
+  opacity = [
+    { t = 3.4, value = 0.0 },
+    { t = 4.7, value = 0.84, easing = "easeInOutSine" },
+    { t = 7.4, value = 0.82 },
+    { t = 8.95, value = 0.0, easing = "easeInOutSine" },
+  ]
+  driftX = 52
+  driftY = 28
+  speed = 0.44
+  phase = 2.4
+
+  [[layers.blobs]]
+  from = 3.6
+  to = 8.9
+  x = [
+    { t = 3.6, value = 980 },
+    { t = 6.5, value = 860, easing = "easeInOutSine" },
+    { t = 8.9, value = 720, easing = "easeInOutSine" },
+  ]
+  y = [
+    { t = 3.6, value = 220 },
+    { t = 6.5, value = 470, easing = "easeInOutSine" },
+    { t = 8.9, value = 360, easing = "easeInOutSine" },
+  ]
+  radiusX = 640
+  radiusY = 300
+  angle = 18
+  falloff = 1.85
+  color = "#34D399"
+  emissive = 0.88
+  opacity = [
+    { t = 3.6, value = 0.0 },
+    { t = 4.9, value = 0.64, easing = "easeInOutSine" },
+    { t = 7.5, value = 0.62 },
+    { t = 8.85, value = 0.0, easing = "easeInOutSine" },
+  ]
+  driftX = 44
+  driftY = 26
+  speed = 0.5
+  phase = 0.9
+
+  # Phase 3: Warm Gold & Amber AgX Highlight Rolloff (7.5 - 12.0s, perimeter framed to preserve orb dark cavity!)
+  [[layers.blobs]]
+  from = 7.4
+  to = 12.0
+  x = [
+    { t = 7.4, value = 220 },
+    { t = 9.8, value = 260, easing = "easeInOutSine" },
+    { t = 12.0, value = 290, easing = "easeInOutSine" },
+  ]
+  y = [
+    { t = 7.4, value = 480 },
+    { t = 9.8, value = 430, easing = "easeInOutSine" },
+    { t = 12.0, value = 450, easing = "easeInOutSine" },
+  ]
+  radiusX = 680
+  radiusY = 300
+  angle = -16
+  falloff = 1.85
+  color = "#D97706"
+  emissive = 0.72
+  opacity = [
+    { t = 7.4, value = 0.0 },
+    { t = 8.9, value = 0.72, easing = "easeInOutSine" },
+    { t = 12.0, value = 0.68 },
+  ]
+  driftX = 42
+  driftY = 20
+  speed = 0.36
+  phase = 3.8
+
+  [[layers.blobs]]
+  from = 7.7
+  to = 12.0
+  x = [
+    { t = 7.7, value = 1040 },
+    { t = 10.2, value = 1010, easing = "easeInOutSine" },
+    { t = 12.0, value = 980, easing = "easeInOutSine" },
+  ]
+  y = [
+    { t = 7.7, value = 220 },
+    { t = 10.2, value = 195, easing = "easeInOutSine" },
+    { t = 12.0, value = 215, easing = "easeInOutSine" },
+  ]
+  radiusX = 560
+  radiusY = 250
+  angle = 18
+  falloff = 1.95
+  color = "#F59E0B"
+  emissive = 0.68
+  opacity = [
+    { t = 7.7, value = 0.0 },
+    { t = 9.1, value = 0.44, easing = "easeInOutSine" },
+    { t = 12.0, value = 0.4 },
+  ]
+  driftX = 36
+  driftY = 18
+  speed = 0.42
+  phase = 5.1
+
+  [[layers.blobs]]
+  from = 8.2
+  to = 12.0
+  x = 640
+  y = 650
+  radiusX = 640
+  radiusY = 180
+  angle = 0
+  falloff = 1.9
+  color = "#FDE68A"
+  emissive = 0.45
+  opacity = [
+    { t = 8.2, value = 0.0 },
+    { t = 9.5, value = 0.28, easing = "easeInOutSine" },
+    { t = 12.0, value = 0.24 },
+  ]
+  driftX = 32
+  driftY = 12
+  speed = 0.35
+  phase = 1.2
+
+# Subtle ambient spatial aura dust (adds delicate cosmic shimmer & lush procedural audio aura bed!)
+[[layers]]
+id = "ambient-spatial-aura"
+type = "particles"
+preset = "aura"
+from = 0.0
+to = 12.0
+x = 640
+y = 340
+spreadX = 960
+spreadY = 460
+count = 36
+speed = 38
+size = 3.2
+color = "#7DD3FC"
+colorEnd = "#FDE68A"
+seed = 77
+opacity = 0.24
+
+# =============================================================================
+# SECONDARY ORBITING 3D "DOTS" CONSTELLATION SPHERE AT z = -260 (NATIVE WEBGPU)
+# =============================================================================
+[[layers]]
+id = "constellation-sphere-back"
+type = "field"
+layout = "sphere"
+sphereStyle = "dots"
+shape = "circle"
+gpu = true
+meridianGrid = false
+from = 0.0
+to = 12.0
+x = [
+  { t = 0.0, value = 640 },
+  { t = 3.8, value = 640 },
+  { t = 4.9, value = 295, easing = "easeInOutCubic" },
+  { t = 8.1, value = 315, easing = "easeInOutSine" },
+  { t = 9.2, value = 640, easing = "easeInOutCubic" },
+  { t = 12.0, value = 640 },
+]
+y = [
+  { t = 0.0, value = 292 },
+  { t = 3.8, value = 292 },
+  { t = 4.9, value = 345, easing = "easeInOutCubic" },
+  { t = 8.1, value = 355, easing = "easeInOutSine" },
+  { t = 9.2, value = 258, easing = "easeInOutCubic" },
+  { t = 12.0, value = 258 },
+]
+z = -260
+radius = 235
+count = 260
+itemWidth = 6.2
+colors = ["#60A5FA", "#34D399", "#FDE68A", "#E0F2FE"]
+colorAxis = "depth"
+depthBokeh = 0.95
+depthFade = 0.68
+glow = 20
+emissive = 0.85
+blendMode = "screen"
+speed = 0.65
+frequency = 2.2
+displace = 0.09
+amplitude = [
+  { t = 0.0, value = 0.45 },
+  { t = 3.0, value = 0.9, easing = "easeInOutSine" },
+  { t = 6.5, value = 1.1, easing = "easeInOutSine" },
+  { t = 10.0, value = 0.65, easing = "easeInOutSine" },
+  { t = 12.0, value = 0.55 },
+]
+rotX = 18
+rotY = [
+  { t = 0.0, value = 0 },
+  { t = 12.0, value = -260, easing = "linear" },
+]
+rotZ = -10
+opacity = [
+  { t = 0.0, value = 0.0 },
+  { t = 0.9, value = 0.72, easing = "easeOutCubic" },
+  { t = 12.0, value = 0.68 },
+]
+
+# =============================================================================
+# PRIMARY NATIVE WEBGPU 3D INSTANCED RIBBON SPHERE (SYNCHRONIZED 3-PHASE MORPH)
+# All 3 phases share IDENTICAL x, y, radius, and rotY trajectories so the sphere
+# stays one rock-solid physical object while crossfading Sapphire -> Emerald -> Gold.
+# =============================================================================
+[[layers]]
+id = "orb-ribbon-sapphire"
+type = "field"
+layout = "sphere"
+sphereStyle = "ribbon"
+gpu = true
+from = 0.0
+to = 5.1
+x = [
+  { t = 0.0, value = 640 },
+  { t = 3.8, value = 640 },
+  { t = 4.95, value = 345, easing = "easeInOutCubic" },
+]
+y = [
+  { t = 0.0, value = 292 },
+  { t = 3.8, value = 292 },
+  { t = 4.95, value = 352, easing = "easeInOutCubic" },
+]
+z = 0
+radius = [
+  { t = 0.0, value = 132 },
+  { t = 0.9, value = 158, easing = "springGentle" },
+  { t = 3.8, value = 158 },
+  { t = 4.95, value = 152, easing = "easeInOutCubic" },
+]
+count = 720
+itemWidth = 9.5
+colors = ["#1E3A8A", "#2563EB", "#38BDF8", "#BAE6FD", "#F0F9FF"]
+colorAxis = "y"
+cavity = 0.44
+depthBokeh = 0.82
+glow = 28
+emissive = 1.15
+blendMode = "screen"
+speed = 0.92
+displace = 0.095
+amplitude = [
+  { t = 0.0, value = 0.45 },
+  { t = 1.4, value = 1.08, easing = "easeInOutSine" },
+  { t = 2.8, value = 0.72, easing = "easeInOutSine" },
+  { t = 4.2, value = 1.12, easing = "easeInOutSine" },
+  { t = 5.1, value = 0.96 },
+]
+rotX = 12
+rotY = [
+  { t = 0.0, value = 0 },
+  { t = 12.0, value = 408, easing = "linear" },
+]
+opacity = [
+  { t = 0.0, value = 0.0 },
+  { t = 0.65, value = 1.0, easing = "easeOutCubic" },
+  { t = 3.9, value = 1.0 },
+  { t = 4.9, value = 0.0, easing = "easeInOutSine" },
+]
+
+[[layers]]
+id = "orb-ribbon-emerald"
+type = "field"
+layout = "sphere"
+sphereStyle = "ribbon"
+gpu = true
+from = 0.0
+to = 9.25
+x = [
+  { t = 0.0, value = 640 },
+  { t = 3.8, value = 640 },
+  { t = 4.95, value = 345, easing = "easeInOutCubic" },
+  { t = 8.0, value = 345 },
+  { t = 9.15, value = 640, easing = "easeInOutCubic" },
+]
+y = [
+  { t = 0.0, value = 292 },
+  { t = 3.8, value = 292 },
+  { t = 4.95, value = 352, easing = "easeInOutCubic" },
+  { t = 8.0, value = 352 },
+  { t = 9.15, value = 258, easing = "easeInOutCubic" },
+]
+z = 0
+radius = [
+  { t = 0.0, value = 158 },
+  { t = 3.8, value = 158 },
+  { t = 4.95, value = 152, easing = "easeInOutCubic" },
+  { t = 8.0, value = 152 },
+  { t = 9.15, value = 134, easing = "easeInOutCubic" },
+]
+count = 720
+itemWidth = 9.5
+colors = ["#064E3B", "#059669", "#10B981", "#6EE7B7", "#ECFDF5"]
+colorAxis = "y"
+cavity = 0.44
+depthBokeh = 0.84
+glow = 28
+emissive = 1.15
+blendMode = "screen"
+speed = 0.92
+displace = 0.095
+amplitude = [
+  { t = 0.0, value = 0.45 },
+  { t = 1.4, value = 1.08, easing = "easeInOutSine" },
+  { t = 2.8, value = 0.72, easing = "easeInOutSine" },
+  { t = 4.2, value = 1.12, easing = "easeInOutSine" },
+  { t = 5.4, value = 1.24, easing = "easeInOutSine" },
+  { t = 7.0, value = 0.78, easing = "easeInOutSine" },
+  { t = 8.6, value = 1.02, easing = "easeInOutSine" },
+]
+rotX = 12
+rotY = [
+  { t = 0.0, value = 0 },
+  { t = 12.0, value = 408, easing = "linear" },
+]
+opacity = [
+  { t = 0.0, value = 0.0 },
+  { t = 3.85, value = 0.0 },
+  { t = 4.85, value = 1.0, easing = "easeInOutSine" },
+  { t = 8.05, value = 1.0 },
+  { t = 9.05, value = 0.0, easing = "easeInOutSine" },
+]
+
+[[layers]]
+id = "orb-ribbon-gold"
+type = "field"
+layout = "sphere"
+sphereStyle = "ribbon"
+gpu = true
+from = 0.0
+to = 12.0
+x = [
+  { t = 0.0, value = 345 },
+  { t = 8.0, value = 345 },
+  { t = 9.15, value = 640, easing = "easeInOutCubic" },
+  { t = 12.0, value = 640 },
+]
+y = [
+  { t = 0.0, value = 352 },
+  { t = 8.0, value = 352 },
+  { t = 9.15, value = 258, easing = "easeInOutCubic" },
+  { t = 12.0, value = 258 },
+]
+z = 0
+radius = [
+  { t = 0.0, value = 152 },
+  { t = 8.0, value = 152 },
+  { t = 9.15, value = 134, easing = "easeInOutCubic" },
+  { t = 12.0, value = 136, easing = "easeInOutSine" },
+]
+count = 720
+itemWidth = 9.5
+colors = ["#92400E", "#D97706", "#F59E0B", "#FDE68A", "#FFFBEB"]
+colorAxis = "y"
+cavity = 0.44
+depthBokeh = 0.8
+glow = 24
+emissive = 1.15
+blendMode = "screen"
+speed = 0.92
+displace = 0.095
+amplitude = [
+  { t = 0.0, value = 1.02 },
+  { t = 7.0, value = 0.78, easing = "easeInOutSine" },
+  { t = 8.6, value = 1.02, easing = "easeInOutSine" },
+  { t = 9.8, value = 0.78, easing = "easeInOutSine" },
+  { t = 12.0, value = 0.62, easing = "easeInOutSine" },
+]
+rotX = 12
+rotY = [
+  { t = 0.0, value = 0 },
+  { t = 12.0, value = 408, easing = "linear" },
+]
+opacity = [
+  { t = 0.0, value = 0.0 },
+  { t = 8.05, value = 0.0 },
+  { t = 9.05, value = 1.0, easing = "easeInOutSine" },
+  { t = 12.0, value = 1.0 },
+]
+
+# =============================================================================
+# GLOWING 2-TONE BOKEH INDICATOR PEARLS (emissive = 1.4, cleanly perimeter-framed)
+# =============================================================================
+[[layers]]
+id = "pearl-sapphire"
+type = "circle"
+from = 0.3
+to = 12.0
+x = [
+  { t = 0.3, value = 215 },
+  { t = 5.0, value = 124, easing = "easeInOutSine" },
+  { t = 9.5, value = 275, easing = "easeInOutSine" },
+  { t = 12.0, value = 295, easing = "easeInOutSine" },
+]
+y = [
+  { t = 0.3, value = 195 },
+  { t = 5.0, value = 155, easing = "easeInOutSine" },
+  { t = 9.5, value = 225, easing = "easeInOutSine" },
+  { t = 12.0, value = 205, easing = "easeInOutSine" },
+]
+z = 110
+radius = [
+  { t = 0.3, value = 10 },
+  { t = 6.0, value = 12.5, easing = "easeInOutSine" },
+  { t = 12.0, value = 10, easing = "easeInOutSine" },
+]
+fillGradient = ["#E0F2FE", "#2563EB"]
+softEdge = 0.62
+glow = 24
+glowColor = "#38BDF8"
+glowOpacity = 0.85
+emissive = 1.4
+blendMode = "screen"
+opacity = [
+  { t = 0.3, value = 0.0 },
+  { t = 1.0, value = 0.92, easing = "easeOutCubic" },
+  { t = 12.0, value = 0.82 },
+]
+
+[[layers]]
+id = "pearl-emerald"
+type = "circle"
+from = 0.5
+to = 12.0
+x = [
+  { t = 0.5, value = 1055 },
+  { t = 5.4, value = 148, easing = "easeInOutCubic" },
+  { t = 8.1, value = 175, easing = "easeInOutSine" },
+  { t = 9.5, value = 975, easing = "easeInOutCubic" },
+  { t = 12.0, value = 955, easing = "easeInOutSine" },
+]
+y = [
+  { t = 0.5, value = 228 },
+  { t = 5.4, value = 578, easing = "easeInOutCubic" },
+  { t = 8.1, value = 560, easing = "easeInOutSine" },
+  { t = 9.5, value = 200, easing = "easeInOutCubic" },
+  { t = 12.0, value = 222, easing = "easeInOutSine" },
+]
+z = -140
+radius = 12
+fillGradient = ["#D1FAE5", "#059669"]
+softEdge = 0.64
+glow = 26
+glowColor = "#34D399"
+glowOpacity = 0.85
+emissive = 1.4
+blendMode = "screen"
+opacity = [
+  { t = 0.5, value = 0.0 },
+  { t = 1.3, value = 0.88, easing = "easeOutCubic" },
+  { t = 4.2, value = 0.85 },
+  { t = 4.8, value = 0.0 },
+  { t = 5.3, value = 0.88 },
+  { t = 8.1, value = 0.88 },
+  { t = 8.7, value = 0.0 },
+  { t = 9.4, value = 0.84 },
+  { t = 12.0, value = 0.82 },
+]
+
+[[layers]]
+id = "pearl-gold"
+type = "circle"
+from = 3.8
+to = 12.0
+x = [
+  { t = 3.8, value = 1148 },
+  { t = 7.4, value = 1158, easing = "easeInOutSine" },
+  { t = 9.8, value = 950, easing = "easeInOutSine" },
+  { t = 12.0, value = 968, easing = "easeInOutSine" },
+]
+y = [
+  { t = 3.8, value = 165 },
+  { t = 7.4, value = 135, easing = "easeInOutSine" },
+  { t = 9.8, value = 325, easing = "easeInOutSine" },
+  { t = 12.0, value = 308, easing = "easeInOutSine" },
+]
+z = 95
+radius = 11
+fillGradient = ["#FEF9C3", "#D97706"]
+softEdge = 0.58
+glow = 24
+glowColor = "#FBBF24"
+glowOpacity = 0.88
+emissive = 1.4
+blendMode = "screen"
+opacity = [
+  { t = 3.8, value = 0.0 },
+  { t = 4.7, value = 0.9, easing = "easeOutCubic" },
+  { t = 12.0, value = 0.92 },
+]
+
+# =============================================================================
+# ACT 1 (0.4-4.1s): STAGGERED OPENING HEADLINE WITH CLEAN BLURMASK REVEAL
+# =============================================================================
+[[layers]]
+id = "act1-kicker"
+type = "text"
+from = 0.45
+to = 4.05
+x = 640
+y = 506
+text = "   GENERATIVE SPATIAL AUDIO   "
+fontSize = 14
+fontWeight = 700
+fontFamily = "mono"
+letterSpacing = 3.2
+color = "#7DD3FC"
+align = "center"
+baseline = "middle"
+emissive = 0.45
+blurMask = { left = 22, right = 22, blur = 4.5 }
+opacity = [
+  { t = 0.45, value = 0.0 },
+  { t = 1.0, value = 0.96, easing = "easeOutCubic" },
+  { t = 3.55, value = 0.96 },
+  { t = 4.05, value = 0.0, easing = "easeInCubic" },
+]
+
+[[layers]]
+id = "act1-title"
+type = "text"
+from = 0.6
+to = 4.1
+x = 640
+y = 556
+text = "   Sound, sculpted in real time.   "
+fontSize = 52
+fontWeight = 700
+fontFamily = "sans"
+letterSpacing = -1.4
+color = "#F8FAFC"
+align = "center"
+baseline = "middle"
+stagger = "word"
+staggerDelay = 0.1
+staggerDuration = 0.48
+staggerOffsetY = 20
+blurMask = { left = 24, right = 24, blur = 5.0 }
+opacity = [
+  { t = 0.6, value = 1.0 },
+  { t = 3.55, value = 1.0 },
+  { t = 4.08, value = 0.0, easing = "easeInCubic" },
+]
+
+# =============================================================================
+# ACT 2 (4.2-8.5s): SPATIAL SYNTHESIS EDITORIAL COPY + 32-BAR WAVEFORM BAND
+# =============================================================================
+[[layers]]
+id = "act2-kicker"
+type = "text"
+from = 4.35
+to = 8.45
+x = 620
+y = 188
+text = "02  ·  HARMONIC FIELD ENGINE"
+fontSize = 13.5
+fontWeight = 700
+fontFamily = "mono"
+letterSpacing = 2.6
+color = "#6EE7B7"
+align = "left"
+baseline = "middle"
+emissive = 0.48
+opacity = [
+  { t = 4.35, value = 0.0 },
+  { t = 4.9, value = 1.0, easing = "easeOutCubic" },
+  { t = 7.9, value = 1.0 },
+  { t = 8.42, value = 0.0, easing = "easeInCubic" },
+]
+
+[[layers]]
+id = "act2-title"
+type = "text"
+from = 4.5
+to = 8.5
+x = 620
+y = 216
+text = "Volumetric voice,\nrendered natively."
+fontSize = 46
+fontWeight = 700
+fontFamily = "sans"
+letterSpacing = -1.2
+lineHeight = 1.14
+color = "#F8FAFC"
+align = "left"
+baseline = "top"
+stagger = "word"
+staggerDelay = 0.08
+staggerDuration = 0.44
+staggerOffsetY = 18
+opacity = [
+  { t = 4.5, value = 1.0 },
+  { t = 7.9, value = 1.0 },
+  { t = 8.45, value = 0.0, easing = "easeInCubic" },
+]
+
+[[layers]]
+id = "act2-sub"
+type = "text"
+from = 4.85
+to = 8.45
+x = 620
+y = 342
+maxWidth = 540
+text = "Instanced WebGPU SDF spheres and 32-band harmonic bars with smooth AgX highlight rolloff."
+fontSize = 18.5
+fontWeight = 400
+fontFamily = "sans"
+lineHeight = 1.48
+color = "#E2E8F0"
+align = "left"
+baseline = "top"
+opacity = [
+  { t = 4.85, value = 0.0 },
+  { t = 5.4, value = 0.94, easing = "easeOutCubic" },
+  { t = 7.9, value = 0.94 },
+  { t = 8.42, value = 0.0, easing = "easeInCubic" },
+]
+
+# 32-Bar Audio Waveform Band reacting smoothly under Act 2 copy
+[[layers]]
+id = "act2-waveform-32"
+type = "field"
+layout = "line"
+shape = "pill"
+from = 4.55
+to = 8.55
+x = 890
+y = 488
+width = 540
+height = 108
+count = 32
+itemWidth = 8.5
+cornerRadius = 6
+colors = ["#0EA5E9", "#10B981", "#6EE7B7", "#FDE68A"]
+colorAxis = "amplitude"
+symmetry = "center"
+innerGlow = 0.72
+rimHighlight = 0.55
+glow = 14
+edgeBlur = 7
+emissive = 0.95
+speed = 2.6
+frequency = 2.4
+minScale = 0.16
+maxScale = 1.0
+amplitude = [
+  { t = 4.55, value = 0.2 },
+  { t = 5.3, value = 0.95, easing = "easeOutCubic" },
+  { t = 6.2, value = 0.65, easing = "easeInOutSine" },
+  { t = 7.1, value = 1.0, easing = "easeInOutSine" },
+  { t = 7.9, value = 0.78, easing = "easeInOutSine" },
+  { t = 8.5, value = 0.15, easing = "easeInCubic" },
+]
+opacity = [
+  { t = 4.55, value = 0.0 },
+  { t = 5.15, value = 1.0, easing = "easeOutCubic" },
+  { t = 7.95, value = 1.0 },
+  { t = 8.52, value = 0.0, easing = "easeInCubic" },
+]
+
+[[layers]]
+id = "act2-wave-meta"
+type = "text"
+from = 4.95
+to = 8.45
+x = 620
+y = 568
+text = "32-BAND SPECTRUM  ·  48 KHZ PROCEDURAL AUDIO  ·  60 FPS"
+fontSize = 12.5
+fontWeight = 700
+fontFamily = "mono"
+letterSpacing = 1.9
+color = "rgba(167, 243, 208, 0.88)"
+align = "left"
+baseline = "middle"
+opacity = [
+  { t = 4.95, value = 0.0 },
+  { t = 5.45, value = 1.0 },
+  { t = 7.9, value = 1.0 },
+  { t = 8.42, value = 0.0 },
+]
+
+# =============================================================================
+# ACT 3 (8.7-12.0s): CLOSING BRAND LOCKUP WITH SUBTLE HDR BLOOM
+# =============================================================================
+[[layers]]
+id = "closing-brand"
+type = "text"
+from = 8.85
+to = 12.0
+x = 640
+y = [
+  { t = 8.85, value = 486 },
+  { t = 9.55, value = 466, easing = "easeOutCubic" },
+]
+text = "   LYRA AUDIO   "
+fontSize = 58
+fontWeight = 800
+fontFamily = "sans"
+letterSpacing = 8.5
+color = "#FFFDF7"
+align = "center"
+baseline = "middle"
+emissive = 0.48
+blurMask = { left = 24, right = 24, blur = 4.5 }
+opacity = [
+  { t = 8.85, value = 0.0 },
+  { t = 9.5, value = 1.0, easing = "easeOutCubic" },
+  { t = 12.0, value = 1.0 },
+]
+
+[[layers]]
+id = "closing-rule"
+type = "rect"
+from = 9.05
+to = 12.0
+x = 530
+y = 512
+width = [
+  { t = 9.05, value = 20 },
+  { t = 9.75, value = 220, easing = "easeOutExpo" },
+]
+height = 2
+radius = 1
+fill = "#FBBF24"
+emissive = 1.55
+opacity = [
+  { t = 9.05, value = 0.0 },
+  { t = 9.45, value = 0.95 },
+  { t = 12.0, value = 0.95 },
+]
+
+[[layers]]
+id = "closing-tagline"
+type = "text"
+from = 9.15
+to = 12.0
+x = 640
+y = 548
+text = "Generative spatial voice & real-time WebGPU acoustics."
+fontSize = 19
+fontWeight = 500
+fontFamily = "sans"
+color = "#E2E8F0"
+align = "center"
+baseline = "middle"
+opacity = [
+  { t = 9.15, value = 0.0 },
+  { t = 9.75, value = 0.92, easing = "easeOutCubic" },
+  { t = 12.0, value = 0.92 },
+]
+
+[[layers]]
+id = "closing-url"
+type = "text"
+fixed = true
+from = 9.35
+to = 12.0
+x = 640
+y = 668
+text = "MOTION.BEBOU.APP  ·  PURE TOML + WEBGPU"
+fontSize = 12
+fontWeight = 700
+fontFamily = "mono"
+letterSpacing = 2.4
+color = "rgba(253, 230, 138, 0.72)"
+align = "center"
+baseline = "middle"
+opacity = [
+  { t = 9.35, value = 0.0 },
+  { t = 9.9, value = 1.0, easing = "easeOutCubic" },
+  { t = 12.0, value = 1.0 },
+]

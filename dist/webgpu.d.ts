@@ -19,7 +19,7 @@
  *
  * Strictly uses `textureSampleLevel(..., 0.0)` everywhere for WGSL uniformity compliance.
  */
-import type { BokehShape, ColorGrade, HalationTint, MotionScene, PixelPalette, ShaderConfig, ShaderPreset } from './types.js';
+import type { BokehShape, ColorGrade, HalationTint, MotionScene, PixelPalette, ShaderConfig, ShaderPreset, ToneMapMode } from './types.js';
 export interface OpticalUniforms {
     blurX: number;
     blurY: number;
@@ -61,7 +61,12 @@ export interface OpticalUniforms {
     crtMask: number;
     shadowInk: number;
     halationTint: number;
+    hdr?: number;
+    toneMap?: number;
+    bloomThreshold?: number;
+    bloomRadius?: number;
 }
+export declare const TONE_MAP_INDEX: Record<ToneMapMode, number>;
 export declare const BOKEH_SHAPE_INDEX: Record<BokehShape, number>;
 export declare const COLOR_GRADE_INDEX: Record<ColorGrade, number>;
 export declare const PIXEL_PALETTE_INDEX: Record<PixelPalette, number>;
@@ -85,7 +90,38 @@ export declare function resolveSceneShaderAtTime(scene: MotionScene, tSec: numbe
     cueLabel?: string;
 };
 export declare function parseHexRgb01(hex: string): [number, number, number];
+export declare function srgbChannelToLinear(c: number): number;
+export declare function linearChannelToSrgb(c: number): number;
+/**
+ * Luminance-weighted perceptual alpha mapping for sRGB-authored transparent overlays
+ * composited onto a linear `rgba16float` HDR stage. Preserves exact identity for a=0, a=1,
+ * frosted white-on-dark (`rgba(255,255,255,0.085)` -> sRGB ~22), and dark-on-light scrims.
+ */
+export declare function perceptualLinearAlpha(rSrgb: number, gSrgb: number, bSrgb: number, a: number): number;
+/**
+ * Pure reference implementation of the WGSL midtone-preserving AgX / ACES highlight rolloff.
+ * Guarantees exact preservation of all SDR colors & pure white `#FFFFFF` (`max(r,g,b) <= 1.0`)
+ * while smoothly desaturating `> 1.0` linear HDR peaks along the AgX or ACES chromaticity path.
+ */
+export declare function applyMidtonePreservingToneMap(r: number, g: number, b: number, mode?: ToneMapMode): [number, number, number];
+export type StageTextureFormat = 'rgba16float' | 'rgba8unorm';
+export interface WebGpuStageContext {
+    encoder: any;
+    srcView: any;
+    srcW: number;
+    srcH: number;
+    stageFormat: StageTextureFormat;
+    hdrLinear: boolean;
+    blitOverlaySlot: (slotIdx: number, emissive?: number, clearFirst?: boolean, clearRgb?: [number, number, number]) => void;
+    clearStage: (r: number, g: number, b: number) => void;
+}
 export interface WebGpuOverlayHooks {
+    /** Optional full ordered stage encoder replacing default sourceCanvas upload + overlay hooks */
+    encodeStage?: (ctx: WebGpuStageContext) => void;
+    /** Optional GPU backdrop shader pass (e.g. analytical lighting) drawn into `srcTexture` instead of uploading `sourceCanvas` */
+    encodeBackdrop?: (encoder: any, srcTextureView: any, srcW: number, srcH: number) => void;
+    /** Optional transparent world canvas alpha-composited over `encodeBackdrop` before GPU particles */
+    backdropOverlayCanvas?: HTMLCanvasElement | null;
     /** Encode GPU compute/render passes directly onto `srcTexture` before foreground blit & OPTICAL_WGSL */
     encodeBeforeOptical?: (encoder: any, srcTextureView: any, srcW: number, srcH: number) => void;
     /** Optional transparent foreground world canvas alpha-composited onto `srcTexture` after GPU overlays */
@@ -99,20 +135,31 @@ export declare class WebGPUPostProcessor {
     private device;
     private context;
     private pipeline;
-    private fgBlitPipeline;
+    private opaqueStageBlitPipeline;
+    private alphaStageBlitPipeline;
+    private bloomPrefilterPipeline;
+    private bloomDownPipeline;
+    private bloomUpPipeline;
     private sampler;
     private emptyHudView;
+    private emptyBloomView;
     private uniformBuffer;
     private uniformData;
     private srcTexture;
     private srcView;
-    private fgTexture;
-    private fgBindGroup;
-    private fgWidth;
-    private fgHeight;
+    private stageUploadSlot;
+    private overlaySlots;
+    private bloomMips;
+    private bloomUniformBuffers;
+    private bloomDownBindGroups;
+    private bloomUpBindGroups;
+    private bloomW;
+    private bloomH;
+    private bloomLevels;
     private hudTexture;
     private hudView;
     private boundHudView;
+    private boundBloomView;
     private bindGroup;
     private texWidth;
     private texHeight;
@@ -121,10 +168,21 @@ export declare class WebGPUPostProcessor {
     private outWidth;
     private outHeight;
     private format;
+    private stageFormat;
     readonly canvas: HTMLCanvasElement;
     private constructor();
     getDevice(): any;
+    getStageFormat(): StageTextureFormat;
     static create(canvas: HTMLCanvasElement): Promise<WebGPUPostProcessor | null>;
+    private ensureOverlaySlot;
+    /**
+     * Uploads a Canvas 2D overlay surface to a pooled RGBA8 staging texture slot for ordered
+     * linear-HDR compositing inside `encodeStage`.
+     */
+    uploadOverlayCanvas(slotIdx: number, canvas: HTMLCanvasElement, premultiplied?: boolean): void;
+    private destroyBloomPyramid;
+    private ensureBloomPyramid;
+    private encodeDualKawaseBloom;
     private ensureBuffers;
     render(sourceCanvas: HTMLCanvasElement, uniforms: OpticalUniforms, targetWidth?: number, targetHeight?: number, hudCanvas?: HTMLCanvasElement | null, overlay?: WebGpuOverlayHooks): void;
     dispose(): void;

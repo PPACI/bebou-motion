@@ -7,7 +7,11 @@ export declare function lerp(a: number, b: number, t: number): number;
  */
 export declare function solveSpring(tSec: number, cfg?: SpringConfig): number;
 export declare const SPRING_PRESETS: Record<'spring' | 'springSnappy' | 'springBouncy' | 'springGentle', SpringConfig>;
-export declare function applyEasing(u: number, easing?: EasingName, elapsedSec?: number, springCfg?: SpringConfig): number;
+/**
+ * Evaluates a CSS cubic-bezier(x1, y1, x2, y2) easing curve via Newton-Raphson + bisection fallback.
+ */
+export declare function solveCubicBezier(u: number, x1: number, y1: number, x2: number, y2: number): number;
+export declare function applyEasing(u: number, easing?: EasingName, elapsedSec?: number, springCfg?: SpringConfig, bezier?: [number, number, number, number]): number;
 export declare function interpolate(input: number, inRange: [number, number], outRange: [number, number], easing?: EasingName, springCfg?: SpringConfig): number;
 /**
  * Quadratic arc point for human-like cursor glide between two waypoints.

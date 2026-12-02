@@ -19,6 +19,11 @@
  *
  * Strictly uses `textureSampleLevel(..., 0.0)` everywhere for WGSL uniformity compliance.
  */
+export const TONE_MAP_INDEX = {
+    none: 0,
+    agx: 1,
+    aces: 2,
+};
 export const BOKEH_SHAPE_INDEX = {
     circle: 0,
     hex: 1,
@@ -45,6 +50,10 @@ export const HALATION_TINT_INDEX = {
     vermilion: 3,
 };
 const ZERO_STYLE = {
+    hdr: true,
+    toneMap: 'agx',
+    bloomThreshold: 0.94,
+    bloomRadius: 1.0,
     pixelSize: 0,
     pixelColors: 10,
     pixelDither: 0,
@@ -460,6 +469,10 @@ function mergePresetNonDestructive(acc, next) {
     const accHasPixel = acc.pixelSize > 0;
     return {
         preset: acc.preset,
+        hdr: acc.hdr && next.hdr,
+        toneMap: next.toneMap !== 'agx' ? next.toneMap : acc.toneMap,
+        bloomThreshold: Math.min(acc.bloomThreshold, next.bloomThreshold),
+        bloomRadius: Math.max(acc.bloomRadius, next.bloomRadius),
         bokehShape: next.bokehShape !== 'circle' ? next.bokehShape : acc.bokehShape,
         chromatic: Math.max(acc.chromatic, next.chromatic),
         dof: Math.max(acc.dof, next.dof),
@@ -516,9 +529,14 @@ export function resolveShaderPreset(cfg) {
     for (let i = 1; i < presets.length; i++) {
         b = mergePresetNonDestructive(b, SHADER_PRESET_BASE[presets[i]]);
     }
+    const hdr = cfg?.hdr ?? b.hdr;
     return {
         preset: presets[0],
         presets,
+        hdr,
+        toneMap: cfg?.toneMap ?? (hdr ? b.toneMap : 'none'),
+        bloomThreshold: cfg?.bloomThreshold ?? b.bloomThreshold,
+        bloomRadius: cfg?.bloomRadius ?? b.bloomRadius,
         bokehShape: cfg?.bokehShape ?? b.bokehShape,
         chromatic: cfg?.chromatic ?? b.chromatic,
         dof: cfg?.dof ?? b.dof,
@@ -555,6 +573,10 @@ function interpolateResolvedShader(a, b, alpha) {
     return {
         preset: useB ? b.preset : a.preset,
         presets: useB ? b.presets : a.presets,
+        hdr: useB ? b.hdr : a.hdr,
+        toneMap: useB ? b.toneMap : a.toneMap,
+        bloomThreshold: mixNum(a.bloomThreshold, b.bloomThreshold, t),
+        bloomRadius: mixNum(a.bloomRadius, b.bloomRadius, t),
         bokehShape: useB ? b.bokehShape : a.bokehShape,
         chromatic: mixNum(a.chromatic, b.chromatic, t),
         dof: mixNum(a.dof, b.dof, t),
@@ -653,24 +675,99 @@ export function parseHexRgb01(hex) {
     }
     return [0.96, 0.96, 0.97];
 }
+export function srgbChannelToLinear(c) {
+    const x = Math.max(0, Math.min(1, c));
+    return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+}
+export function linearChannelToSrgb(c) {
+    const x = Math.max(0, Math.min(1, c));
+    return x <= 0.0031308 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
+}
+/**
+ * Luminance-weighted perceptual alpha mapping for sRGB-authored transparent overlays
+ * composited onto a linear `rgba16float` HDR stage. Preserves exact identity for a=0, a=1,
+ * frosted white-on-dark (`rgba(255,255,255,0.085)` -> sRGB ~22), and dark-on-light scrims.
+ */
+export function perceptualLinearAlpha(rSrgb, gSrgb, bSrgb, a) {
+    const alpha = Math.max(0, Math.min(1, a));
+    const l = 0.2126 * Math.max(0, Math.min(1, rSrgb)) + 0.7152 * Math.max(0, Math.min(1, gSrgb)) + 0.0722 * Math.max(0, Math.min(1, bSrgb));
+    const aDark = 1 - srgbChannelToLinear(1 - alpha);
+    const aLight = srgbChannelToLinear(alpha);
+    return aDark + (aLight - aDark) * l;
+}
+/**
+ * Pure reference implementation of the WGSL midtone-preserving AgX / ACES highlight rolloff.
+ * Guarantees exact preservation of all SDR colors & pure white `#FFFFFF` (`max(r,g,b) <= 1.0`)
+ * while smoothly desaturating `> 1.0` linear HDR peaks along the AgX or ACES chromaticity path.
+ */
+export function applyMidtonePreservingToneMap(r, g, b, mode = 'agx') {
+    const cr = Math.max(0, r);
+    const cg = Math.max(0, g);
+    const cb = Math.max(0, b);
+    const maxC = Math.max(cr, cg, cb);
+    if (mode === 'none' || maxC <= 1.0) {
+        return [Math.min(1, cr), Math.min(1, cg), Math.min(1, cb)];
+    }
+    const excess = maxC - 1.0;
+    const nr = cr / maxC;
+    const ng = cg / maxC;
+    const nb = cb / maxC;
+    if (mode === 'agx') {
+        const rr = 0.84247906 * cr + 0.0784336 * cg + 0.07922375 * cb;
+        const rg = 0.04232824 * cr + 0.87846864 * cg + 0.07916613 * cb;
+        const rb = 0.04237565 * cr + 0.0784336 * cg + 0.87914297 * cb;
+        const rMax = Math.max(rr, rg, rb, 1e-5);
+        const insetBlend = 1 - Math.exp(-excess * 0.72);
+        const hr = nr + (rr / rMax - nr) * insetBlend;
+        const hg = ng + (rg / rMax - ng) * insetBlend;
+        const hb = nb + (rb / rMax - nb) * insetBlend;
+        const whiteMix = 1 - Math.exp(-excess * 0.44);
+        return [
+            Math.min(1, Math.max(0, hr + (1 - hr) * whiteMix)),
+            Math.min(1, Math.max(0, hg + (1 - hg) * whiteMix)),
+            Math.min(1, Math.max(0, hb + (1 - hb) * whiteMix)),
+        ];
+    }
+    const rr = 0.79 * cr + 0.155 * cg + 0.055 * cb;
+    const rg = 0.07 * cr + 0.845 * cg + 0.085 * cb;
+    const rb = 0.045 * cr + 0.115 * cg + 0.84 * cb;
+    const rMax = Math.max(rr, rg, rb, 1e-5);
+    const insetBlend = 1 - Math.exp(-excess * 0.88);
+    const hr = nr + (rr / rMax - nr) * insetBlend;
+    const hg = ng + (rg / rMax - ng) * insetBlend;
+    const hb = nb + (rb / rMax - nb) * insetBlend;
+    const whiteMix = 1 - 1 / (1 + excess * 0.62);
+    const tWarm = Math.max(0, Math.min(1, (excess - 2.5) / 4.5));
+    const smWarm = tWarm * tWarm * (3 - 2 * tWarm);
+    const pr = 1.0;
+    const pg = 0.992 + (1.0 - 0.992) * smWarm;
+    const pb = 0.976 + (1.0 - 0.976) * smWarm;
+    return [
+        Math.min(1, Math.max(0, hr + (pr - hr) * whiteMix)),
+        Math.min(1, Math.max(0, hg + (pg - hg) * whiteMix)),
+        Math.min(1, Math.max(0, hb + (pb - hb) * whiteMix)),
+    ];
+}
 const OPTICAL_WGSL = /* wgsl */ `
 struct Uniforms {
-  u0: vec4<f32>, // blurX, blurY, blurZoom, blurRot
-  u1: vec4<f32>, // tiltX, tiltY, focusBlur, dof
-  u2: vec4<f32>, // focusX, focusY, chromatic, vignette
-  u3: vec4<f32>, // clarity, specular, frameIndex, aspect
-  u4: vec4<f32>, // bgR, bgG, bgB, bokehShape
-  u5: vec4<f32>, // texelW, texelH, bloom, grain
-  u6: vec4<f32>, // lensDistortion, scanlines, gradeMode, pixelSize
-  u7: vec4<f32>, // pixelColors, pixelDither, pixelPalette, pixelOutline
-  u8: vec4<f32>, // animeInk, animeBands, animeHalation, animeVibrance
-  u9: vec4<f32>, // godRays, crtMask, shadowInk, halationTint
+  u0: vec4<f32>,  // blurX, blurY, blurZoom, blurRot
+  u1: vec4<f32>,  // tiltX, tiltY, focusBlur, dof
+  u2: vec4<f32>,  // focusX, focusY, chromatic, vignette
+  u3: vec4<f32>,  // clarity, specular, frameIndex, aspect
+  u4: vec4<f32>,  // bgR, bgG, bgB, bokehShape
+  u5: vec4<f32>,  // texelW, texelH, bloom, grain
+  u6: vec4<f32>,  // lensDistortion, scanlines, gradeMode, pixelSize
+  u7: vec4<f32>,  // pixelColors, pixelDither, pixelPalette, pixelOutline
+  u8: vec4<f32>,  // animeInk, animeBands, animeHalation, animeVibrance
+  u9: vec4<f32>,  // godRays, crtMask, shadowInk, halationTint
+  u10: vec4<f32>, // hdrMode, toneMapMode, bloomThreshold, bloomRadius
 };
 
 @group(0) @binding(0) var samp: sampler;
 @group(0) @binding(1) var srcTex: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> u: Uniforms;
 @group(0) @binding(3) var hudTex: texture_2d<f32>;
+@group(0) @binding(4) var bloomTex: texture_2d<f32>;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -689,6 +786,72 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
   out.pos = vec4<f32>(p, 0.0, 1.0);
   out.uv = vec2<f32>((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
   return out;
+}
+
+fn linearToSrgbOpt(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  let lo = x * 12.92;
+  let hi = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+  return select(lo, hi, x > vec3<f32>(0.0031308));
+}
+
+// Midtone-preserving AgX / ACES HDR highlight rolloff:
+// - Strictly preserves SDR colors & pure white #FFFFFF (max <= 1.0) without graying light-mode UI
+// - Smoothly desaturates >1.0 HDR peaks toward incandescent white with vivid colored skirts
+fn applyHighlightToneMap(colIn: vec3<f32>, mode: f32) -> vec3<f32> {
+  let col = max(colIn, vec3<f32>(0.0));
+  let maxC = max(col.r, max(col.g, col.b));
+  if (mode < 0.5 || maxC <= 1.0) {
+    return clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+
+  let excess = maxC - 1.0;
+  let normCol = col / maxC;
+
+  if (mode < 1.5) {
+    // AgX inset chromaticity rotation + smooth path-to-white
+    let agxInset = mat3x3<f32>(
+      vec3<f32>(0.84247906, 0.04232824, 0.04237565),
+      vec3<f32>(0.07843360, 0.87846864, 0.07843360),
+      vec3<f32>(0.07922375, 0.07916613, 0.87914297)
+    );
+    let rotRaw = agxInset * col;
+    let rotMax = max(rotRaw.r, max(rotRaw.g, rotRaw.b));
+    let rotNorm = rotRaw / max(rotMax, 1e-5);
+    let insetBlend = 1.0 - exp(-excess * 0.72);
+    let huePath = mix(normCol, rotNorm, insetBlend);
+    let whiteMix = 1.0 - exp(-excess * 0.44);
+    return clamp(mix(huePath, vec3<f32>(1.0, 1.0, 1.0), whiteMix), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+
+  // ACES AP1-inspired chromaticity path-to-white
+  let acesInset = mat3x3<f32>(
+    vec3<f32>(0.790, 0.070, 0.045),
+    vec3<f32>(0.155, 0.845, 0.115),
+    vec3<f32>(0.055, 0.085, 0.840)
+  );
+  let rotRaw = acesInset * col;
+  let rotMax = max(rotRaw.r, max(rotRaw.g, rotRaw.b));
+  let rotNorm = rotRaw / max(rotMax, 1e-5);
+  let insetBlend = 1.0 - exp(-excess * 0.88);
+  let huePath = mix(normCol, rotNorm, insetBlend);
+  let whiteMix = 1.0 - 1.0 / (1.0 + excess * 0.62);
+  let warmPeak = vec3<f32>(1.0, 0.992, 0.976);
+  let peakTarget = mix(warmPeak, vec3<f32>(1.0), smoothstep(2.5, 7.0, excess));
+  return clamp(mix(huePath, peakTarget, whiteMix), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn encodeStageToSrgb(col: vec3<f32>) -> vec3<f32> {
+  if (u.u10.x > 0.5) {
+    let mapped = applyHighlightToneMap(col, u.u10.y);
+    return linearToSrgbOpt(mapped);
+  }
+  return clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn sampleSrcSrgb(uv: vec2<f32>) -> vec3<f32> {
+  let raw = textureSampleLevel(srcTex, samp, uv, 0.0).rgb;
+  return encodeStageToSrgb(raw);
 }
 
 fn ign(px: vec2<f32>, frame: f32) -> f32 {
@@ -786,16 +949,6 @@ fn bokehTapOffset(k: i32, radius: f32, baseAngle: f32, shape: f32, aspect: f32) 
   return vec2<f32>(cos(theta), sin(theta)) * (rNorm * radius) * aspectScale;
 }
 
-fn highlightEnergy(c: vec3<f32>) -> vec3<f32> {
-  let lum = dot(c, vec3<f32>(0.299, 0.587, 0.114));
-  let maxC = max(c.r, max(c.g, c.b));
-  let minC = min(c.r, min(c.g, c.b));
-  let sat = maxC - minC;
-  let accentGlow = sat * smoothstep(0.32, 0.82, maxC) * 0.9;
-  let specGlow = smoothstep(0.76, 1.0, lum) * (0.45 + sat * 0.55);
-  return c * (accentGlow + specGlow);
-}
-
 // Graphic-novel & dark-gothic black ink shadow crushing (Underworld Ink / Gothic 16-bit / Manhwa)
 fn applyShadowInk(col: vec3<f32>, strength: f32) -> vec3<f32> {
   if (strength < 0.01) { return col; }
@@ -809,7 +962,7 @@ fn applyShadowInk(col: vec3<f32>, strength: f32) -> vec3<f32> {
 }
 
 // Screen-space volumetric diagonal god rays with organic time-animated sweep & shimmer (6-tap IGN — 4K 120Hz optimized)
-fn applyGodRays(col: vec3<f32>, uv: vec2<f32>, noise: f32, amount: f32) -> vec3<f32> {
+fn applyGodRays(col: vec3<f32>, uv: vec2<f32>, noise: f32, amount: f32, isLinear: bool) -> vec3<f32> {
   if (amount < 0.01) { return col; }
   let tSec = u.u3.z / 60.0;
   let sweep = sin(tSec * 0.52) * 0.075 + cos(tSec * 0.27) * 0.03;
@@ -823,9 +976,10 @@ fn applyGodRays(col: vec3<f32>, uv: vec2<f32>, noise: f32, amount: f32) -> vec3<
   for (var s: i32 = 0; s < 6; s = s + 1) {
     curUv = curUv - delta;
     let clamped = clamp(curUv, vec2<f32>(0.0005), vec2<f32>(0.9995));
-    let sampCol = textureSampleLevel(srcTex, samp, clamped, 0.0).rgb;
-    let l = dot(sampCol, vec3<f32>(0.299, 0.587, 0.114));
-    let bright = smoothstep(0.54, 0.95, l);
+    let rawSamp = textureSampleLevel(srcTex, samp, clamped, 0.0).rgb;
+    let sampCol = select(encodeStageToSrgb(rawSamp), max(rawSamp, vec3<f32>(0.0)), isLinear);
+    let l = dot(sampCol, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let bright = select(smoothstep(0.54, 0.95, l), smoothstep(0.32, 0.95, l), isLinear);
     rays = rays + sampCol * bright * decay;
     decay = decay * 0.78;
   }
@@ -835,7 +989,8 @@ fn applyGodRays(col: vec3<f32>, uv: vec2<f32>, noise: f32, amount: f32) -> vec3<
   let shaftWave = 0.84 + 0.16 * sin(rayAngle * 13.0 + tSec * 0.9) * cos(length(toOrigin) * 6.5 - tSec * 1.15);
   let rayTint = select(vec3<f32>(1.16, 0.98, 0.74), vec3<f32>(1.08, 0.84, 0.68), u.u9.w > 2.5);
   let falloff = clamp(1.16 - length(toOrigin) * 0.72, 0.22, 1.0);
-  return clamp(col + (rays / 6.0) * rayTint * amount * 0.72 * falloff * shaftWave, vec3<f32>(0.0), vec3<f32>(1.0));
+  let added = col + (rays / 6.0) * rayTint * amount * 0.72 * falloff * shaftWave;
+  return select(clamp(added, vec3<f32>(0.0), vec3<f32>(1.0)), max(added, vec3<f32>(0.0)), isLinear);
 }
 
 fn samplePixelGridCore(uv: vec2<f32>) -> vec3<f32> {
@@ -853,7 +1008,7 @@ fn samplePixelGridCore(uv: vec2<f32>) -> vec3<f32> {
   let cellUv = (cell + vec2<f32>(0.5)) / grid;
   let stepUv = vec2<f32>(1.0) / grid;
 
-  let raw = textureSampleLevel(srcTex, samp, clamp(cellUv, vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let raw = sampleSrcSrgb(clamp(cellUv, vec2<f32>(0.0005), vec2<f32>(0.9995)));
   let b = bayer4(cell) * ditherAmt;
 
   var col = raw;
@@ -871,10 +1026,10 @@ fn samplePixelGridCore(uv: vec2<f32>) -> vec3<f32> {
   }
 
   if (outlineAmt > 0.01) {
-    let cL = textureSampleLevel(srcTex, samp, clamp(cellUv + vec2<f32>(-stepUv.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-    let cR = textureSampleLevel(srcTex, samp, clamp(cellUv + vec2<f32>( stepUv.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-    let cU = textureSampleLevel(srcTex, samp, clamp(cellUv + vec2<f32>(0.0, -stepUv.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-    let cD = textureSampleLevel(srcTex, samp, clamp(cellUv + vec2<f32>(0.0,  stepUv.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let cL = sampleSrcSrgb(clamp(cellUv + vec2<f32>(-stepUv.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)));
+    let cR = sampleSrcSrgb(clamp(cellUv + vec2<f32>( stepUv.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)));
+    let cU = sampleSrcSrgb(clamp(cellUv + vec2<f32>(0.0, -stepUv.y), vec2<f32>(0.0), vec2<f32>(1.0)));
+    let cD = sampleSrcSrgb(clamp(cellUv + vec2<f32>(0.0,  stepUv.y), vec2<f32>(0.0), vec2<f32>(1.0)));
     let diff = max(max(length(raw - cL), length(raw - cR)), max(length(raw - cU), length(raw - cD)));
     let lCenter = dot(raw, vec3<f32>(0.299, 0.587, 0.114));
     let lNbr = min(min(dot(cL, vec3<f32>(0.299, 0.587, 0.114)), dot(cR, vec3<f32>(0.299, 0.587, 0.114))),
@@ -927,7 +1082,7 @@ fn samplePixelArtPipeline(rawUv: vec2<f32>, noise: f32) -> vec3<f32> {
     for (var k: i32 = 0; k < taps; k = k + 1) {
       let off = bokehTapOffset(k, dofRadius, baseAngle, bokehShape, aspect);
       let sUv = clamp(uv + off, vec2<f32>(0.0005), vec2<f32>(0.9995));
-      let s = textureSampleLevel(srcTex, samp, sUv, 0.0).rgb;
+      let s = sampleSrcSrgb(sUv);
       let lum = dot(s, vec3<f32>(0.299, 0.587, 0.114));
       let w = 1.0 + lum * 0.55;
       bokehAcc = bokehAcc + s * w;
@@ -942,21 +1097,14 @@ fn samplePixelArtPipeline(rawUv: vec2<f32>, noise: f32) -> vec3<f32> {
 
   // Volumetric HD-2D / Gothic sunbeams & torch shafts
   if (godRays > 0.01 && !(palMode > 2.5 && palMode < 3.5)) {
-    col = applyGodRays(col, uv, noise, godRays);
+    col = applyGodRays(col, uv, noise, godRays, false);
   }
 
-  // HDR Torch / Spell / Phosphor Bloom (4-tap IGN-rotated ring — silky smooth at 4K 120Hz)
+  // HDR Torch / Spell / Phosphor Bloom via 5-level Dual-Kawase pyramid
   if (bloom > 0.01 && !(palMode > 2.5 && palMode < 3.5)) {
-    var glow = vec3<f32>(0.0);
-    let radX = 0.014;
-    let radY = 0.014 * aspect;
-    for (var b: i32 = 0; b < 4; b = b + 1) {
-      let ang = f32(b) * 1.5707963 + noise * 1.5707963;
-      let ring = vec2<f32>(cos(ang) * radX, sin(ang) * radY);
-      let s = textureSampleLevel(srcTex, samp, clamp(uv + ring, vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
-      glow = glow + highlightEnergy(s);
-    }
-    col = clamp(col + (glow * 0.25) * bloom * 0.54, vec3<f32>(0.0), vec3<f32>(1.0));
+    let bSample = max(textureSampleLevel(bloomTex, samp, uv, 0.0).rgb, vec3<f32>(0.0));
+    let bSrgb = select(bSample, linearToSrgbOpt(applyHighlightToneMap(bSample, u.u10.y)), u.u10.x > 0.5);
+    col = clamp(col + bSrgb * bloom * 0.42, vec3<f32>(0.0), vec3<f32>(1.0));
   }
 
   return col;
@@ -1012,7 +1160,7 @@ fn applyAnimeStyle(baseCol: vec3<f32>, uv: vec2<f32>, noise: f32) -> vec3<f32> {
       let a = f32(h) * 0.78539816 + noise * 0.78539816;
       let rRing = select(spread, spread * 0.52, (h & 1) == 0);
       let off = vec2<f32>(cos(a) * rRing / max(0.5, aspect), sin(a) * rRing);
-      let s = textureSampleLevel(srcTex, samp, clamp(uv + off, vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+      let s = sampleSrcSrgb(clamp(uv + off, vec2<f32>(0.0005), vec2<f32>(0.9995)));
       let sl = dot(s, vec3<f32>(0.299, 0.587, 0.114));
       let sat = max(s.r, max(s.g, s.b)) - min(s.r, min(s.g, s.b));
       let e = smoothstep(0.62, 0.96, sl) * 0.58 + sat * smoothstep(0.36, 0.88, sl) * 0.82;
@@ -1044,10 +1192,10 @@ fn applyAnimeStyle(baseCol: vec3<f32>, uv: vec2<f32>, noise: f32) -> vec3<f32> {
     let resScale = max(1.0, (1.0 / max(texel.y, 1e-5)) / 720.0);
     let thick = select(1.45, 1.9, shadowInk > 0.65);
     let t = texel * thick * resScale;
-    let ml = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>(-t.x,  0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-    let mr = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>( t.x,  0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-    let tc = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>( 0.0, -t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-    let bc = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>( 0.0,  t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let ml = sampleSrcSrgb(clamp(uv + vec2<f32>(-t.x,  0.0), vec2<f32>(0.0), vec2<f32>(1.0)));
+    let mr = sampleSrcSrgb(clamp(uv + vec2<f32>( t.x,  0.0), vec2<f32>(0.0), vec2<f32>(1.0)));
+    let tc = sampleSrcSrgb(clamp(uv + vec2<f32>( 0.0, -t.y), vec2<f32>(0.0), vec2<f32>(1.0)));
+    let bc = sampleSrcSrgb(clamp(uv + vec2<f32>( 0.0,  t.y), vec2<f32>(0.0), vec2<f32>(1.0)));
 
     let gx = (mr - ml) * 2.4;
     let gy = (bc - tc) * 2.4;
@@ -1081,6 +1229,7 @@ fn sampleOptical(rawUv: vec2<f32>, noise: f32) -> vec3<f32> {
   let bloom = u.u5.z;
   let lensK = u.u6.x;
   let godRays = u.u9.x;
+  let isHdr = u.u10.x > 0.5;
 
   let uv = applyLensDistortion(rawUv, lensK);
   let centered = uv - vec2<f32>(0.5, 0.5);
@@ -1108,7 +1257,7 @@ fn sampleOptical(rawUv: vec2<f32>, noise: f32) -> vec3<f32> {
       let e = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>( texel.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
       let w = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>(-texel.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
       let detail = clamp(base - (n + s + e + w) * 0.25, vec3<f32>(-0.14), vec3<f32>(0.14));
-      col = clamp(base + detail * clarity, vec3<f32>(0.0), vec3<f32>(1.0));
+      col = max(base + detail * clarity, vec3<f32>(0.0));
     } else {
       col = base;
     }
@@ -1143,16 +1292,18 @@ fn sampleOptical(rawUv: vec2<f32>, noise: f32) -> vec3<f32> {
     }
 
     if (dofRadius >= 0.0003) {
-      var bokehAcc = vec3<f32>(0.0);
-      var bSum = 0.0;
+      let centerS = col;
+      let centerW = mix(1.4, 0.25, smoothstep(0.001, 0.006, dofRadius));
+      var bokehAcc = centerS * centerW;
+      var bSum = centerW;
       let baseAngle = select(noise * 6.2831853, 0.523598 + noise * 0.12, bokehShape > 0.5 && bokehShape < 1.5);
-      let taps = select(8, 12, dofRadius > 0.009);
+      let taps = select(8, 12, dofRadius > 0.008);
 
       for (var k: i32 = 0; k < taps; k = k + 1) {
         let off = bokehTapOffset(k, dofRadius, baseAngle, bokehShape, aspect);
         let sUv = clamp(uv + off, vec2<f32>(0.0005), vec2<f32>(0.9995));
         let s = textureSampleLevel(srcTex, samp, sUv, 0.0).rgb;
-        let lum = dot(s, vec3<f32>(0.299, 0.587, 0.114));
+        let lum = min(3.0, dot(max(s, vec3<f32>(0.0)), vec3<f32>(0.2126, 0.7152, 0.0722)));
         let w = 1.0 + lum * 0.45;
         bokehAcc = bokehAcc + s * w;
         bSum = bSum + w;
@@ -1163,34 +1314,23 @@ fn sampleOptical(rawUv: vec2<f32>, noise: f32) -> vec3<f32> {
     }
   }
 
-  // Optional Anime / 90s Cel / Manhwa / Underworld Ink stylization
+  // Optional volumetric light shafts in linear HDR
+  if (godRays > 0.01) {
+    col = applyGodRays(col, uv, noise, godRays, isHdr);
+  }
+
+  // Composite 5-level Dual-Kawase HDR bloom pyramid in linear light (before AgX/ACES highlight rolloff!)
+  if (bloom > 0.01) {
+    let bloomCol = max(textureSampleLevel(bloomTex, samp, uv, 0.0).rgb, vec3<f32>(0.0));
+    col = max(col, vec3<f32>(0.0)) + bloomCol * bloom * 0.34;
+  }
+
+  // Midtone-preserving AgX / ACES highlight rolloff + linear -> sRGB encoding
+  col = encodeStageToSrgb(col);
+
+  // Optional Anime / 90s Cel / Manhwa / Underworld Ink stylization (in sRGB)
   if (u.u8.x > 0.01 || u.u8.y >= 2.0 || u.u8.z > 0.01 || u.u9.z > 0.01) {
     col = applyAnimeStyle(col, uv, noise);
-  }
-
-  // Optional volumetric light shafts in non-pixel scenes
-  if (godRays > 0.01) {
-    col = applyGodRays(col, uv, noise, godRays);
-  }
-
-  // Soft Optical Highlight Bloom (4-tap IGN-rotated ring or 6-tap Horizontal Anamorphic Streak)
-  if (bloom > 0.01) {
-    var glow = vec3<f32>(0.0);
-    let isAnamorphic = bokehShape > 1.5 && bokehShape < 2.5;
-    let radX = select(0.012, 0.042, isAnamorphic);
-    let radY = select(0.012 * aspect, 0.006 * aspect, isAnamorphic);
-    let bCount = select(4, 6, isAnamorphic);
-    for (var b: i32 = 0; b < bCount; b = b + 1) {
-      let ang = f32(b) * 1.5707963 + noise * 1.5707963;
-      let ring = select(
-        vec2<f32>(cos(ang) * radX, sin(ang) * radY),
-        vec2<f32>((f32(b) - 2.5) * 0.018, (noise - 0.5) * 0.002),
-        isAnamorphic
-      );
-      let s = textureSampleLevel(srcTex, samp, clamp(uv + ring, vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
-      glow = glow + highlightEnergy(s);
-    }
-    col = clamp(col + (glow / f32(bCount)) * bloom * 0.44, vec3<f32>(0.0), vec3<f32>(1.0));
   }
 
   return col;
@@ -1337,7 +1477,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let dTube = sdRoundedBox(curved, vec2<f32>(1.055, 1.055), 0.13);
     let tubeMask = 1.0 - smoothstep(-0.016, 0.008, dTube);
     let edgeRoll = 1.0 - smoothstep(-0.085, 0.0, dTube) * 0.34;
-    let glassSheen = smoothstep(0.65, -0.35, in.uv.x * 0.65 + in.uv.y * 1.1) * 0.028 * crtMask;
+    let glassSheen = (1.0 - smoothstep(-0.35, 0.65, in.uv.x * 0.65 + in.uv.y * 1.1)) * 0.028 * crtMask;
     outColor = (outColor * edgeRoll + vec3<f32>(glassSheen)) * tubeMask;
   }
 
@@ -1360,9 +1500,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   return vec4<f32>(outColor, 1.0);
 }
 `;
-const FG_BLIT_WGSL = /* wgsl */ `
+const STAGE_BLIT_WGSL = /* wgsl */ `
+struct BlitUniforms {
+  // x: srgbToLinear (0 or 1), y: emissive (0..8), z: premultipliedInput (0=opaque, 1=premul alpha), w: reserved
+  params: vec4<f32>,
+};
+
 @group(0) @binding(0) var samp: sampler;
-@group(0) @binding(1) var fgTex: texture_2d<f32>;
+@group(0) @binding(1) var inTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> bu: BlitUniforms;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -1370,7 +1516,7 @@ struct VsOut {
 };
 
 @vertex
-fn vs_fg(@builtin(vertex_index) idx: u32) -> VsOut {
+fn vs_blit(@builtin(vertex_index) idx: u32) -> VsOut {
   var positions = array<vec2<f32>, 3>(
     vec2<f32>(-1.0, -1.0),
     vec2<f32>( 3.0, -1.0),
@@ -1383,12 +1529,163 @@ fn vs_fg(@builtin(vertex_index) idx: u32) -> VsOut {
   return out;
 }
 
+fn srgbScalarToLinearB(v: f32) -> f32 {
+  let x = clamp(v, 0.0, 1.0);
+  return select(x / 12.92, pow((x + 0.055) / 1.055, 2.4), x > 0.04045);
+}
+
+fn srgbToLinearB(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  let lo = x / 12.92;
+  let hi = pow((x + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+  return select(lo, hi, x > vec3<f32>(0.04045));
+}
+
 @fragment
-fn fs_fg(inp: VsOut) -> @location(0) vec4<f32> {
-  return textureSampleLevel(fgTex, samp, inp.uv, 0.0);
+fn fs_blit(inp: VsOut) -> @location(0) vec4<f32> {
+  let s = textureSampleLevel(inTex, samp, inp.uv, 0.0);
+  let toLinear = bu.params.x > 0.5;
+  let gain = 1.0 + max(0.0, bu.params.y);
+  let isPremul = bu.params.z > 0.5;
+  if (isPremul) {
+    let a = s.a;
+    if (a <= 1e-4) {
+      return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+    if (toLinear) {
+      let straight = clamp(s.rgb / a, vec3<f32>(0.0), vec3<f32>(1.0));
+      let l = dot(straight, vec3<f32>(0.2126, 0.7152, 0.0722));
+      let aEff = mix(1.0 - srgbScalarToLinearB(1.0 - a), srgbScalarToLinearB(a), l);
+      let lin = srgbToLinearB(straight) * gain;
+      return vec4<f32>(lin * aEff, aEff);
+    }
+    return vec4<f32>(s.rgb * gain, a);
+  }
+  let col = select(s.rgb, srgbToLinearB(s.rgb), toLinear) * gain;
+  return vec4<f32>(col, 1.0);
 }
 `;
+const KAWASE_BLOOM_WGSL = /* wgsl */ `
+struct KawaseUniforms {
+  // u0: (srcTexelW, srcTexelH, paramA, paramB)
+  //   prefilter: paramA = threshold, paramB = radius
+  //   down:      paramA = radius,    paramB = 0
+  //   up:        paramA = radius,    paramB = levelWeight
+  u0: vec4<f32>,
+  // u1: (anamorphicStretch, 0, 0, 0)
+  u1: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var inTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> ku: KawaseUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_kawase(@builtin(vertex_index) idx: u32) -> VsOut {
+  var positions = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let p = positions[idx];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
+  return out;
+}
+
+fn extractSoftKnee(cIn: vec3<f32>, threshold: f32) -> vec3<f32> {
+  let c = max(cIn, vec3<f32>(0.0));
+  let br = max(c.r, max(c.g, c.b));
+  let knee = max(0.05, threshold * 0.14);
+  let soft = clamp(br - threshold + knee, 0.0, 2.0 * knee);
+  let softContrib = (soft * soft) / (4.0 * knee + 1e-5);
+  let contrib = clamp(max(softContrib, br - threshold) / max(br, 1e-4), 0.0, 1.0);
+  let extracted = c * contrib;
+  let lum = dot(extracted, vec3<f32>(0.2126, 0.7152, 0.0722));
+  return extracted / (1.0 + lum * 0.05);
+}
+
+fn kawaseAxisScale() -> vec2<f32> {
+  let anam = ku.u1.x;
+  return vec2<f32>(1.0 + anam * 1.45, 1.0 - anam * 0.38);
+}
+
+@fragment
+fn fs_prefilter_down(inp: VsOut) -> @location(0) vec4<f32> {
+  let thr = ku.u0.z;
+  let rad = max(0.25, ku.u0.w);
+  let hp = ku.u0.xy * rad * kawaseAxisScale();
+  let uv = inp.uv;
+  let c0 = extractSoftKnee(textureSampleLevel(inTex, samp, uv, 0.0).rgb, thr);
+  let c1 = extractSoftKnee(textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(-hp.x, -hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, thr);
+  let c2 = extractSoftKnee(textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>( hp.x, -hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, thr);
+  let c3 = extractSoftKnee(textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(-hp.x,  hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, thr);
+  let c4 = extractSoftKnee(textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>( hp.x,  hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, thr);
+  let outCol = (c0 * 4.0 + c1 + c2 + c3 + c4) * 0.125;
+  return vec4<f32>(outCol, 1.0);
+}
+
+@fragment
+fn fs_kawase_down(inp: VsOut) -> @location(0) vec4<f32> {
+  let rad = max(0.25, ku.u0.z);
+  let hp = ku.u0.xy * rad * kawaseAxisScale();
+  let uv = inp.uv;
+  let c0 = textureSampleLevel(inTex, samp, uv, 0.0).rgb;
+  let c1 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(-hp.x, -hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let c2 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>( hp.x, -hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let c3 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(-hp.x,  hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let c4 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>( hp.x,  hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let outCol = (c0 * 4.0 + c1 + c2 + c3 + c4) * 0.125;
+  return vec4<f32>(max(outCol, vec3<f32>(0.0)), 1.0);
+}
+
+@fragment
+fn fs_kawase_up(inp: VsOut) -> @location(0) vec4<f32> {
+  let rad = max(0.25, ku.u0.z);
+  let weight = ku.u0.w;
+  let hp = ku.u0.xy * rad * kawaseAxisScale();
+  let uv = inp.uv;
+  let a1 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(-hp.x * 2.0, 0.0), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let a2 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>( hp.x * 2.0, 0.0), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let a3 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(0.0, -hp.y * 2.0), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let a4 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(0.0,  hp.y * 2.0), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let d1 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(-hp.x, -hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let d2 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>( hp.x, -hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let d3 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(-hp.x,  hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let d4 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>( hp.x,  hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let sum = (a1 + a2 + a3 + a4 + (d1 + d2 + d3 + d4) * 2.0) * (weight / 12.0);
+  return vec4<f32>(max(sum, vec3<f32>(0.0)), 1.0);
+}
+`;
+const MAX_BLOOM_LEVELS = 7;
+function chooseBloomLevels(srcH) {
+    if (srcH > 1440)
+        return 7;
+    if (srcH > 900)
+        return 6;
+    return 5;
+}
 let sharedGpuPromise = null;
+function probeStageFormat(device) {
+    try {
+        const testTex = device.createTexture({
+            size: [2, 2, 1],
+            format: 'rgba16float',
+            usage: 0x04 | 0x10, // TEXTURE_BINDING | RENDER_ATTACHMENT
+        });
+        testTex.destroy();
+        return 'rgba16float';
+    }
+    catch {
+        return 'rgba8unorm';
+    }
+}
 async function getSharedGpuContext() {
     if (typeof navigator === 'undefined')
         return null;
@@ -1403,6 +1700,7 @@ async function getSharedGpuContext() {
                     return null;
                 const device = await adapter.requestDevice();
                 const format = gpu.getPreferredCanvasFormat();
+                const stageFormat = probeStageFormat(device);
                 const shaderModule = device.createShaderModule({ code: OPTICAL_WGSL });
                 const pipeline = device.createRenderPipeline({
                     layout: 'auto',
@@ -1414,18 +1712,67 @@ async function getSharedGpuContext() {
                     },
                     primitive: { topology: 'triangle-list' },
                 });
-                const fgModule = device.createShaderModule({ code: FG_BLIT_WGSL });
-                const fgBlitPipeline = device.createRenderPipeline({
+                const blitModule = device.createShaderModule({ code: STAGE_BLIT_WGSL });
+                const opaqueStageBlitPipeline = device.createRenderPipeline({
                     layout: 'auto',
-                    vertex: { module: fgModule, entryPoint: 'vs_fg' },
+                    vertex: { module: blitModule, entryPoint: 'vs_blit' },
                     fragment: {
-                        module: fgModule,
-                        entryPoint: 'fs_fg',
+                        module: blitModule,
+                        entryPoint: 'fs_blit',
+                        targets: [{ format: stageFormat }],
+                    },
+                    primitive: { topology: 'triangle-list' },
+                });
+                const alphaStageBlitPipeline = device.createRenderPipeline({
+                    layout: 'auto',
+                    vertex: { module: blitModule, entryPoint: 'vs_blit' },
+                    fragment: {
+                        module: blitModule,
+                        entryPoint: 'fs_blit',
                         targets: [
                             {
-                                format: 'rgba8unorm',
+                                format: stageFormat,
                                 blend: {
                                     color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+                                    alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                                },
+                            },
+                        ],
+                    },
+                    primitive: { topology: 'triangle-list' },
+                });
+                const kawaseModule = device.createShaderModule({ code: KAWASE_BLOOM_WGSL });
+                const bloomPrefilterPipeline = device.createRenderPipeline({
+                    layout: 'auto',
+                    vertex: { module: kawaseModule, entryPoint: 'vs_kawase' },
+                    fragment: {
+                        module: kawaseModule,
+                        entryPoint: 'fs_prefilter_down',
+                        targets: [{ format: stageFormat }],
+                    },
+                    primitive: { topology: 'triangle-list' },
+                });
+                const bloomDownPipeline = device.createRenderPipeline({
+                    layout: 'auto',
+                    vertex: { module: kawaseModule, entryPoint: 'vs_kawase' },
+                    fragment: {
+                        module: kawaseModule,
+                        entryPoint: 'fs_kawase_down',
+                        targets: [{ format: stageFormat }],
+                    },
+                    primitive: { topology: 'triangle-list' },
+                });
+                const bloomUpPipeline = device.createRenderPipeline({
+                    layout: 'auto',
+                    vertex: { module: kawaseModule, entryPoint: 'vs_kawase' },
+                    fragment: {
+                        module: kawaseModule,
+                        entryPoint: 'fs_kawase_up',
+                        targets: [
+                            {
+                                format: stageFormat,
+                                blend: {
+                                    color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
                                     alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
                                 },
                             },
@@ -1446,10 +1793,30 @@ async function getSharedGpuContext() {
                 });
                 device.queue.writeTexture({ texture: emptyHudTex }, new Uint8Array([0, 0, 0, 0]), { bytesPerRow: 4 }, [1, 1, 1]);
                 const emptyHudView = emptyHudTex.createView();
+                const emptyBloomTex = device.createTexture({
+                    size: [1, 1, 1],
+                    format: 'rgba8unorm',
+                    usage: 0x04 | 0x02,
+                });
+                device.queue.writeTexture({ texture: emptyBloomTex }, new Uint8Array([0, 0, 0, 0]), { bytesPerRow: 4 }, [1, 1, 1]);
+                const emptyBloomView = emptyBloomTex.createView();
                 device.lost?.then(() => {
                     sharedGpuPromise = null;
                 });
-                return { device, pipeline, fgBlitPipeline, sampler, emptyHudView, format };
+                return {
+                    device,
+                    pipeline,
+                    opaqueStageBlitPipeline,
+                    alphaStageBlitPipeline,
+                    bloomPrefilterPipeline,
+                    bloomDownPipeline,
+                    bloomUpPipeline,
+                    sampler,
+                    emptyHudView,
+                    emptyBloomView,
+                    format,
+                    stageFormat,
+                };
             }
             catch {
                 sharedGpuPromise = null;
@@ -1470,20 +1837,31 @@ export class WebGPUPostProcessor {
     device;
     context;
     pipeline;
-    fgBlitPipeline;
+    opaqueStageBlitPipeline;
+    alphaStageBlitPipeline;
+    bloomPrefilterPipeline;
+    bloomDownPipeline;
+    bloomUpPipeline;
     sampler;
     emptyHudView;
+    emptyBloomView;
     uniformBuffer;
-    uniformData = new Float32Array(40);
+    uniformData = new Float32Array(44); // 11 vec4<f32> = 176 bytes
     srcTexture = null;
     srcView = null;
-    fgTexture = null;
-    fgBindGroup = null;
-    fgWidth = 0;
-    fgHeight = 0;
+    stageUploadSlot = null;
+    overlaySlots = [];
+    bloomMips = [];
+    bloomUniformBuffers = [];
+    bloomDownBindGroups = [];
+    bloomUpBindGroups = [];
+    bloomW = 0;
+    bloomH = 0;
+    bloomLevels = 5;
     hudTexture = null;
     hudView = null;
     boundHudView = null;
+    boundBloomView = null;
     bindGroup = null;
     texWidth = 0;
     texHeight = 0;
@@ -1492,20 +1870,37 @@ export class WebGPUPostProcessor {
     outWidth = 0;
     outHeight = 0;
     format;
+    stageFormat;
     canvas;
-    constructor(canvas, device, context, pipeline, fgBlitPipeline, sampler, emptyHudView, uniformBuffer, format) {
+    constructor(canvas, shared, context, uniformBuffer) {
         this.canvas = canvas;
-        this.device = device;
+        this.device = shared.device;
         this.context = context;
-        this.pipeline = pipeline;
-        this.fgBlitPipeline = fgBlitPipeline;
-        this.sampler = sampler;
-        this.emptyHudView = emptyHudView;
+        this.pipeline = shared.pipeline;
+        this.opaqueStageBlitPipeline = shared.opaqueStageBlitPipeline;
+        this.alphaStageBlitPipeline = shared.alphaStageBlitPipeline;
+        this.bloomPrefilterPipeline = shared.bloomPrefilterPipeline;
+        this.bloomDownPipeline = shared.bloomDownPipeline;
+        this.bloomUpPipeline = shared.bloomUpPipeline;
+        this.sampler = shared.sampler;
+        this.emptyHudView = shared.emptyHudView;
+        this.emptyBloomView = shared.emptyBloomView;
         this.uniformBuffer = uniformBuffer;
-        this.format = format;
+        this.format = shared.format;
+        this.stageFormat = shared.stageFormat;
+        // Up to 7 downsample + 6 upsample uniform buffers (each 2 vec4<f32> = 32 bytes)
+        for (let i = 0; i < MAX_BLOOM_LEVELS * 2 - 1; i++) {
+            this.bloomUniformBuffers.push(this.device.createBuffer({
+                size: 32,
+                usage: 0x0040 | 0x0008,
+            }));
+        }
     }
     getDevice() {
         return this.device;
+    }
+    getStageFormat() {
+        return this.stageFormat;
     }
     static async create(canvas) {
         const shared = await getSharedGpuContext();
@@ -1521,18 +1916,193 @@ export class WebGPUPostProcessor {
                 usage: 0x10 | 0x01,
                 alphaMode: 'opaque',
             });
-            // 10 vec4<f32> = 40 floats = 160 bytes
+            // 11 vec4<f32> = 44 floats = 176 bytes
             const uniformBuffer = shared.device.createBuffer({
-                size: 160,
+                size: 176,
                 usage: 0x0040 | 0x0008,
             });
-            return new WebGPUPostProcessor(canvas, shared.device, context, shared.pipeline, shared.fgBlitPipeline, shared.sampler, shared.emptyHudView, uniformBuffer, shared.format);
+            return new WebGPUPostProcessor(canvas, shared, context, uniformBuffer);
         }
         catch {
             return null;
         }
     }
-    ensureBuffers(srcW, srcH, outW, outH, hudW, hudH, fgW, fgH) {
+    ensureOverlaySlot(existing, w, h) {
+        if (existing && existing.width === w && existing.height === h) {
+            return existing;
+        }
+        if (existing) {
+            try {
+                existing.texture?.destroy();
+                existing.uniformBuffer?.destroy();
+            }
+            catch {
+                // ignore
+            }
+        }
+        const texture = this.device.createTexture({
+            size: [w, h, 1],
+            format: 'rgba8unorm',
+            usage: 0x04 | 0x02 | 0x10,
+        });
+        const view = texture.createView();
+        const uniformBuffer = this.device.createBuffer({
+            size: 16,
+            usage: 0x0040 | 0x0008,
+        });
+        const opaqueBindGroup = this.device.createBindGroup({
+            layout: this.opaqueStageBlitPipeline.getBindGroupLayout(0),
+            entries: [
+                { binding: 0, resource: this.sampler },
+                { binding: 1, resource: view },
+                { binding: 2, resource: { buffer: uniformBuffer } },
+            ],
+        });
+        const alphaBindGroup = this.device.createBindGroup({
+            layout: this.alphaStageBlitPipeline.getBindGroupLayout(0),
+            entries: [
+                { binding: 0, resource: this.sampler },
+                { binding: 1, resource: view },
+                { binding: 2, resource: { buffer: uniformBuffer } },
+            ],
+        });
+        return { texture, view, uniformBuffer, opaqueBindGroup, alphaBindGroup, width: w, height: h };
+    }
+    /**
+     * Uploads a Canvas 2D overlay surface to a pooled RGBA8 staging texture slot for ordered
+     * linear-HDR compositing inside `encodeStage`.
+     */
+    uploadOverlayCanvas(slotIdx, canvas, premultiplied = true) {
+        const w = canvas.width;
+        const h = canvas.height;
+        if (w <= 0 || h <= 0)
+            return;
+        while (this.overlaySlots.length <= slotIdx) {
+            this.overlaySlots.push(null);
+        }
+        const slot = this.ensureOverlaySlot(this.overlaySlots[slotIdx] ?? null, w, h);
+        this.overlaySlots[slotIdx] = slot;
+        this.device.queue.copyExternalImageToTexture({ source: canvas }, { texture: slot.texture, premultipliedAlpha: premultiplied }, [w, h]);
+    }
+    destroyBloomPyramid() {
+        for (const m of this.bloomMips) {
+            try {
+                m.texture?.destroy();
+            }
+            catch {
+                // ignore
+            }
+        }
+        this.bloomMips = [];
+        this.bloomDownBindGroups = [];
+        this.bloomUpBindGroups = [];
+        this.bloomW = 0;
+        this.bloomH = 0;
+    }
+    ensureBloomPyramid(srcW, srcH) {
+        const levels = chooseBloomLevels(srcH);
+        if (this.bloomMips.length === levels &&
+            this.bloomLevels === levels &&
+            this.bloomW === srcW &&
+            this.bloomH === srcH) {
+            return;
+        }
+        this.destroyBloomPyramid();
+        this.bloomLevels = levels;
+        let w = srcW;
+        let h = srcH;
+        for (let i = 0; i < levels; i++) {
+            w = Math.max(1, Math.ceil(w / 2));
+            h = Math.max(1, Math.ceil(h / 2));
+            const texture = this.device.createTexture({
+                size: [w, h, 1],
+                format: this.stageFormat,
+                usage: 0x04 | 0x10,
+            });
+            this.bloomMips.push({ texture, view: texture.createView(), width: w, height: h });
+        }
+        // Downsample bind groups: pass 0 reads srcView, passes 1..levels-1 read bloomMips[i-1]
+        for (let i = 0; i < levels; i++) {
+            const pipe = i === 0 ? this.bloomPrefilterPipeline : this.bloomDownPipeline;
+            const inView = i === 0 ? this.srcView : this.bloomMips[i - 1].view;
+            this.bloomDownBindGroups.push(this.device.createBindGroup({
+                layout: pipe.getBindGroupLayout(0),
+                entries: [
+                    { binding: 0, resource: this.sampler },
+                    { binding: 1, resource: inView },
+                    { binding: 2, resource: { buffer: this.bloomUniformBuffers[i] } },
+                ],
+            }));
+        }
+        // Upsample bind groups: pass j (0..levels-2) reads bloomMips[levels-1-j] and adds into bloomMips[levels-2-j]
+        for (let j = 0; j < levels - 1; j++) {
+            const srcIdx = levels - 1 - j;
+            this.bloomUpBindGroups.push(this.device.createBindGroup({
+                layout: this.bloomUpPipeline.getBindGroupLayout(0),
+                entries: [
+                    { binding: 0, resource: this.sampler },
+                    { binding: 1, resource: this.bloomMips[srcIdx].view },
+                    { binding: 2, resource: { buffer: this.bloomUniformBuffers[MAX_BLOOM_LEVELS + j] } },
+                ],
+            }));
+        }
+        this.bloomW = srcW;
+        this.bloomH = srcH;
+    }
+    encodeDualKawaseBloom(encoder, srcW, srcH, threshold, radius, anamorphicStretch) {
+        this.ensureBloomPyramid(srcW, srcH);
+        const levels = this.bloomLevels;
+        // Resolution-adaptive radius normalization so angular bloom halo stays identical across 720p, 1080p, and 4K
+        const resNorm = Math.max(0.5, Math.min(2.0, srcH / (720 * Math.pow(2, levels - 5))));
+        const effRadius = Math.max(0.25, radius * resNorm);
+        // Dual-Kawase downsample (5 levels @ 720p, 6 @ 1080p, 7 @ 4K)
+        for (let i = 0; i < levels; i++) {
+            const inW = i === 0 ? srcW : this.bloomMips[i - 1].width;
+            const inH = i === 0 ? srcH : this.bloomMips[i - 1].height;
+            const uData = i === 0
+                ? new Float32Array([1 / inW, 1 / inH, threshold, effRadius, anamorphicStretch, 0, 0, 0])
+                : new Float32Array([1 / inW, 1 / inH, effRadius, 0, anamorphicStretch, 0, 0, 0]);
+            this.device.queue.writeBuffer(this.bloomUniformBuffers[i], 0, uData);
+            const pass = encoder.beginRenderPass({
+                colorAttachments: [
+                    {
+                        view: this.bloomMips[i].view,
+                        loadOp: 'clear',
+                        clearValue: { r: 0, g: 0, b: 0, a: 1 },
+                        storeOp: 'store',
+                    },
+                ],
+            });
+            pass.setPipeline(i === 0 ? this.bloomPrefilterPipeline : this.bloomDownPipeline);
+            pass.setBindGroup(0, this.bloomDownBindGroups[i]);
+            pass.draw(3, 1, 0, 0);
+            pass.end();
+        }
+        // Progressive Dual-Kawase tent upsample back to 1/2-res mip[0]
+        const levelWeight = 0.68;
+        for (let j = 0; j < levels - 1; j++) {
+            const srcIdx = levels - 1 - j;
+            const dstIdx = srcIdx - 1;
+            const inW = this.bloomMips[srcIdx].width;
+            const inH = this.bloomMips[srcIdx].height;
+            const uData = new Float32Array([1 / inW, 1 / inH, effRadius, levelWeight, anamorphicStretch, 0, 0, 0]);
+            this.device.queue.writeBuffer(this.bloomUniformBuffers[MAX_BLOOM_LEVELS + j], 0, uData);
+            const pass = encoder.beginRenderPass({
+                colorAttachments: [
+                    {
+                        view: this.bloomMips[dstIdx].view,
+                        loadOp: 'load',
+                        storeOp: 'store',
+                    },
+                ],
+            });
+            pass.setPipeline(this.bloomUpPipeline);
+            pass.setBindGroup(0, this.bloomUpBindGroups[j]);
+            pass.draw(3, 1, 0, 0);
+            pass.end();
+        }
+    }
+    ensureBuffers(srcW, srcH, outW, outH, hudW, hudH, useBloom) {
         if (this.outWidth !== outW || this.outHeight !== outH || this.canvas.width !== outW || this.canvas.height !== outH) {
             this.canvas.width = outW;
             this.canvas.height = outH;
@@ -1549,9 +2119,10 @@ export class WebGPUPostProcessor {
         if (!this.srcTexture || this.texWidth !== srcW || this.texHeight !== srcH) {
             if (this.srcTexture)
                 this.srcTexture.destroy();
+            this.destroyBloomPyramid();
             this.srcTexture = this.device.createTexture({
                 size: [srcW, srcH, 1],
-                format: 'rgba8unorm',
+                format: this.stageFormat,
                 usage: 0x04 | 0x02 | 0x10,
             });
             this.srcView = this.srcTexture.createView();
@@ -1559,25 +2130,10 @@ export class WebGPUPostProcessor {
             this.texHeight = srcH;
             needBindGroup = true;
         }
-        if (fgW > 0 && fgH > 0) {
-            if (!this.fgTexture || this.fgWidth !== fgW || this.fgHeight !== fgH) {
-                if (this.fgTexture)
-                    this.fgTexture.destroy();
-                this.fgTexture = this.device.createTexture({
-                    size: [fgW, fgH, 1],
-                    format: 'rgba8unorm',
-                    usage: 0x04 | 0x02 | 0x10,
-                });
-                this.fgBindGroup = this.device.createBindGroup({
-                    layout: this.fgBlitPipeline.getBindGroupLayout(0),
-                    entries: [
-                        { binding: 0, resource: this.sampler },
-                        { binding: 1, resource: this.fgTexture.createView() },
-                    ],
-                });
-                this.fgWidth = fgW;
-                this.fgHeight = fgH;
-            }
+        let activeBloomView = this.emptyBloomView;
+        if (useBloom) {
+            this.ensureBloomPyramid(srcW, srcH);
+            activeBloomView = this.bloomMips[0].view;
         }
         let activeHudView = this.emptyHudView;
         if (hudW > 0 && hudH > 0) {
@@ -1596,11 +2152,12 @@ export class WebGPUPostProcessor {
             }
             activeHudView = this.hudView;
         }
-        if (activeHudView !== this.boundHudView) {
+        if (activeHudView !== this.boundHudView || activeBloomView !== this.boundBloomView) {
             needBindGroup = true;
         }
         if (needBindGroup) {
             this.boundHudView = activeHudView;
+            this.boundBloomView = activeBloomView;
             this.bindGroup = this.device.createBindGroup({
                 layout: this.pipeline.getBindGroupLayout(0),
                 entries: [
@@ -1608,6 +2165,7 @@ export class WebGPUPostProcessor {
                     { binding: 1, resource: this.srcView },
                     { binding: 2, resource: { buffer: this.uniformBuffer } },
                     { binding: 3, resource: activeHudView },
+                    { binding: 4, resource: activeBloomView },
                 ],
             });
         }
@@ -1621,13 +2179,23 @@ export class WebGPUPostProcessor {
         const outH = targetHeight && targetHeight > 0 ? targetHeight : srcH;
         const hudW = hudCanvas && hudCanvas.width > 0 ? hudCanvas.width : 0;
         const hudH = hudCanvas && hudCanvas.height > 0 ? hudCanvas.height : 0;
+        const hdrLinear = this.stageFormat === 'rgba16float' && (uniforms.hdr ?? 1) > 0.5;
+        const useBloom = uniforms.bloom > 0.01;
+        this.ensureBuffers(srcW, srcH, outW, outH, hudW, hudH, useBloom);
         const fgCanvas = overlay?.fgCanvas ?? null;
-        const fgW = fgCanvas && fgCanvas.width > 0 ? fgCanvas.width : 0;
-        const fgH = fgCanvas && fgCanvas.height > 0 ? fgCanvas.height : 0;
-        this.ensureBuffers(srcW, srcH, outW, outH, hudW, hudH, fgW, fgH);
-        this.device.queue.copyExternalImageToTexture({ source: sourceCanvas }, { texture: this.srcTexture }, [srcW, srcH]);
-        if (fgCanvas && fgW > 0 && fgH > 0) {
-            this.device.queue.copyExternalImageToTexture({ source: fgCanvas }, { texture: this.fgTexture, premultipliedAlpha: true }, [fgW, fgH]);
+        const bgOverlayCanvas = overlay?.backdropOverlayCanvas ?? null;
+        if (!overlay?.encodeStage) {
+            if (!overlay?.encodeBackdrop) {
+                this.stageUploadSlot = this.ensureOverlaySlot(this.stageUploadSlot, srcW, srcH);
+                this.device.queue.copyExternalImageToTexture({ source: sourceCanvas }, { texture: this.stageUploadSlot.texture }, [srcW, srcH]);
+                this.device.queue.writeBuffer(this.stageUploadSlot.uniformBuffer, 0, new Float32Array([hdrLinear ? 1.0 : 0.0, 0.0, 0.0, 0.0]));
+            }
+            else if (bgOverlayCanvas && bgOverlayCanvas.width > 0 && bgOverlayCanvas.height > 0) {
+                this.uploadOverlayCanvas(0, bgOverlayCanvas, true);
+            }
+            if (fgCanvas && fgCanvas.width > 0 && fgCanvas.height > 0) {
+                this.uploadOverlayCanvas(1, fgCanvas, true);
+            }
         }
         if (hudCanvas && hudW > 0 && hudH > 0) {
             this.device.queue.copyExternalImageToTexture({ source: hudCanvas }, { texture: this.hudTexture, premultipliedAlpha: true }, [hudW, hudH]);
@@ -1673,25 +2241,106 @@ export class WebGPUPostProcessor {
         d[37] = uniforms.crtMask;
         d[38] = uniforms.shadowInk;
         d[39] = uniforms.halationTint;
+        d[40] = hdrLinear ? 1.0 : 0.0;
+        d[41] = uniforms.toneMap ?? (hdrLinear ? 1.0 : 0.0);
+        d[42] = uniforms.bloomThreshold ?? 0.94;
+        d[43] = uniforms.bloomRadius ?? 1.0;
         this.device.queue.writeBuffer(this.uniformBuffer, 0, d);
         const encoder = this.device.createCommandEncoder();
-        if (overlay?.encodeBeforeOptical) {
-            overlay.encodeBeforeOptical(encoder, this.srcView, srcW, srcH);
-        }
-        if (fgCanvas && fgW > 0 && fgH > 0 && this.fgBindGroup) {
-            const fgPass = encoder.beginRenderPass({
+        const encodeBlitSlot = (slotIdx, emissive = 0, clearFirst = false, clearRgb) => {
+            const slot = this.overlaySlots[slotIdx];
+            if (!slot)
+                return;
+            this.device.queue.writeBuffer(slot.uniformBuffer, 0, new Float32Array([hdrLinear ? 1.0 : 0.0, Math.max(0, emissive), clearFirst ? 0.0 : 1.0, 0.0]));
+            const pass = encoder.beginRenderPass({
                 colorAttachments: [
-                    {
-                        view: this.srcView,
-                        loadOp: 'load',
-                        storeOp: 'store',
-                    },
+                    clearFirst
+                        ? {
+                            view: this.srcView,
+                            loadOp: 'clear',
+                            clearValue: clearRgb
+                                ? { r: clearRgb[0], g: clearRgb[1], b: clearRgb[2], a: 1 }
+                                : { r: 0, g: 0, b: 0, a: 1 },
+                            storeOp: 'store',
+                        }
+                        : {
+                            view: this.srcView,
+                            loadOp: 'load',
+                            storeOp: 'store',
+                        },
                 ],
             });
-            fgPass.setPipeline(this.fgBlitPipeline);
-            fgPass.setBindGroup(0, this.fgBindGroup);
-            fgPass.draw(3, 1, 0, 0);
-            fgPass.end();
+            pass.setPipeline(clearFirst ? this.opaqueStageBlitPipeline : this.alphaStageBlitPipeline);
+            pass.setBindGroup(0, clearFirst ? slot.opaqueBindGroup : slot.alphaBindGroup);
+            pass.draw(3, 1, 0, 0);
+            pass.end();
+        };
+        if (overlay?.encodeStage) {
+            overlay.encodeStage({
+                encoder,
+                srcView: this.srcView,
+                srcW,
+                srcH,
+                stageFormat: this.stageFormat,
+                hdrLinear,
+                blitOverlaySlot: encodeBlitSlot,
+                clearStage: (r, g, b) => {
+                    const lr = hdrLinear ? srgbChannelToLinear(r) : r;
+                    const lg = hdrLinear ? srgbChannelToLinear(g) : g;
+                    const lb = hdrLinear ? srgbChannelToLinear(b) : b;
+                    const clrPass = encoder.beginRenderPass({
+                        colorAttachments: [
+                            {
+                                view: this.srcView,
+                                loadOp: 'clear',
+                                clearValue: { r: lr, g: lg, b: lb, a: 1 },
+                                storeOp: 'store',
+                            },
+                        ],
+                    });
+                    clrPass.end();
+                },
+            });
+        }
+        else if (overlay?.encodeBackdrop) {
+            overlay.encodeBackdrop(encoder, this.srcView, srcW, srcH);
+            if (bgOverlayCanvas && bgOverlayCanvas.width > 0 && bgOverlayCanvas.height > 0) {
+                encodeBlitSlot(0, 0, false);
+            }
+            if (overlay.encodeBeforeOptical) {
+                overlay.encodeBeforeOptical(encoder, this.srcView, srcW, srcH);
+            }
+            if (fgCanvas && fgCanvas.width > 0 && fgCanvas.height > 0) {
+                encodeBlitSlot(1, 0, false);
+            }
+        }
+        else {
+            if (this.stageUploadSlot) {
+                const basePass = encoder.beginRenderPass({
+                    colorAttachments: [
+                        {
+                            view: this.srcView,
+                            loadOp: 'clear',
+                            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+                            storeOp: 'store',
+                        },
+                    ],
+                });
+                basePass.setPipeline(this.opaqueStageBlitPipeline);
+                basePass.setBindGroup(0, this.stageUploadSlot.opaqueBindGroup);
+                basePass.draw(3, 1, 0, 0);
+                basePass.end();
+            }
+            if (overlay?.encodeBeforeOptical) {
+                overlay.encodeBeforeOptical(encoder, this.srcView, srcW, srcH);
+            }
+            if (fgCanvas && fgCanvas.width > 0 && fgCanvas.height > 0) {
+                encodeBlitSlot(1, 0, false);
+            }
+        }
+        if (useBloom) {
+            const anamorphicStretch = uniforms.bokehShape > 1.5 && uniforms.bokehShape < 2.5 ? 1.0 : 0.0;
+            this.encodeDualKawaseBloom(encoder, srcW, srcH, uniforms.bloomThreshold ?? 0.94, uniforms.bloomRadius ?? 1.0, anamorphicStretch);
         }
         const pass = encoder.beginRenderPass({
             colorAttachments: [
@@ -1714,13 +2363,27 @@ export class WebGPUPostProcessor {
             this.srcTexture?.destroy();
             this.srcTexture = null;
             this.srcView = null;
-            this.fgTexture?.destroy();
-            this.fgTexture = null;
-            this.fgBindGroup = null;
+            this.stageUploadSlot?.texture?.destroy();
+            this.stageUploadSlot?.uniformBuffer?.destroy();
+            this.stageUploadSlot = null;
+            for (const s of this.overlaySlots) {
+                s?.texture?.destroy();
+                s?.uniformBuffer?.destroy();
+            }
+            this.overlaySlots = [];
+            for (const m of this.bloomMips) {
+                m?.texture?.destroy();
+            }
+            this.bloomMips = [];
+            for (const b of this.bloomUniformBuffers) {
+                b?.destroy();
+            }
+            this.bloomUniformBuffers = [];
             this.hudTexture?.destroy();
             this.hudTexture = null;
             this.hudView = null;
             this.boundHudView = null;
+            this.boundBloomView = null;
             this.uniformBuffer?.destroy();
             this.uniformBuffer = null;
             this.context?.unconfigure?.();

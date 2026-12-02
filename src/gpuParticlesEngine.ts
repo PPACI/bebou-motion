@@ -588,10 +588,20 @@ fn vs_particle(
     isAlphaBlend
   );
 
+  let useLinearAlpha = ru.r[3].w > 1.5;
+  var outRgb = p.color.xyz;
+  if (useLinearAlpha) {
+    let clamped = clamp(outRgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let lo = clamped / 12.92;
+    let hi = pow((clamped + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    let emissiveGain = max(1.0, ru.r[5].z);
+    outRgb = select(lo, hi, clamped > vec3<f32>(0.04045)) * emissiveGain;
+  }
+
   var out: VsOut;
   out.pos = vec4<f32>(ndcX, ndcY, 0.0, 1.0);
   out.localUv = corner;
-  out.color = vec4<f32>(p.color.xyz, p.color.w * layerOpacity * gain);
+  out.color = vec4<f32>(outRgb, p.color.w * layerOpacity * gain);
   out.shapeInfo = vec4<f32>(shapeId, aspect, shardStroke * 0.5, aaWidth);
   return out;
 }
@@ -685,7 +695,8 @@ fn fs_particle_alpha(inp: VsOut) -> @location(0) vec4<f32> {
 
 const HDR_COMPOSITE_WGSL = /* wgsl */ `
 struct CompositeUniforms {
-  params: vec4<f32>, // x = exposure, y = reserved, z = reserved, w = reserved
+  // x = exposure, y = isHdrLinear (0 or 1), z = emissiveBoost (0..8), w = reserved
+  params: vec4<f32>,
 };
 
 @group(0) @binding(0) var samp: sampler;
@@ -711,6 +722,13 @@ fn vs_full(@builtin(vertex_index) idx: u32) -> VsOut {
   return out;
 }
 
+fn srgbToLinearC(c: vec3<f32>) -> vec3<f32> {
+  let clamped = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  let lo = clamped / 12.92;
+  let hi = pow((clamped + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+  return select(lo, hi, clamped > vec3<f32>(0.04045));
+}
+
 @fragment
 fn fs_tonemap(inp: VsOut) -> @location(0) vec4<f32> {
   let hdr = max(textureSampleLevel(hdrTex, samp, inp.uv, 0.0).rgb, vec3<f32>(0.0));
@@ -720,8 +738,15 @@ fn fs_tonemap(inp: VsOut) -> @location(0) vec4<f32> {
   let huePreserved = hdr * (mappedLum / max(lum, 1e-4));
   // Subtle incandescent hot-core lift only in extreme overlap hotspots (preserves rich hue gradients during bursts)
   let hotCore = smoothstep(3.2, 9.5, lum * effExp) * 0.30;
-  let mapped = mix(huePreserved, vec3<f32>(1.0, 0.99, 0.96), hotCore * mappedLum);
-  return vec4<f32>(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+  let mapped = clamp(mix(huePreserved, vec3<f32>(1.0, 0.99, 0.96), hotCore * mappedLum), vec3<f32>(0.0), vec3<f32>(1.0));
+  if (cu.params.y > 0.5) {
+    // Convert perceptual tone-shaped particle field to linear HDR + allow hotspots & emissive to exceed 1.0 for Kawase bloom
+    let emissive = max(0.0, cu.params.z);
+    let hdrTail = smoothstep(1.2, 5.0, lum * effExp) * 0.65;
+    let lin = srgbToLinearC(mapped) * (1.0 + emissive + hdrTail);
+    return vec4<f32>(lin, 1.0);
+  }
+  return vec4<f32>(mapped, 1.0);
 }
 `;
 
@@ -764,7 +789,10 @@ interface SharedParticlePipelines {
   stepPipeline: any;
   renderAdditivePipeline: any;
   renderAlphaPipeline: any;
+  renderAlphaHdrPipeline: any;
   compositePipeline: any;
+  compositeHdrSdrPipeline: any;
+  compositeHdrPipeline: any;
   sampler: any;
 }
 
@@ -854,6 +882,25 @@ function getOrCreatePipelines(device: any): SharedParticlePipelines {
     primitive: { topology: 'triangle-list' },
   });
 
+  const renderAlphaHdrPipeline = device.createRenderPipeline({
+    layout: renderPipelineLayout,
+    vertex: { module: renderModule, entryPoint: 'vs_particle' },
+    fragment: {
+      module: renderModule,
+      entryPoint: 'fs_particle_alpha',
+      targets: [
+        {
+          format: 'rgba16float',
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ],
+    },
+    primitive: { topology: 'triangle-list' },
+  });
+
   const compositeModule = device.createShaderModule({ code: HDR_COMPOSITE_WGSL });
   const compositePipeline = device.createRenderPipeline({
     layout: 'auto',
@@ -866,6 +913,44 @@ function getOrCreatePipelines(device: any): SharedParticlePipelines {
           format: 'rgba8unorm',
           blend: {
             color: { srcFactor: 'one', dstFactor: 'one-minus-src', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ],
+    },
+    primitive: { topology: 'triangle-list' },
+  });
+
+  const compositeHdrSdrPipeline = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: compositeModule, entryPoint: 'vs_full' },
+    fragment: {
+      module: compositeModule,
+      entryPoint: 'fs_tonemap',
+      targets: [
+        {
+          format: 'rgba16float',
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one-minus-src', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ],
+    },
+    primitive: { topology: 'triangle-list' },
+  });
+
+  const compositeHdrPipeline = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: compositeModule, entryPoint: 'vs_full' },
+    fragment: {
+      module: compositeModule,
+      entryPoint: 'fs_tonemap',
+      targets: [
+        {
+          format: 'rgba16float',
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
             alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
           },
         },
@@ -889,7 +974,10 @@ function getOrCreatePipelines(device: any): SharedParticlePipelines {
     stepPipeline,
     renderAdditivePipeline,
     renderAlphaPipeline,
+    renderAlphaHdrPipeline,
     compositePipeline,
+    compositeHdrSdrPipeline,
+    compositeHdrPipeline,
     sampler,
   };
   sharedPipelinesByDevice.set(device, bundle);
@@ -1031,6 +1119,10 @@ export interface GpuParticleRenderArgs {
   assets?: RenderAssets;
   pointer?: PointerInteractionState | null;
   deterministic: boolean;
+  /** Target stage color attachment format ('rgba16float' HDR or 'rgba8unorm' SDR) */
+  targetFormat?: 'rgba16float' | 'rgba8unorm';
+  /** True when target stage is in linear light HDR */
+  hdrLinear?: boolean;
 }
 
 /**
@@ -1079,12 +1171,12 @@ export class GpuParticlesEngine {
     return this.hdrView;
   }
 
-  private getCompositeBindGroup(state: LayerGpuState): any {
-    const key = `${state.layerId}:${this.hdrW}x${this.hdrH}`;
+  private getCompositeBindGroup(state: LayerGpuState, pipe: any, pipeKey: string): any {
+    const key = `${state.layerId}:${this.hdrW}x${this.hdrH}:${pipeKey}`;
     let bg = this.compositeBindGroups.get(key);
     if (!bg) {
       bg = this.device.createBindGroup({
-        layout: this.pipelines.compositePipeline.getBindGroupLayout(0),
+        layout: pipe.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: this.pipelines.sampler },
           { binding: 1, resource: this.hdrView },
@@ -1611,6 +1703,10 @@ export class GpuParticlesEngine {
     }
 
     // Upload render uniforms
+    const targetFormat = args.targetFormat ?? 'rgba8unorm';
+    const isHdrTarget = targetFormat === 'rgba16float';
+    const hdrLinear = isHdrTarget && (args.hdrLinear ?? true);
+    const layerEmissive = clamp(evalAnimatable(layer.emissive, tSec, 0), 0, 8.0);
     const isAdditive = config.blend === 'additive';
     const evalFinal = evaluateGpuParticleTargetsAtStep(config, layerFrom, targetStep);
     const springLockNow = clamp(evalFinal.springEnvelope * evalFinal.springStrengthScale, 0, 1);
@@ -1637,7 +1733,7 @@ export class GpuParticlesEngine {
       lrotRad,
       opacity,
       layer.fixed ? 1.0 : 0.0,
-      isAdditive ? 0.0 : 1.0,
+      isAdditive ? 0.0 : hdrLinear ? 2.0 : 1.0,
 
       config.size,
       config.shardSize,
@@ -1646,7 +1742,7 @@ export class GpuParticlesEngine {
 
       microGain,
       shardGain,
-      config.count,
+      hdrLinear ? 1.0 + layerEmissive : 1.0,
       tightLock,
     ]);
     this.device.queue.writeBuffer(state.renderUniformBuffer, 0, ruData);
@@ -1670,12 +1766,18 @@ export class GpuParticlesEngine {
       accumPass.draw(6, state.count, 0, 0);
       accumPass.end();
 
-      // Pass 2: Soft-shoulder tone-map composite into srcTexture (Screen blend, loadOp: 'load')
+      // Pass 2: Soft-shoulder tone-map composite into srcTexture (gated strictly on hdrLinear, not targetFormat!)
       this.device.queue.writeBuffer(
         state.compositeUniformBuffer,
         0,
-        new Float32Array([config.exposure, 0, 0, 0])
+        new Float32Array([config.exposure, hdrLinear ? 1.0 : 0.0, layerEmissive, 0])
       );
+      const compPipe = isHdrTarget
+        ? hdrLinear
+          ? this.pipelines.compositeHdrPipeline
+          : this.pipelines.compositeHdrSdrPipeline
+        : this.pipelines.compositePipeline;
+      const compKey = isHdrTarget ? (hdrLinear ? 'hdr16' : 'sdr16') : 'sdr8';
       const compPass = frameEncoder.beginRenderPass({
         colorAttachments: [
           {
@@ -1685,8 +1787,8 @@ export class GpuParticlesEngine {
           },
         ],
       });
-      compPass.setPipeline(this.pipelines.compositePipeline);
-      compPass.setBindGroup(0, this.getCompositeBindGroup(state));
+      compPass.setPipeline(compPipe);
+      compPass.setBindGroup(0, this.getCompositeBindGroup(state, compPipe, compKey));
       compPass.draw(3, 1, 0, 0);
       compPass.end();
     } else {
@@ -1700,7 +1802,7 @@ export class GpuParticlesEngine {
           },
         ],
       });
-      alphaPass.setPipeline(this.pipelines.renderAlphaPipeline);
+      alphaPass.setPipeline(isHdrTarget ? this.pipelines.renderAlphaHdrPipeline : this.pipelines.renderAlphaPipeline);
       alphaPass.setBindGroup(0, state.renderBindGroup);
       alphaPass.draw(6, state.count, 0, 0);
       alphaPass.end();

@@ -1,0 +1,80 @@
+# Changelog
+
+All notable changes to `bebou-motion` are documented in this file.
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using semantic versioning.
+
+## [Unreleased]
+
+## [1.0.0] - 2026-12-02
+
+### Added
+- **Linear `rgba16float` HDR pipeline & resolution-adaptive Dual-Kawase bloom**: full linear HDR rendering stage with 5/6/7-level resolution-normalized Dual-Kawase bloom (`bloomThreshold`, `bloomRadius`), midtone-preserving AgX and ACES highlight rolloff (`hdr`, `toneMap`), luminance-weighted perceptual alpha compositing for crisp frosted glass and AA text, and per-layer/per-blob `emissive` intensity. Preserves light-mode `#FFFFFF` / `#F5F5F7` / `#1D1D1F` surfaces bit-exact while letting emissive lights, UI rims, dots, and orbs bloom cleanly.
+- **Native WebGPU 3D instanced `FieldLayer` (`src/gpuFieldEngine.ts`)**: hardware-instanced SDF 3D audio-reactive spheres (`layout = "sphere"`, `sphereStyle = "ribbon" | "dots"`, `gpu = true`) with pole-free vertical ribbon columns, continuous per-particle Z-depth bokeh, Fresnel rim glow, hollow interior cavity, and `circle` / `ring` / `diamond` / `square` shapes running at 120+ fps.
+- **True 2.5D/3D layer space & per-pixel focal-plane Depth-of-Field (`src/gpuLayerEngine.ts`)**: per-layer `z`, `rotateX`, `rotateY`, and `perspective` paired with animatable camera `focusDistance` and `aperture`. Uses lazy GPU linear mipmap pyramids (up to 4096 px for native 4K) and 20–32 tap Vogel circular bokeh for alias-free optical rack-focus across tilted cards and depth planes.
+- **True GPU per-layer directional velocity motion blur**: adaptive 17–33 tap velocity-vector shader with smooth zero-taper shutter window and decoupled R2 quasi-random bokeh sampling, replacing discrete Canvas 2D alpha-stamping ghosts.
+- **Curl-FBM light leaks, spatial `blurMask`, and dynamic scale-aware HiDPI HTML/SVG rasterization**: 3-octave Curl-FBM backdrops (`auroraStyle = "curl"`, `lightLeakStreak`), directional feathered blur masks (`blurMask`), and automatic peak-scale DPR rasterization (`computeHtmlPeakDpr`, up to 4096 px) so zoomed HTML/SVG cards stay tack-sharp.
+- **Four new standalone flagship `.toml` videos** (zero external assets, real-time 109–129 fps WebGPU + 48 kHz procedural stereo audio):
+  - `examples/flagship-spatial-keynote.toml` — 14s dark-glass 3-plane 2.5D rack-focus keynote (`120.4 fps`).
+  - `examples/flagship-sonic-aurora.toml` — 12s generative spatial audio & WebGPU 3D ribbon sphere showcase (`109.5 fps`).
+  - `examples/flagship-neon-overdrive.toml` — 12s cyber-noir anime PV combining 80k GPU compute shards, 3D core, and `manhwa -> anamorphic -> cel90s` ACES HDR (`109.4 fps`).
+  - `examples/flagship-bento-editorial.toml` — 12s pure light-mode Apple-Bento architecture & 4× HiDPI telemetry explainer (`129.3 fps`).
+- **3-pillar quantitative video comparison (`bebou-motion compare`)**: evaluates Appearance (50%), Optics/Bokeh focus-map & bloom-halo fidelity (18%), and Animation optical-flow/easing similarity (32%), plus `--bokeh-sheet` visual diagnostics.
+- **Living feature backlog (`WISHLIST.md`)**: tracks prioritized engine, optics, motion, audio, and CLI ideas discovered during development.
+
+### Changed
+- **Upgraded all 11 built-in demos (`src/demos/*.ts`) & `examples/html-bento.toml`** to showcase Linear HDR AgX/ACES, Dual-Kawase bloom, Curl-FBM light leaks, 2.5D focal-plane rack-focus, GPU velocity motion blur, and HDR emissive accents while keeping comfortable reading speeds and real-time frame rates.
+- **Upgraded `examples/ai-studio-tts.toml`** with pure analytical WebGPU shaders, Linear HDR AgX bloom, native WebGPU 3D bokeh orbs, 2.5D focal-plane DoF, spatial `blurMask`, GPU velocity motion blur, and Curl-FBM aurora curtains — reaching **`80.01%`** overall 3-pillar compare score (`Appearance 89.32%`, `Optics 70.08%`, `Animation 71.05%`, `Easing 90.76%`, `window p10 74.25%`) at **`142.0 fps`** real-time WebGPU (zero low-resolution shortcuts).
+- **Updated docs & agent skill** (`README.md`, `skills/bebou-motion/SKILL.md`, `skills/bebou-motion/references/schema.md`) for all 15 v1.0 schema properties, 3-pillar `compare` workflow, and 4 flagship TOML templates.
+
+### Fixed
+- Fixed cross-platform WGSL spec undefined behavior from inverted `smoothstep(low, high, x)` arguments in `src/gpuLayerEngine.ts` and `src/webgpu.ts`.
+- Fixed `src/gpuLayerEngine.ts` quad bounding boxes for `fontFamily = "pixel"` bitmap typography and blurred `GroupLayer` children so pixel-art 2.5D titles never clip.
+- Fixed `src/compositor.ts` backdrop-clear bug where a `2d` chunk following an earlier `gpuQuad`/`gpuField`/`gpuParticles` pass without a leading lighting layer cleared the stage and wiped out preceding GPU layers.
+- Fixed `flagshipReel.ts` GPU particle transition layers accidentally marked `fixed: true`.
+- Fixed continuous 2-pass HDR `screen` blending (eliminating single-frame luminance pops when animating `emissive` across `0`).
+
+## [0.9.1] - 2026-11-30
+
+### Added
+- **WebGPU Compute Particle Engine (`type = "gpuParticles"`)**: 100,000+ physical particles running on GPU compute shaders with curl-noise turbulence, analytical spring-dampers, Sobel edge-weighted morphing from `text`, `image`, and inline `html` targets, geometric wireframe shards (`tri`, `square`, `diamond`, `ring`), and live interactive pointer physics (`vortex`, `repel`, `attract`, `swirl`).
+- **Flagship transitions & CLI time-range slicing**: added `--from` and `--to` flags to `bebou-motion render` / `audio` for sample-accurate clip slicing and particle shatter transitions in the flagship reel.
+
+## [0.9.0] - 2026-11-29
+
+### Added
+- **Procedural GPU/WASM Audio Shaders**: deterministic 48 kHz stereo foley synthesis via WebGPU compute and Rust WASM fallback (`bebou-motion audio`, `--audio`, `--audio-out`), including mechanical keyboard switch DSP, whooshes, UI clicks, ambient beds, and sample-accurate cut de-clicking.
+- **73-second 4K Flagship Reel Act 7**: showcased live audio shader waveform & separate 48 kHz WAV stem export.
+
+## [0.8.4] - 2026-11-28
+
+### Added
+- **Curved Sony PVM CRT phosphor optics**: upgraded `crt16` shader with subtle barrel curvature, RGB phosphor aperture mask, scanlines, corner vignette roll-off, and glass sheen.
+- **7-shader choreographed 60s Flagship Reel**: live `[[shaderCues]]` transitions spanning `clean`, `cinema`, `hd2d`, stacked `["hd2d", "crt16"]`, `manhwa`, `anamorphic`, and `cel90s`.
+
+## [0.8.3] - 2026-11-28
+
+### Added
+- **Built-in crisp pixel bitmap font (`fontFamily = "pixel"`)**: nearest-neighbor integer-scaled retro RPG HUD typography that stays tack-sharp at native 4K.
+- **WPM-paced 60s Flagship Reel & reading-speed skill guardrail**: calibrated title holds to comfortable human reading speeds (~130–160 WPM).
+
+## [0.8.2] - 2026-11-28
+
+### Added
+- **Native-4K crisp HUD compositing & CLI `--resolution 4k`**: separates fixed HUD overlays cleanly after world-space post-processing so UI chrome and pixel HUDs never blur under world DoF or distortion.
+- **PR diff flagship act**: live GitHub PR diff, AI review callout, and CI merge sequence in the 7-act flagship reel.
+
+## [0.8.1] - 2026-11-28
+
+### Added
+- **Clean cinematographic Code + inline HTML/CSS act**: added dedicated Flexbox/CSS Grid card showcase act to the flagship reel demonstrating zero-bundler HTML/CSS authoring in pure TOML.
+
+## [0.8.0] - 2026-11-28
+
+### Added
+- **Combinable shader presets & `[[shaderCues]]` timeline**: stack multiple presets (e.g. `presets = ["hd2d", "crt16"]`) and crossfade optical looks smoothly across acts.
+- **Procedural particle/light layers & 30s Flagship Reel**: built-in atmospheric particles (`spores`, `embers`, `fire`, `smoke`, `aura`), analytical lighting shaders, and initial multi-act flagship trailer.
+
+## [0.7.0] - 2026-11-28
+
+### Added
+- **Initial standalone open-source release of `bebou-motion`**: declarative TOML/JSON scene format, inline HTML/CSS layer rasterization, organic macOS cursor waypoints, analytical spring physics, WebGPU optical/game/anime shaders (`cinema`, `studio`, `editorial`, `hd2d`, `crt16`, `gothic16`, `manhwa`, `cel90s`, `anamorphic`, `tiltShift`), headless Chromium CLI (`inspect` / `render`), WebCodecs + Mediabunny hardware H.264 MP4 export, and bundled AI agent skill (`skills/bebou-motion/`).

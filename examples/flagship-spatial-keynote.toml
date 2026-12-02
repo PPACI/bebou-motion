@@ -1,0 +1,988 @@
+# Flagship 1: Dark-Glass Spatial Product Launch (14s @ 720p60, standalone TOML)
+# Render: node cli/bebou-motion.mjs render examples/flagship-spatial-keynote.toml --audio --out flagship-spatial-keynote.mp4
+
+id = "flagship-spatial-keynote"
+title = "Aura OS — Dark-Glass Spatial Product Launch"
+description = "14s Apple/Linear-style dark-glass keynote showcasing Linear HDR AgX, Dual-Kawase bloom, Curl-FBM light-leak backdrop, 3-plane 2.5D rack-focus DoF, GPU velocity motion blur, blurMask captions, organic cursor interaction, and dynamic HiDPI HTML zoom."
+width = 1280
+height = 720
+fps = 60
+duration = 14.0
+background = "#05070C"
+shutterAngle = 180
+
+[shader]
+preset = "studio"
+hdr = true
+toneMap = "agx"
+bloom = 0.42
+bloomThreshold = 0.92
+bloomRadius = 1.15
+bokehShape = "circle"
+chromatic = 0.16
+dof = 0.0
+grain = 0.04
+vignette = 0.14
+clarity = 0.18
+specular = 0.65
+inertialTilt = 0.7
+
+[audio]
+enabled = true
+preset = "cinema"
+masterGain = 0.85
+shaderGain = 0.8
+clickGain = 1.15
+motionGain = 1.05
+reverb = 0.25
+
+# Camera choreography:
+# 0.0-3.0s  Clean keynote opening (zero DoF)
+# 3.0-5.4s  Rack-focus locked on Back-Left card (z = -240)
+# 5.4-7.9s  Rack-focus sweeps cleanly to Mid-Center card (z = 0)
+# 7.9-10.0s Rack-focus sweeps cleanly to Front-Right card (z = +220)
+# 10.0-11.2s Returns focus to Mid-Center card for cursor click
+# 11.2-14.0s Spring zoom (1.46x) into dynamic HiDPI HTML telemetry
+[[camera]]
+t = 0.0
+x = 640
+y = 360
+zoom = 1.03
+focusDistance = 0
+aperture = 0.0
+
+[[camera]]
+t = 1.0
+x = 640
+y = 360
+zoom = 1.0
+focusDistance = 0
+aperture = 0.0
+easing = "easeOutCubic"
+
+[[camera]]
+t = 2.95
+x = 640
+y = 360
+zoom = 1.0
+focusDistance = -240
+aperture = 0.0
+
+[[camera]]
+t = 3.85
+x = 618
+y = 360
+zoom = 1.01
+focusDistance = -240
+aperture = 0.62
+easing = "easeInOutCubic"
+
+[[camera]]
+t = 5.35
+x = 618
+y = 360
+zoom = 1.01
+focusDistance = -240
+aperture = 0.62
+
+[[camera]]
+t = 6.35
+x = 640
+y = 360
+zoom = 1.02
+focusDistance = 0
+aperture = 0.62
+easing = "easeInOutCubic"
+
+[[camera]]
+t = 7.85
+x = 640
+y = 360
+zoom = 1.02
+focusDistance = 0
+aperture = 0.62
+
+[[camera]]
+t = 8.8
+x = 668
+y = 360
+zoom = 1.01
+focusDistance = 220
+aperture = 0.62
+easing = "easeInOutCubic"
+
+[[camera]]
+t = 10.0
+x = 668
+y = 360
+zoom = 1.01
+focusDistance = 220
+aperture = 0.62
+
+[[camera]]
+t = 10.75
+x = 640
+y = 360
+zoom = 1.03
+focusDistance = 0
+aperture = 0.24
+easing = "easeInOutCubic"
+
+[[camera]]
+t = 11.2
+x = 640
+y = 360
+zoom = 1.03
+focusDistance = 0
+aperture = 0.16
+
+[[camera]]
+t = 12.15
+x = 640
+y = 366
+zoom = 1.46
+focusDistance = 0
+aperture = 0.0
+easing = "springGentle"
+
+[[camera]]
+t = 14.0
+x = 640
+y = 366
+zoom = 1.44
+focusDistance = 0
+aperture = 0.0
+easing = "easeInOutSine"
+
+# =============================================================================
+# LEADING WEBGPU CURL-FBM STUDIO LIGHT-LEAK BACKDROP
+# =============================================================================
+[[layers]]
+id = "studio-light-backdrop"
+type = "gradient"
+kind = "shader"
+from = 0.0
+to = 14.0
+width = 1280
+height = 720
+baseColor = "#05070C"
+blobBlend = "screen"
+auroraStyle = "curl"
+auroraNoise = 0.42
+auroraScale = 0.9
+auroraSpeed = 0.28
+lightLeakStreak = 0.45
+
+  [[layers.blobs]]
+  x = [
+    { t = 0.0, value = 240 },
+    { t = 5.0, value = 360, easing = "easeInOutSine" },
+    { t = 10.0, value = 210, easing = "easeInOutSine" },
+    { t = 14.0, value = 320, easing = "easeInOutSine" },
+  ]
+  y = [
+    { t = 0.0, value = 210 },
+    { t = 7.0, value = 340, easing = "easeInOutSine" },
+    { t = 14.0, value = 220, easing = "easeInOutSine" },
+  ]
+  radiusX = 680
+  radiusY = 340
+  angle = -18
+  falloff = 1.85
+  color = "#2563EB"
+  emissive = 0.65
+  opacity = [
+    { t = 0.0, value = 0.28 },
+    { t = 1.2, value = 0.62, easing = "easeOutQuad" },
+    { t = 10.0, value = 0.56 },
+    { t = 14.0, value = 0.48 },
+  ]
+  driftX = 48
+  driftY = 26
+  speed = 0.45
+
+  [[layers.blobs]]
+  x = [
+    { t = 0.0, value = 1020 },
+    { t = 6.5, value = 840, easing = "easeInOutSine" },
+    { t = 14.0, value = 960, easing = "easeInOutSine" },
+  ]
+  y = [
+    { t = 0.0, value = 540 },
+    { t = 6.5, value = 240, easing = "easeInOutSine" },
+    { t = 14.0, value = 480, easing = "easeInOutSine" },
+  ]
+  radiusX = 620
+  radiusY = 300
+  angle = 14
+  falloff = 1.9
+  color = "#0EA5E9"
+  emissive = 0.55
+  opacity = [
+    { t = 0.0, value = 0.18 },
+    { t = 2.0, value = 0.46, easing = "easeOutQuad" },
+    { t = 11.0, value = 0.54 },
+    { t = 14.0, value = 0.42 },
+  ]
+  driftX = 42
+  driftY = 30
+  speed = 0.38
+  phase = 1.7
+
+  [[layers.blobs]]
+  x = [
+    { t = 0.0, value = 1060 },
+    { t = 8.4, value = 1040 },
+    { t = 10.5, value = 880, easing = "easeInOutSine" },
+    { t = 14.0, value = 980 },
+  ]
+  y = [
+    { t = 0.0, value = 160 },
+    { t = 8.5, value = 460, easing = "easeInOutSine" },
+    { t = 14.0, value = 200, easing = "easeInOutSine" },
+  ]
+  radiusX = 460
+  radiusY = 250
+  angle = -26
+  falloff = 2.0
+  color = "#F59E0B"
+  emissive = 0.78
+  opacity = [
+    { t = 0.0, value = 0.14 },
+    { t = 3.2, value = 0.22 },
+    { t = 8.4, value = 0.46, easing = "easeInOutQuad" },
+    { t = 10.4, value = 0.24, easing = "easeInOutQuad" },
+    { t = 14.0, value = 0.2 },
+  ]
+  driftX = 35
+  driftY = 22
+  speed = 0.52
+  phase = 3.1
+
+  [[layers.blobs]]
+  x = 640
+  y = 660
+  radiusX = 760
+  radiusY = 220
+  angle = 0
+  falloff = 1.75
+  color = "#14B8A6"
+  emissive = 0.38
+  opacity = [
+    { t = 0.0, value = 0.12 },
+    { t = 4.0, value = 0.28 },
+    { t = 11.5, value = 0.36 },
+    { t = 14.0, value = 0.26 },
+  ]
+  driftX = 55
+  driftY = 16
+  speed = 0.34
+  phase = 4.2
+
+# =============================================================================
+# ACT 1 (0.0-3.2s): FAST KINETIC WHIP-PAN KEYNOTE OPENING WITH MOTION BLUR
+# =============================================================================
+[[layers]]
+id = "act1-kicker"
+type = "text"
+from = 0.1
+to = 3.1
+x = [
+  { t = 0.1, value = 790 },
+  { t = 0.62, value = 640, easing = "easeOutExpo" },
+  { t = 2.55, value = 640 },
+  { t = 3.05, value = 470, easing = "easeInExpo" },
+]
+y = 248
+text = "AURA OS  ·  SPATIAL KEYNOTE"
+fontSize = 14
+fontWeight = 700
+fontFamily = "mono"
+letterSpacing = 3.4
+color = "#38BDF8"
+align = "center"
+baseline = "middle"
+emissive = 0.75
+motionBlur = 0.72
+opacity = [
+  { t = 0.1, value = 0.0 },
+  { t = 0.38, value = 1.0, easing = "easeOutCubic" },
+  { t = 2.58, value = 1.0 },
+  { t = 3.02, value = 0.0, easing = "easeInCubic" },
+]
+
+[[layers]]
+id = "act1-headline"
+type = "text"
+from = 0.05
+to = 3.15
+x = [
+  { t = 0.05, value = 1120 },
+  { t = 0.78, value = 640, easing = "easeOutQuart" },
+  { t = 2.48, value = 640 },
+  { t = 3.12, value = 120, easing = "easeInQuart" },
+]
+y = 326
+text = "Spatial Telemetry."
+fontSize = 76
+fontWeight = 800
+fontFamily = "sans"
+letterSpacing = -2.2
+color = "#F8FAFC"
+align = "center"
+baseline = "middle"
+emissive = 0.22
+motionBlur = 0.85
+opacity = [
+  { t = 0.05, value = 0.0 },
+  { t = 0.32, value = 1.0, easing = "easeOutCubic" },
+  { t = 2.52, value = 1.0 },
+  { t = 3.08, value = 0.0, easing = "easeInCubic" },
+]
+
+[[layers]]
+id = "act1-glow-rule"
+type = "rect"
+from = 0.28
+to = 3.05
+x = 490
+y = 384
+width = [
+  { t = 0.28, value = 24 },
+  { t = 0.85, value = 300, easing = "easeOutExpo" },
+  { t = 2.55, value = 300 },
+  { t = 3.02, value = 40, easing = "easeInExpo" },
+]
+height = 2.5
+radius = 2
+fill = "#38BDF8"
+emissive = 1.85
+opacity = [
+  { t = 0.28, value = 0.0 },
+  { t = 0.55, value = 1.0 },
+  { t = 2.6, value = 1.0 },
+  { t = 3.02, value = 0.0 },
+]
+
+[[layers]]
+id = "act1-subtitle"
+type = "text"
+from = 0.38
+to = 3.15
+x = 640
+y = [
+  { t = 0.38, value = 450 },
+  { t = 0.92, value = 428, easing = "easeOutCubic" },
+  { t = 2.55, value = 428 },
+  { t = 3.08, value = 408, easing = "easeInCubic" },
+]
+text = "   Real-time GPU observability across true 2.5D focal depth.   "
+fontSize = 22
+fontWeight = 500
+fontFamily = "sans"
+color = "#CBD5E1"
+align = "center"
+baseline = "middle"
+blurMask = { left = 26, right = 26, blur = 5 }
+opacity = [
+  { t = 0.38, value = 0.0 },
+  { t = 0.88, value = 1.0, easing = "easeOutCubic" },
+  { t = 2.55, value = 1.0 },
+  { t = 3.05, value = 0.0, easing = "easeInCubic" },
+]
+
+# =============================================================================
+# ACT 2 (3.0-10.9s): 3 STACKED 2.5D TILTED GLASS DASHBOARD CARDS + RACK-FOCUS
+# Painter order: Back (z=-240) -> Mid (z=0) -> Front (z=+220)
+# =============================================================================
+
+# --- CARD 1: BACK-LEFT (z = -240, rotateY = -14, rotateX = 4) ---
+[[layers]]
+id = "card-fleet-group"
+type = "group"
+from = 3.0
+to = 11.0
+x = [
+  { t = 3.0, value = -140 },
+  { t = 3.85, value = -30, easing = "springGentle" },
+  { t = 10.1, value = -30 },
+  { t = 10.95, value = -160, easing = "easeInCubic" },
+]
+y = 165
+z = -240
+rotateY = -14
+rotateX = 4
+perspective = 1200
+motionBlur = 0.45
+opacity = [
+  { t = 3.0, value = 0.0 },
+  { t = 3.55, value = 1.0, easing = "easeOutCubic" },
+  { t = 10.15, value = 1.0 },
+  { t = 10.9, value = 0.0, easing = "easeInCubic" },
+]
+
+  [[layers.children]]
+  id = "card-fleet-html"
+  type = "html"
+  x = 0
+  y = 0
+  width = 410
+  height = 384
+  radius = 22
+  dpr = 3
+  css = """
+  .glass {
+    width: 100%; height: 100%;
+    background: rgba(11, 16, 28, 0.88);
+    border: 1.5px solid rgba(56, 189, 248, 0.35);
+    border-radius: 22px; padding: 26px 28px;
+    display: flex; flex-direction: column; gap: 18px;
+    color: #F8FAFC;
+  }
+  .hdr { display: flex; justify-content: space-between; align-items: center; }
+  .tag { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; font-weight: 700; letter-spacing: 0.12em; color: #38BDF8; }
+  .depth { font-family: ui-monospace, monospace; font-size: 11px; color: #94A3B8; background: rgba(148,163,184,0.12); padding: 4px 9px; border-radius: 99px; }
+  .title { font-size: 23px; font-weight: 700; letter-spacing: -0.02em; margin-top: -6px; }
+  .kpi-box { background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(56, 189, 248, 0.22); border-radius: 14px; padding: 14px 16px; height: 92px; display: flex; flex-direction: column; justify-content: flex-end; }
+  .kpi-lbl { font-size: 11.5px; color: #94A3B8; font-weight: 600; }
+  .rows { display: flex; flex-direction: column; gap: 9px; }
+  .r { display: flex; justify-content: space-between; align-items: center; font-size: 13px; padding: 9px 12px; border-radius: 10px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.06); }
+  .r span:first-child { color: #CBD5E1; font-weight: 500; }
+  .ok { font-family: ui-monospace, monospace; color: #38BDF8; font-weight: 700; font-size: 12.5px; }
+  .foot { margin-top: auto; display: flex; justify-content: space-between; font-family: ui-monospace, monospace; font-size: 11px; color: #64748B; }
+  """
+  html = """
+  <div class="glass">
+    <div class="hdr">
+      <span class="tag">EDGE FLEET</span>
+      <span class="depth">z = -240</span>
+    </div>
+    <div class="title">Global GPU Mesh</div>
+    <div class="kpi-box">
+      <div class="kpi-lbl">30-day availability across 42 regions</div>
+    </div>
+    <div class="rows">
+      <div class="r"><span>us-west-gpu-04</span><span class="ok">1.8 ms</span></div>
+      <div class="r"><span>eu-central-gpu-11</span><span class="ok">2.4 ms</span></div>
+      <div class="r"><span>ap-east-gpu-07</span><span class="ok">3.1 ms</span></div>
+    </div>
+    <div class="foot"><span>42 / 42 HEALTHY</span><span>SYNC OK</span></div>
+  </div>
+  """
+
+  [[layers.children]]
+  id = "card-fleet-kpi"
+  type = "counter"
+  x = 44
+  y = 112
+  value = [
+    { t = 3.2, value = 98.4 },
+    { t = 4.6, value = 99.98, easing = "easeOutCubic" },
+  ]
+  suffix = "%"
+  decimals = 2
+  fontSize = 36
+  fontWeight = 800
+  fontFamily = "sans"
+  color = "#38BDF8"
+  align = "left"
+
+[[layers]]
+id = "card-fleet-rim"
+type = "rect"
+from = 3.0
+to = 11.0
+x = [
+  { t = 3.0, value = -140 },
+  { t = 3.85, value = -30, easing = "springGentle" },
+  { t = 10.1, value = -30 },
+  { t = 10.95, value = -160, easing = "easeInCubic" },
+]
+y = 165
+z = -239
+rotateY = -14
+rotateX = 4
+perspective = 1200
+width = 410
+height = 384
+radius = 22
+fill = "transparent"
+stroke = "#38BDF8"
+strokeWidth = 2.0
+emissive = 1.45
+opacity = [
+  { t = 3.0, value = 0.0 },
+  { t = 3.8, value = 0.85 },
+  { t = 5.4, value = 0.85 },
+  { t = 6.3, value = 0.38 },
+  { t = 10.15, value = 0.38 },
+  { t = 10.9, value = 0.0 },
+]
+
+# --- CARD 2: MID-CENTER (z = 0, rotateY = -4 -> 0, rotateX = 4 -> 0) ---
+[[layers]]
+id = "card-pipeline-group"
+type = "group"
+from = 3.05
+to = 14.0
+x = 435
+y = [
+  { t = 3.05, value = 240 },
+  { t = 3.9, value = 160, easing = "springGentle" },
+  { t = 14.0, value = 160 },
+]
+z = 0
+rotateY = [
+  { t = 3.05, value = -4 },
+  { t = 10.0, value = -4 },
+  { t = 10.85, value = 0, easing = "easeInOutCubic" },
+]
+rotateX = [
+  { t = 3.05, value = 4 },
+  { t = 10.0, value = 4 },
+  { t = 10.85, value = 0, easing = "easeInOutCubic" },
+]
+perspective = 1200
+motionBlur = 0.45
+opacity = [
+  { t = 3.05, value = 0.0 },
+  { t = 3.6, value = 1.0, easing = "easeOutCubic" },
+  { t = 14.0, value = 1.0 },
+]
+
+  [[layers.children]]
+  id = "card-pipeline-html"
+  type = "html"
+  x = 0
+  y = 0
+  width = 410
+  height = 400
+  radius = 22
+  dpr = 4
+  css = """
+  .glass {
+    width: 100%; height: 100%;
+    background: rgba(12, 16, 30, 0.92);
+    border: 1.5px solid rgba(129, 140, 248, 0.42);
+    border-radius: 22px; padding: 24px 26px;
+    display: flex; flex-direction: column; gap: 14px;
+    color: #F8FAFC;
+  }
+  .hdr { display: flex; justify-content: space-between; align-items: center; }
+  .tag { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; font-weight: 700; letter-spacing: 0.12em; color: #A5B4FC; }
+  .depth { font-family: ui-monospace, monospace; font-size: 11px; color: #C7D2FE; background: rgba(129,140,248,0.16); padding: 4px 9px; border-radius: 99px; }
+  .title { font-size: 23px; font-weight: 700; letter-spacing: -0.02em; margin-top: -4px; }
+  .kpi-row { display: grid; grid-template-columns: 1.1fr 1fr; gap: 12px; }
+  .kpi-box { background: rgba(15, 23, 42, 0.8); border: 1px solid rgba(129, 140, 248, 0.25); border-radius: 14px; padding: 12px 14px; height: 84px; display: flex; flex-direction: column; justify-content: flex-end; }
+  .kpi-lbl { font-size: 11px; color: #94A3B8; font-weight: 600; }
+  .spark-box { background: rgba(15, 23, 42, 0.8); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 14px; padding: 10px 12px; height: 84px; display: flex; flex-direction: column; justify-content: space-between; }
+  .spark-k { font-family: ui-monospace, monospace; font-size: 10px; color: #94A3B8; letter-spacing: 0.08em; }
+  .rows { display: flex; flex-direction: column; border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; overflow: hidden; }
+  .r { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; font-size: 12px; border-bottom: 1px solid rgba(255,255,255,0.06); background: rgba(255,255,255,0.025); }
+  .r:last-child { border-bottom: 0; }
+  .r span:first-child { color: #E2E8F0; font-weight: 500; }
+  .v { font-family: ui-monospace, monospace; color: #38BDF8; font-weight: 700; font-size: 11.5px; }
+  .v.hi { color: #A5B4FC; }
+  .foot { margin-top: auto; display: flex; justify-content: space-between; align-items: center; }
+  .meta { font-family: ui-monospace, monospace; font-size: 11px; color: #94A3B8; }
+  .pill {
+    background: #38BDF8; color: #05070C; font-size: 12px; font-weight: 800;
+    padding: 8px 14px; border-radius: 99px; letter-spacing: -0.01em;
+  }
+  """
+  html = """
+  <div class="glass">
+    <div class="hdr">
+      <span class="tag">GPU PIPELINE</span>
+      <span class="depth">z = 0</span>
+    </div>
+    <div class="title">Linear HDR Compositor</div>
+    <div class="kpi-row">
+      <div class="kpi-box">
+        <div class="kpi-lbl">Measured throughput</div>
+      </div>
+      <div class="spark-box">
+        <div class="spark-k">FRAME TIME (MS)</div>
+      </div>
+    </div>
+    <div class="rows">
+      <div class="r"><span>Dual-Kawase Bloom (5-lvl)</span><span class="v">0.38 ms</span></div>
+      <div class="r"><span>Vogel Mipmap DoF Pass</span><span class="v hi">0.72 ms</span></div>
+      <div class="r"><span>AgX Highlight Rolloff</span><span class="v">0.19 ms</span></div>
+    </div>
+    <div class="foot">
+      <span class="meta"></span>
+      <span class="pill">Inspect Frame &#9656;</span>
+    </div>
+  </div>
+  """
+
+  [[layers.children]]
+  id = "card-pipeline-kpi"
+  type = "counter"
+  x = 40
+  y = 108
+  value = [
+    { t = 3.3, value = 92.0 },
+    { t = 6.4, value = 148.6, easing = "easeOutCubic" },
+    { t = 11.5, value = 152.4, easing = "easeInOutSine" },
+  ]
+  suffix = " fps"
+  decimals = 1
+  fontSize = 29
+  fontWeight = 800
+  fontFamily = "sans"
+  color = "#F8FAFC"
+  align = "left"
+
+  [[layers.children]]
+  id = "card-pipeline-spark"
+  type = "sparkline"
+  x = 224
+  y = 128
+  width = 144
+  height = 40
+  values = [5.4, 5.1, 4.9, 5.2, 4.6, 4.4, 4.5, 4.2, 4.0, 4.1, 3.8, 3.7]
+  stroke = "#38BDF8"
+  strokeWidth = 2.4
+  fillTop = "rgba(56, 189, 248, 0.28)"
+  fillBottom = "rgba(56, 189, 248, 0.0)"
+  showEndDot = true
+  draw = [
+    { t = 3.5, value = 0.0 },
+    { t = 6.2, value = 1.0, easing = "easeOutCubic" },
+  ]
+
+[[layers]]
+id = "card-pipeline-rim"
+type = "rect"
+from = 3.05
+to = 14.0
+x = 435
+y = [
+  { t = 3.05, value = 240 },
+  { t = 3.9, value = 160, easing = "springGentle" },
+  { t = 14.0, value = 160 },
+]
+z = 1
+rotateY = [
+  { t = 3.05, value = -4 },
+  { t = 10.0, value = -4 },
+  { t = 10.85, value = 0, easing = "easeInOutCubic" },
+]
+rotateX = [
+  { t = 3.05, value = 4 },
+  { t = 10.0, value = 4 },
+  { t = 10.85, value = 0, easing = "easeInOutCubic" },
+]
+perspective = 1200
+width = 410
+height = 400
+radius = 22
+fill = "transparent"
+stroke = "#818CF8"
+strokeWidth = 2.0
+emissive = [
+  { t = 3.05, value = 0.9 },
+  { t = 6.2, value = 1.65, easing = "easeInOutCubic" },
+  { t = 7.9, value = 1.65 },
+  { t = 8.8, value = 0.9 },
+  { t = 11.2, value = 1.9, easing = "easeOutCubic" },
+  { t = 14.0, value = 1.35 },
+]
+opacity = [
+  { t = 3.05, value = 0.0 },
+  { t = 3.6, value = 0.78 },
+  { t = 14.0, value = 0.9 },
+]
+
+# Highlight badge illuminated cleanly in the dedicated bottom-left slot after click (t = 11.15s)
+[[layers]]
+id = "card-pipeline-live-pill"
+type = "badge"
+from = 11.18
+to = 14.0
+x = 461
+y = 507
+z = 4
+text = "LIVE · 4X HIDPI LOCKED"
+fill = "#38BDF8"
+color = "#05070C"
+dotColor = "#FFFFFF"
+fontSize = 11
+fontWeight = 800
+paddingX = 12
+paddingY = 6
+radius = 99
+emissive = 1.15
+scale = [
+  { t = 11.18, value = 0.8 },
+  { t = 11.55, value = 1.0, easing = "springSnappy" },
+]
+opacity = [
+  { t = 11.18, value = 0.0 },
+  { t = 11.35, value = 1.0 },
+  { t = 14.0, value = 1.0 },
+]
+
+# --- CARD 3: FRONT-RIGHT (z = +220, rotateY = +12, rotateX = 4) ---
+[[layers]]
+id = "card-thermal-group"
+type = "group"
+from = 3.1
+to = 10.95
+x = [
+  { t = 3.1, value = 960 },
+  { t = 3.95, value = 824, easing = "springGentle" },
+  { t = 10.1, value = 824 },
+  { t = 10.9, value = 975, easing = "easeInCubic" },
+]
+y = 205
+z = 220
+rotateY = 12
+rotateX = 4
+perspective = 1200
+motionBlur = 0.45
+opacity = [
+  { t = 3.1, value = 0.0 },
+  { t = 3.65, value = 1.0, easing = "easeOutCubic" },
+  { t = 10.15, value = 1.0 },
+  { t = 10.88, value = 0.0, easing = "easeInCubic" },
+]
+
+  [[layers.children]]
+  id = "card-thermal-html"
+  type = "html"
+  x = 0
+  y = 0
+  width = 296
+  height = 312
+  radius = 20
+  dpr = 3
+  css = """
+  .glass {
+    width: 100%; height: 100%;
+    background: rgba(14, 15, 24, 0.90);
+    border: 1.5px solid rgba(245, 158, 11, 0.42);
+    border-radius: 20px; padding: 20px 22px;
+    display: flex; flex-direction: column; gap: 13px;
+    color: #F8FAFC;
+  }
+  .hdr { display: flex; justify-content: space-between; align-items: center; }
+  .tag { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10.5px; font-weight: 700; letter-spacing: 0.11em; color: #FBBF24; }
+  .depth { font-family: ui-monospace, monospace; font-size: 10px; color: #FDE68A; background: rgba(245,158,11,0.16); padding: 3px 8px; border-radius: 99px; }
+  .title { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; margin-top: -3px; }
+  .kpi-box { background: rgba(24, 20, 14, 0.72); border: 1px solid rgba(245, 158, 11, 0.28); border-radius: 12px; padding: 11px 13px; height: 78px; display: flex; flex-direction: column; justify-content: flex-end; }
+  .kpi-lbl { font-size: 10.5px; color: #CBD5E1; font-weight: 500; }
+  .rows { display: flex; flex-direction: column; gap: 7px; }
+  .r { display: flex; justify-content: space-between; font-size: 11.5px; padding: 7px 10px; border-radius: 9px; background: rgba(255,255,255,0.04); }
+  .r span:first-child { color: #CBD5E1; }
+  .val { font-family: ui-monospace, monospace; color: #FBBF24; font-weight: 700; }
+  .foot { margin-top: auto; font-family: ui-monospace, monospace; font-size: 10px; color: #94A3B8; }
+  """
+  html = """
+  <div class="glass">
+    <div class="hdr">
+      <span class="tag">OPTICAL BUDGET</span>
+      <span class="depth">z = +220</span>
+    </div>
+    <div class="title">Thermal &amp; Memory</div>
+    <div class="kpi-box">
+      <div class="kpi-lbl">p99 GPU frame latency</div>
+    </div>
+    <div class="rows">
+      <div class="r"><span>HDR VRAM Pool</span><span class="val">48 MB</span></div>
+      <div class="r"><span>Thermal Headroom</span><span class="val">Nominal</span></div>
+    </div>
+    <div class="foot">METAL WEBGPU · ZERO STALLS</div>
+  </div>
+  """
+
+  [[layers.children]]
+  id = "card-thermal-kpi"
+  type = "counter"
+  x = 34
+  y = 95
+  value = [
+    { t = 3.5, value = 6.8 },
+    { t = 8.9, value = 4.2, easing = "easeOutCubic" },
+  ]
+  suffix = " ms"
+  decimals = 1
+  fontSize = 30
+  fontWeight = 800
+  fontFamily = "sans"
+  color = "#FBBF24"
+  align = "left"
+
+[[layers]]
+id = "card-thermal-rim"
+type = "rect"
+from = 3.1
+to = 10.95
+x = [
+  { t = 3.1, value = 960 },
+  { t = 3.95, value = 824, easing = "springGentle" },
+  { t = 10.1, value = 824 },
+  { t = 10.9, value = 975, easing = "easeInCubic" },
+]
+y = 205
+z = 221
+rotateY = 12
+rotateX = 4
+perspective = 1200
+width = 296
+height = 312
+radius = 20
+fill = "transparent"
+stroke = "#F59E0B"
+strokeWidth = 2.0
+emissive = [
+  { t = 3.1, value = 0.85 },
+  { t = 8.6, value = 1.7, easing = "easeInOutCubic" },
+  { t = 10.0, value = 1.7 },
+  { t = 10.9, value = 0.4 },
+]
+opacity = [
+  { t = 3.1, value = 0.0 },
+  { t = 3.65, value = 0.8 },
+  { t = 10.15, value = 0.8 },
+  { t = 10.88, value = 0.0 },
+]
+
+# =============================================================================
+# SOFT-EDGE BLURMASK DEPTH CAPTIONS LOCKED TO EACH FOCAL PLANE Z
+# =============================================================================
+[[layers]]
+id = "caption-depth-1"
+type = "text"
+from = 3.4
+to = 5.6
+x = 640
+y = 698
+z = -240
+text = "   FOCAL PLANE  z = -240  ·  EDGE FLEET LOCKED   "
+fontSize = 16.5
+fontWeight = 700
+fontFamily = "mono"
+letterSpacing = 2.6
+color = "#38BDF8"
+align = "center"
+baseline = "middle"
+blurMask = { left = 22, right = 22, blur = 4.5 }
+opacity = [
+  { t = 3.4, value = 0.0 },
+  { t = 3.9, value = 0.96, easing = "easeOutCubic" },
+  { t = 5.2, value = 0.96 },
+  { t = 5.6, value = 0.0, easing = "easeInCubic" },
+]
+
+[[layers]]
+id = "caption-depth-2"
+type = "text"
+from = 5.8
+to = 8.1
+x = 640
+y = 642
+z = 0
+text = "   FOCAL PLANE  z = 0  ·  LINEAR HDR PIPELINE   "
+fontSize = 14
+fontWeight = 700
+fontFamily = "mono"
+letterSpacing = 2.4
+color = "#A5B4FC"
+align = "center"
+baseline = "middle"
+blurMask = { left = 22, right = 22, blur = 4.5 }
+opacity = [
+  { t = 5.8, value = 0.0 },
+  { t = 6.3, value = 0.96, easing = "easeOutCubic" },
+  { t = 7.7, value = 0.96 },
+  { t = 8.1, value = 0.0, easing = "easeInCubic" },
+]
+
+[[layers]]
+id = "caption-depth-3"
+type = "text"
+from = 8.2
+to = 10.2
+x = 640
+y = 590
+z = 220
+text = "   FOCAL PLANE  z = +220  ·  THERMAL TELEMETRY   "
+fontSize = 11.8
+fontWeight = 700
+fontFamily = "mono"
+letterSpacing = 2.0
+color = "#FBBF24"
+align = "center"
+baseline = "middle"
+blurMask = { left = 20, right = 20, blur = 4.5 }
+opacity = [
+  { t = 8.2, value = 0.0 },
+  { t = 8.75, value = 0.96, easing = "easeOutCubic" },
+  { t = 9.8, value = 0.96 },
+  { t = 10.2, value = 0.0, easing = "easeInCubic" },
+]
+
+# =============================================================================
+# ACT 3 (10.2-14.0s): ORGANIC CURSOR CLICK + CLEAN CLOSING HUD LOCKUP
+# =============================================================================
+[[layers]]
+id = "keynote-cursor"
+type = "cursor"
+from = 10.25
+to = 12.6
+style = "modern"
+size = 28
+fill = "#FFFFFF"
+stroke = "#0F172A"
+rippleColor = "#38BDF8"
+showRipple = true
+opacity = [
+  { t = 10.25, value = 0.0 },
+  { t = 10.5, value = 1.0 },
+  { t = 12.1, value = 1.0 },
+  { t = 12.6, value = 0.0 },
+]
+
+  [[layers.waypoints]]
+  t = 10.25
+  x = 920
+  y = 610
+
+  [[layers.waypoints]]
+  t = 11.15
+  x = 758
+  y = 516
+  click = true
+  arc = 0.22
+
+  [[layers.waypoints]]
+  t = 12.2
+  x = 774
+  y = 524
+  arc = 0.05
+
+# Crisp screen-space closing lockup bar (remains razor-sharp during 1.46x zoom!)
+[[layers]]
+id = "closing-hud-bar"
+type = "text"
+fixed = true
+from = 11.7
+to = 14.0
+x = 640
+y = 678
+text = "AURA OS  ·  SPATIAL WEBGPU TELEMETRY  ·  MOTION.BEBOU.APP"
+fontSize = 13.5
+fontWeight = 700
+fontFamily = "mono"
+letterSpacing = 2.2
+color = "rgba(248, 250, 252, 0.88)"
+align = "center"
+baseline = "middle"
+opacity = [
+  { t = 11.7, value = 0.0 },
+  { t = 12.2, value = 1.0, easing = "easeOutCubic" },
+  { t = 14.0, value = 1.0 },
+]

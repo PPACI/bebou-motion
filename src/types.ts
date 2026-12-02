@@ -5,12 +5,27 @@
 
 export type EasingName =
   | 'linear'
+  | 'easeInQuad'
+  | 'easeOutQuad'
+  | 'easeInOutQuad'
+  | 'easeInCubic'
   | 'easeOutCubic'
   | 'easeInOutCubic'
-  | 'easeOutExpo'
-  | 'easeInOutExpo'
+  | 'easeInQuart'
+  | 'easeOutQuart'
+  | 'easeInOutQuart'
+  | 'easeInQuint'
   | 'easeOutQuint'
   | 'easeInOutQuint'
+  | 'easeInExpo'
+  | 'easeOutExpo'
+  | 'easeInOutExpo'
+  | 'easeInSine'
+  | 'easeOutSine'
+  | 'easeInOutSine'
+  | 'easeInBack'
+  | 'easeOutBack'
+  | 'easeInOutBack'
   | 'minimumJerk'
   | 'spring'
   | 'springSnappy'
@@ -28,6 +43,8 @@ export interface Keyframe<T = number> {
   t: number;
   value: T;
   easing?: EasingName;
+  /** Optional custom CSS cubic-bezier control points [x1, y1, x2, y2] */
+  bezier?: [number, number, number, number];
   spring?: SpringConfig;
 }
 
@@ -108,12 +125,22 @@ export type BokehShape = 'circle' | 'hex' | 'anamorphic' | 'tiltShift';
 export type ColorGrade = 'neutral' | 'warm' | 'cool' | 'mono';
 export type PixelPalette = 'none' | 'snes' | 'pico8' | 'gameboy' | 'amber';
 export type HalationTint = 'warm' | 'crimson' | 'cyan' | 'vermilion';
+export type ToneMapMode = 'none' | 'agx' | 'aces';
+export type AuroraStyle = 'harmonic' | 'curl';
 
 export interface ShaderConfig {
   /** Single shader preset (shorthand) */
   preset?: ShaderPreset;
   /** Combine multiple shader presets non-destructively in order (e.g. ["hd2d", "crt16"]) */
   presets?: ShaderPreset[];
+  /** Enable linear rgba16float HDR stage & bloom pipeline on WebGPU (default true) */
+  hdr?: boolean;
+  /** Highlight rolloff tone-mapper ('none' | 'agx' | 'aces', default 'agx' when HDR is active) */
+  toneMap?: ToneMapMode;
+  /** Soft-knee linear brightness threshold for resolution-adaptive Dual-Kawase bloom (default 0.94) */
+  bloomThreshold?: number;
+  /** Spatial spread multiplier for Dual-Kawase bloom pyramid (0.2..2.5, default 1.0) */
+  bloomRadius?: number;
   /** Optical bokeh aperture shape ('circle' | 'hex' | 'anamorphic' | 'tiltShift') */
   bokehShape?: BokehShape;
   /** Chromatic dispersion strength during fast whip-pans (0..1) */
@@ -202,7 +229,12 @@ export interface CameraKeyframe {
   focusX?: number;
   /** Normalized focal point Y (0..1, default 0.5) for DoF */
   focusY?: number;
+  /** Focal plane depth along world Z axis in scene px (default 0) for 2.5D/3D per-pixel DoF */
+  focusDistance?: number;
+  /** Lens aperture strength controlling depth-of-field Circle-of-Confusion (0..1.5, default 0) */
+  aperture?: number;
   easing?: EasingName;
+  bezier?: [number, number, number, number];
   spring?: SpringConfig;
 }
 
@@ -217,6 +249,8 @@ export interface CameraState {
   dof: number;
   focusX: number;
   focusY: number;
+  focusDistance: number;
+  aperture: number;
   /** Instantaneous velocity in scene px/s, zoom/s, deg/s for WebGPU optical shaders */
   vx: number;
   vy: number;
@@ -231,6 +265,42 @@ export interface ShadowSpec {
   offsetY?: number;
 }
 
+export interface ClipRect {
+  x: Animatable<number>;
+  y: Animatable<number>;
+  width: Animatable<number>;
+  height: Animatable<number>;
+  radius?: Animatable<number>;
+}
+
+export interface EdgeFade {
+  top?: number;
+  bottom?: number;
+  left?: number;
+  right?: number;
+  /** Scrim color to fade toward (e.g. '#000000'); omit or pass 'transparent' for true alpha feathering */
+  color?: string;
+  /** 'mask' feathers the layer's own alpha cleanly over any background; 'solid' paints a color scrim */
+  mode?: 'mask' | 'solid';
+}
+
+export interface BlurMask {
+  left?: number;
+  right?: number;
+  top?: number;
+  bottom?: number;
+  /** Peak optical blur radius in px at the masked edges (default 10) */
+  blur?: number;
+}
+
+export type BlendMode =
+  | 'source-over'
+  | 'screen'
+  | 'lighter'
+  | 'multiply'
+  | 'overlay'
+  | 'soft-light';
+
 export interface BaseLayer {
   id: string;
   /** Layer becomes visible at `from` seconds (default 0) */
@@ -241,15 +311,42 @@ export interface BaseLayer {
   fixed?: boolean;
   x?: Animatable<number>;
   y?: Animatable<number>;
+  /** 2.5D/3D depth along world Z axis in scene px (+Z closer to camera, -Z farther; default 0) */
+  z?: Animatable<number>;
+  /** 2.5D/3D pitch rotation around X axis in degrees (default 0) */
+  rotateX?: Animatable<number>;
+  /** 2.5D/3D yaw rotation around Y axis in degrees (default 0) */
+  rotateY?: Animatable<number>;
+  /** Perspective camera focal distance in px for 2.5D/3D layer projection (default 1200) */
+  perspective?: number;
+  /** HDR linear emissive boost (0..8.0, default 0; values > 0 drive Dual-Kawase bloom & AgX highlight rolloff) */
+  emissive?: Animatable<number>;
+  /** Normalized transform pivot inside width/height (0..1, default 0 = top-left; 0.5 = center) */
+  anchorX?: number;
+  anchorY?: number;
   scale?: Animatable<number>;
   scaleX?: Animatable<number>;
   scaleY?: Animatable<number>;
   rotate?: Animatable<number>;
   opacity?: Animatable<number>;
+  /** Optional Gaussian blur radius in px */
+  blur?: Animatable<number>;
+  /** Optional spatial directional optical blur mask along layer margins */
+  blurMask?: BlurMask;
+  /** Optional per-layer velocity-aware shutter motion blur (0..1.5; 0.5 = 180deg @ 60fps, 1.0 = 180deg @ 30fps) */
+  motionBlur?: number;
+  /** Optional canvas blend mode ('source-over' | 'screen' | 'lighter' | 'multiply' | 'overlay' | 'soft-light') */
+  blendMode?: BlendMode;
+  /** Optional rounded-rectangle viewport clip in layer local coordinates */
+  clipRect?: ClipRect;
+  /** Optional soft edge fade inside clipRect (or layer width/height) */
+  edgeFade?: EdgeFade;
   /** Optional clip reveal progress 0..1 */
   reveal?: Animatable<number>;
   revealDirection?: 'up' | 'down' | 'left' | 'right';
 }
+
+export type LayerBase = BaseLayer;
 
 export interface GridLayer extends BaseLayer {
   type: 'grid';
@@ -286,16 +383,34 @@ export interface CircleLayer extends BaseLayer {
   type: 'circle';
   radius: Animatable<number>;
   fill?: string;
+  /** Optional vertical 2-stop gradient fill [topColor, bottomColor] (e.g. luminous glowing dots) */
+  fillGradient?: [string, string];
+  /** Optional soft optical radial edge feathering (0..1, default 0 = crisp disc, 0.5-0.9 = creamy bokeh pearl) */
+  softEdge?: number;
+  /** Optional smooth radial bokeh bloom halo radius in px (Gaussian multi-stop falloff) */
+  glow?: Animatable<number>;
+  /** Halo tint color (defaults to fill or fillGradient[0]) */
+  glowColor?: string;
+  /** Halo opacity multiplier (0..1.5, default 0.78) */
+  glowOpacity?: Animatable<number>;
   stroke?: string;
   strokeWidth?: number;
+}
+
+export interface TextSpan {
+  text: string;
+  color?: string;
+  fontWeight?: number | string;
 }
 
 export interface TextLayer extends BaseLayer {
   type: 'text';
   text: string;
+  /** Optional inline styled spans (overrides plain `text` when provided) */
+  spans?: TextSpan[];
   fontSize: number;
   fontWeight?: number | string;
-  fontFamily?: 'sans' | 'mono' | 'rounded' | 'pixel';
+  fontFamily?: 'sans' | 'mono' | 'rounded' | 'pixel' | (string & {});
   color: string;
   align?: 'left' | 'center' | 'right';
   baseline?: 'top' | 'middle' | 'alphabetic';
@@ -307,8 +422,22 @@ export interface TextLayer extends BaseLayer {
   staggerDelay?: number;
   staggerDuration?: number;
   staggerOffsetY?: number;
-  /** Optional focus-resolve blur radius in px */
-  blur?: Animatable<number>;
+  /** Optional live typing character count */
+  visibleChars?: Animatable<number>;
+  /** Show blinking typing caret at end of visibleChars */
+  caret?: boolean;
+  caretColor?: string;
+  /** Optional karaoke / word-by-word highlight progress (0..1) from dimColor to color */
+  highlightProgress?: Animatable<number>;
+  /** Unhighlighted text color when highlightProgress is set (default rgba(255,255,255,0.28)) */
+  dimColor?: string;
+  /** Softness width of karaoke transition in characters (default 2.5) */
+  highlightSoftness?: number;
+  /** Subtle optical blur in px on unspoken/dim words (default 0) */
+  highlightBlur?: number;
+  /** Optional soft text glow blur radius in px */
+  glow?: number;
+  glowColor?: string;
   /** Optional animated strikethrough progress 0..1 */
   strikethrough?: Animatable<number>;
   strikethroughColor?: string;
@@ -322,7 +451,7 @@ export interface CounterLayer extends BaseLayer {
   decimals?: number;
   fontSize: number;
   fontWeight?: number | string;
-  fontFamily?: 'sans' | 'mono' | 'rounded' | 'pixel';
+  fontFamily?: 'sans' | 'mono' | 'rounded' | 'pixel' | (string & {});
   color: string;
   align?: 'left' | 'center' | 'right';
   letterSpacing?: number;
@@ -436,12 +565,19 @@ export interface CursorWaypoint {
   click?: boolean;
   drag?: boolean;
   arc?: number;
+  easing?: EasingName;
 }
 
 export interface CursorLayer extends BaseLayer {
   type: 'cursor';
   waypoints: CursorWaypoint[];
-  size?: number;
+  /** Pointer geometry preset ('classic' = macOS-style dark/white, 'modern' = sleek white/cobalt dart) */
+  style?: 'classic' | 'modern';
+  /** Show click ripples & spark bursts (default true) */
+  showRipple?: boolean;
+  /** Pointer orientation offset in degrees applied around the cursor tip (default 0) */
+  pointerAngle?: Animatable<number>;
+  size?: Animatable<number>;
   fill?: string;
   stroke?: string;
   rippleColor?: string;
@@ -792,11 +928,159 @@ export interface StackLayer extends BaseLayer {
   staggerDelay?: number;
 }
 
+export interface GradientStop {
+  offset: number;
+  color: string;
+}
+
+export interface GradientBlob {
+  /** Optional active time window within parent layer (seconds) */
+  from?: number;
+  to?: number;
+  x: Animatable<number>;
+  y: Animatable<number>;
+  /** Isotropic radius in px (fallback for radiusX / radiusY) */
+  radius?: Animatable<number>;
+  /** Optional horizontal semi-axis in px for elliptical horizon/aurora glows */
+  radiusX?: Animatable<number>;
+  /** Optional vertical semi-axis in px for elliptical vertical aurora curtains */
+  radiusY?: Animatable<number>;
+  /** Optional rotation angle in degrees for diagonal volumetric light washes */
+  angle?: Animatable<number>;
+  /** Analytical Gaussian falloff exponent (default 2.0: exp(-2.5 * d^falloff)) */
+  falloff?: number;
+  color: string;
+  opacity?: Animatable<number>;
+  /** Optional HDR emissive multiplier boost for this light lobe (0..4.0, default 0) */
+  emissive?: Animatable<number>;
+  /** Optional per-emitter blend override ('screen' | 'lighter' | 'source-over') */
+  blend?: 'source-over' | 'screen' | 'lighter';
+  driftX?: number;
+  driftY?: number;
+  speed?: number;
+  phase?: number;
+}
+
+export type LightBlob = GradientBlob;
+
+export interface MeshGridKeyframe {
+  t: number;
+  grid: string[][];
+  /** If true, hold the previous keyframe until `t` then snap sharply (ideal for hard scene cuts) */
+  step?: boolean;
+}
+
+export interface GradientLayer extends BaseLayer {
+  type: 'gradient';
+  kind?: 'linear' | 'radial' | 'mesh' | 'shader' | 'bilinear';
+  width: Animatable<number>;
+  height: Animatable<number>;
+  radius?: number;
+  baseColor?: string;
+  /** Optional 4-corner smooth bilinear mesh colors [topLeft, topRight, bottomLeft, bottomRight] */
+  corners?: [string, string, string, string];
+  /** Optional NxM color mesh grid (rows of hex colors) rendered with smooth GPU bilinear interpolation */
+  meshGrid?: string[][];
+  /** Optional target NxM color mesh grid morphed toward via `meshMix` (0..1) */
+  meshGridTo?: string[][];
+  /** Morph progress 0..1 between `meshGrid` and `meshGridTo` */
+  meshMix?: Animatable<number>;
+  /** Optional timeline keyframes of NxM color mesh grids smoothly interpolated across time */
+  meshKeyframes?: MeshGridKeyframe[];
+  angle?: Animatable<number>;
+  cx?: Animatable<number>;
+  cy?: Animatable<number>;
+  innerRadius?: Animatable<number>;
+  outerRadius?: Animatable<number>;
+  stops?: GradientStop[];
+  blobs?: GradientBlob[];
+  blobBlend?: 'source-over' | 'screen' | 'lighter';
+  /** Optional analytical domain-warp turbulence in the WebGPU lighting shader (0..1, default 0) */
+  auroraNoise?: number;
+  /** Analytical warp style ('harmonic' classic sine field | 'curl' 3-octave divergence-free curl-FBM) */
+  auroraStyle?: AuroraStyle;
+  /** Optional directional optical light-leak streak stretching along light lobe axes (0..1, default 0) */
+  lightLeakStreak?: number;
+  /** Spatial frequency scale of analytical aurora turbulence (default 1.0) */
+  auroraScale?: number;
+  /** Animation speed of analytical aurora turbulence (default 0.35) */
+  auroraSpeed?: number;
+  /** Optional animated gradient border stroke */
+  borderWidth?: number;
+  borderColors?: string[];
+  borderAngle?: Animatable<number>;
+  /** Optional outer soft aura glow */
+  glow?: number;
+  glowColor?: string;
+}
+
+export type FieldLayout = 'line' | 'grid' | 'ring' | 'sphere' | 'scatter';
+export type FieldShape = 'pill' | 'bar' | 'circle' | 'square' | 'diamond' | 'ring';
+export type FieldColorAxis = 'x' | 'y' | 'index' | 'depth' | 'amplitude';
+
+export interface FieldLayer extends BaseLayer {
+  type: 'field';
+  layout: FieldLayout;
+  shape?: FieldShape;
+  count?: number;
+  cols?: number;
+  width?: Animatable<number>;
+  height?: Animatable<number>;
+  radius?: Animatable<number>;
+  itemWidth?: number;
+  itemHeight?: number;
+  cornerRadius?: number;
+  colors?: string[];
+  colorAxis?: FieldColorAxis;
+  glow?: number;
+  /** Bright luminous inner core intensity (0..1) inside waveform bars/dots */
+  innerGlow?: number;
+  /** Crisp specular rim highlight intensity (0..1) around bar/pill edges */
+  rimHighlight?: number;
+  /** Progressive optical edge bokeh blur in px toward left/right outer edges */
+  edgeBlur?: Animatable<number>;
+  /** Depth-of-field optical bokeh strength for 3D sphere back/lower hemisphere (0..1.5, default 0.72 for 'ribbon') */
+  depthBokeh?: number;
+  rotX?: Animatable<number>;
+  rotY?: Animatable<number>;
+  rotZ?: Animatable<number>;
+  perspective?: number;
+  depthFade?: number;
+  amplitude?: Animatable<number>;
+  /** Optional deterministic audio-reactive amplitude envelope sampled at envelopeFps (0..1 values) */
+  envelope?: number[];
+  /** Optional deterministic multi-band audio spectrum (array of frames, each an array of 0..1 band energies) */
+  bands?: number[][];
+  /** If true (default when bands[0].length <= 12), mirror bands symmetrically from center; if false, map 0..1 left-to-right */
+  bandsSymmetric?: boolean;
+  /** Sample rate of `envelope` / `bands` array in Hz (default 20) */
+  envelopeFps?: number;
+  /** Scene timestamp corresponding to envelope[0] (default layer.from ?? 0) */
+  envelopeStart?: number;
+  frequency?: number;
+  speed?: number;
+  phase?: number;
+  seed?: number;
+  symmetry?: 'none' | 'center' | 'mirror';
+  minScale?: number;
+  maxScale?: number;
+  displace?: number;
+  meridianGrid?: boolean;
+  /** Sphere rendering style: 'dots' (point lattice) or 'ribbon' (dense volumetric audio orb with organic cavity) */
+  sphereStyle?: 'dots' | 'ribbon';
+  /** Cavity threshold for 'ribbon' sphere style (0..1, default 0.42) */
+  cavity?: number;
+  /** Render standalone 3D sphere fields natively via WebGPU instanced SDF shader (default true on WebGPU) */
+  gpu?: boolean;
+}
+
 export type Layer =
   | GridLayer
   | CardLayer
   | RectLayer
   | CircleLayer
+  | GradientLayer
+  | FieldLayer
   | TextLayer
   | CounterLayer
   | BadgeLayer
@@ -817,6 +1101,17 @@ export type Layer =
   | GroupLayer
   | StackLayer;
 
+export interface FontSource {
+  /** Font family name referenced by `scene.fontFamily`, `TextLayer.fontFamily`, or HTML/CSS */
+  family: string;
+  /** URL (https://, data:, or relative asset path) to a .woff2/.woff/.ttf/.otf font file */
+  src: string;
+  /** Optional CSS font-weight descriptor (e.g. '400', '500', '100 900') */
+  weight?: string;
+  /** Optional CSS font-style descriptor ('normal' | 'italic') */
+  style?: string;
+}
+
 export interface MotionScene {
   id: string;
   title: string;
@@ -826,6 +1121,10 @@ export interface MotionScene {
   fps: number;
   duration: number;
   background: string;
+  /** Optional custom fonts loaded for both Canvas2D TextLayers and inline HTML/SVG layers */
+  fonts?: FontSource[];
+  /** Optional default sans font family applied across TextLayers and HtmlLayers */
+  fontFamily?: string;
   /** Shutter angle in degrees for WebGPU directional motion blur (0 = off, 180 = cinematic) */
   shutterAngle?: number;
   /** WebGPU optical post-processing configuration (single preset, combined presets, + fine controls) */

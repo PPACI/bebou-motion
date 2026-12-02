@@ -25,7 +25,7 @@ export function evalAnimatable(prop: Animatable<number> | undefined, t: number, 
       if (span <= 0) return k1.value;
       const u = (t - k0.t) / span;
       const easing = k1.easing ?? 'easeOutCubic';
-      const e = applyEasing(u, easing, t - k0.t, k1.spring);
+      const e = applyEasing(u, easing, t - k0.t, k1.spring, k1.bezier);
       return lerp(k0.value, k1.value, e);
     }
   }
@@ -53,6 +53,8 @@ interface RawCameraPose {
   dof: number;
   focusX: number;
   focusY: number;
+  focusDistance: number;
+  aperture: number;
 }
 
 function fromKeyframe(k: CameraKeyframe): RawCameraPose {
@@ -67,6 +69,8 @@ function fromKeyframe(k: CameraKeyframe): RawCameraPose {
     dof: k.dof ?? 0,
     focusX: k.focusX ?? 0.5,
     focusY: k.focusY ?? 0.5,
+    focusDistance: k.focusDistance ?? 0,
+    aperture: clamp(k.aperture ?? 0, 0, 1.5),
   };
 }
 
@@ -82,6 +86,8 @@ function lerpCameraPose(a: RawCameraPose, b: RawCameraPose, e: number): RawCamer
     dof: lerp(a.dof, b.dof, e),
     focusX: lerp(a.focusX, b.focusX, e),
     focusY: lerp(a.focusY, b.focusY, e),
+    focusDistance: lerp(a.focusDistance, b.focusDistance, e),
+    aperture: clamp(lerp(a.aperture, b.aperture, e), 0, 1.5),
   };
 }
 
@@ -103,6 +109,8 @@ function evalCameraRaw(
       dof: 0,
       focusX: 0.5,
       focusY: 0.5,
+      focusDistance: 0,
+      aperture: 0,
     };
   }
   if (keyframes.length === 1 || t <= keyframes[0].t) {
@@ -117,7 +125,7 @@ function evalCameraRaw(
       if (span <= 0) return fromKeyframe(k1);
       const u = (t - k0.t) / span;
       const easing = k1.easing ?? 'spring';
-      const e = applyEasing(u, easing, t - k0.t, k1.spring);
+      const e = applyEasing(u, easing, t - k0.t, k1.spring, k1.bezier);
       return lerpCameraPose(fromKeyframe(k0), fromKeyframe(k1), e);
     }
   }
@@ -223,11 +231,15 @@ export function evalCursor(waypoints: CursorWaypoint[], t: number): EvaluatedCur
         const span = b.t - a.t;
         if (span <= 0) return { x: b.x, y: b.y };
         const raw = (time - a.t) / span;
-        // Fast human launch + velvety spring-like deceleration (far less robotic than linear/symmetric ease)
-        const u = b.drag
-          ? applyEasing(raw, 'easeInOutCubic')
-          : applyEasing(raw, 'easeOutQuint');
-        const arc = b.arc !== undefined ? Math.max(b.arc, b.drag ? 0.06 : 0.16) : b.drag ? 0.08 : 0.19;
+        const u = b.easing
+          ? applyEasing(raw, b.easing)
+          : b.drag
+            ? applyEasing(raw, 'easeInOutCubic')
+            : applyEasing(raw, 'easeOutQuint');
+        const arc = b.arc !== undefined ? Math.max(0, b.arc) : b.drag ? 0.08 : 0.19;
+        if (arc <= 1e-4) {
+          return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+        }
         return organicCursorArc(a.x, a.y, b.x, b.y, u, arc);
       }
     }

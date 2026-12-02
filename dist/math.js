@@ -42,17 +42,83 @@ export const SPRING_PRESETS = {
     springBouncy: { stiffness: 240, damping: 16, mass: 1 },
     springGentle: { stiffness: 130, damping: 22, mass: 1.1 },
 };
-export function applyEasing(u, easing = 'easeOutCubic', elapsedSec, springCfg) {
+/**
+ * Evaluates a CSS cubic-bezier(x1, y1, x2, y2) easing curve via Newton-Raphson + bisection fallback.
+ */
+export function solveCubicBezier(u, x1, y1, x2, y2) {
+    const x = clamp(u, 0, 1);
+    if (x <= 0)
+        return 0;
+    if (x >= 1)
+        return 1;
+    const ax = 3 * x1 - 3 * x2 + 1;
+    const bx = 3 * x2 - 6 * x1;
+    const cx = 3 * x1;
+    const sampleX = (t) => ((ax * t + bx) * t + cx) * t;
+    const sampleDerivX = (t) => (3 * ax * t + 2 * bx) * t + cx;
+    let t = x;
+    for (let i = 0; i < 6; i++) {
+        const err = sampleX(t) - x;
+        if (Math.abs(err) < 1e-5)
+            break;
+        const d = sampleDerivX(t);
+        if (Math.abs(d) < 1e-6)
+            break;
+        t = clamp(t - err / d, 0, 1);
+    }
+    // Bisection polish if needed
+    let lo = 0;
+    let hi = 1;
+    if (Math.abs(sampleX(t) - x) > 1e-4) {
+        t = x;
+        for (let i = 0; i < 12; i++) {
+            const mid = (lo + hi) * 0.5;
+            if (sampleX(mid) < x)
+                lo = mid;
+            else
+                hi = mid;
+            t = mid;
+        }
+    }
+    const ay = 3 * y1 - 3 * y2 + 1;
+    const by = 3 * y2 - 6 * y1;
+    const cy = 3 * y1;
+    return ((ay * t + by) * t + cy) * t;
+}
+export function applyEasing(u, easing = 'easeOutCubic', elapsedSec, springCfg, bezier) {
     const t = clamp(u, 0, 1);
+    if (bezier && bezier.length === 4) {
+        return solveCubicBezier(t, bezier[0], bezier[1], bezier[2], bezier[3]);
+    }
     switch (easing) {
         case 'linear':
             return t;
+        case 'easeInQuad':
+            return t * t;
+        case 'easeOutQuad':
+            return 1 - (1 - t) * (1 - t);
+        case 'easeInOutQuad':
+            return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+        case 'easeInCubic':
+            return t * t * t;
         case 'easeOutCubic': {
             const inv = 1 - t;
             return 1 - inv * inv * inv;
         }
         case 'easeInOutCubic':
             return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+        case 'easeInQuart':
+            return t * t * t * t;
+        case 'easeOutQuart': {
+            const inv = 1 - t;
+            return 1 - inv * inv * inv * inv;
+        }
+        case 'easeInOutQuart':
+            return t < 0.5 ? 8 * t * t * t * t : 1 - Math.pow(-2 * t + 2, 4) / 2;
+        case 'easeInQuint':
+            return t * t * t * t * t;
+        case 'easeInExpo':
+            return t === 0 ? 0 : Math.pow(2, 10 * t - 10);
         case 'easeOutExpo':
             return t === 1 ? 1 : 1 - Math.pow(2, -10 * t);
         case 'easeInOutExpo':
@@ -65,6 +131,30 @@ export function applyEasing(u, easing = 'easeOutCubic', elapsedSec, springCfg) {
         }
         case 'easeInOutQuint':
             return t < 0.5 ? 16 * t * t * t * t * t : 1 - Math.pow(-2 * t + 2, 5) / 2;
+        case 'easeInSine':
+            return 1 - Math.cos((t * Math.PI) / 2);
+        case 'easeOutSine':
+            return Math.sin((t * Math.PI) / 2);
+        case 'easeInOutSine':
+            return -(Math.cos(Math.PI * t) - 1) / 2;
+        case 'easeInBack': {
+            const c1 = 1.70158;
+            const c3 = c1 + 1;
+            return c3 * t * t * t - c1 * t * t;
+        }
+        case 'easeOutBack': {
+            const c1 = 1.70158;
+            const c3 = c1 + 1;
+            const d = t - 1;
+            return 1 + c3 * d * d * d + c1 * d * d;
+        }
+        case 'easeInOutBack': {
+            const c1 = 1.70158;
+            const c2 = c1 * 1.525;
+            return t < 0.5
+                ? (Math.pow(2 * t, 2) * ((c2 + 1) * 2 * t - c2)) / 2
+                : (Math.pow(2 * t - 2, 2) * ((c2 + 1) * (t * 2 - 2) + c2) + 2) / 2;
+        }
         case 'minimumJerk':
             // Quintic minimum-jerk profile (zero velocity & acceleration at both ends)
             return t * t * t * (t * (6 * t - 15) + 10);
@@ -77,6 +167,8 @@ export function applyEasing(u, easing = 'easeOutCubic', elapsedSec, springCfg) {
             const sec = elapsedSec !== undefined ? elapsedSec : t * 0.85;
             return solveSpring(sec, cfg);
         }
+        default:
+            return t;
     }
 }
 export function interpolate(input, inRange, outRange, easing = 'linear', springCfg) {

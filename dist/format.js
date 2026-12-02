@@ -30,6 +30,8 @@ export function parseSceneSource(raw, format = 'auto') {
         fps: typeof parsed.fps === 'number' && parsed.fps >= 12 ? parsed.fps : 60,
         duration: parsed.duration,
         background: typeof parsed.background === 'string' ? parsed.background : '#F5F5F7',
+        fonts: Array.isArray(parsed.fonts) ? parsed.fonts : undefined,
+        fontFamily: typeof parsed.fontFamily === 'string' ? parsed.fontFamily : undefined,
         shutterAngle: typeof parsed.shutterAngle === 'number' ? parsed.shutterAngle : 180,
         shader: parsed.shader && typeof parsed.shader === 'object' ? parsed.shader : undefined,
         shaderCues: Array.isArray(parsed.shaderCues) ? parsed.shaderCues : undefined,

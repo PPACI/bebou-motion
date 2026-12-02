@@ -172,7 +172,7 @@ function buildChecksHtml(merged: boolean): string {
     <div class="ck-title">All checks passed</div>
     <div class="ck-list">
       <div class="ck-row"><span>TypeScript strict check</span><span class="ck-ok">✓ 0.4s</span></div>
-      <div class="ck-row"><span>Vitest math &amp; timeline</span><span class="ck-ok">✓ 12/12</span></div>
+      <div class="ck-row"><span>Vitest HDR &amp; timeline</span><span class="ck-ok">✓ 51/51</span></div>
       <div class="ck-row"><span>WebGPU WGSL validation</span><span class="ck-ok">✓ Pass</span></div>
       <div class="ck-row"><span>Cloudflare Workers export</span><span class="ck-ok">✓ Ready</span></div>
     </div>
@@ -182,39 +182,49 @@ function buildChecksHtml(merged: boolean): string {
 }
 
 /**
- * V2 Demo B — Complex GitHub PR Diff + AI Review + Live Benchmark Bento (11.5s @ 60fps).
- * Showcases nested `group` + `stack` auto-layout + complex HTML/CSS diff tables + live counters.
+ * GitHub PR Diff + AI Review + Live Benchmark Bento (11.5s @ 60fps).
+ * Showcases 2.5D depth separation + gentle rack-focus DoF between diff and AI review card,
+ * HDR emissive merge badge confirmation, and GPU velocity motionBlur transitions.
  */
 export function createAiPrReviewScene(): MotionScene {
   return {
     id: 'ai-pr-review',
     title: 'PR Diff & Agent Review (HTML/CSS)',
-    description: 'Complex GitHub-style unified code diff, inline agent comment thread, live KPI counters, and merge flow.',
+    description:
+      'GitHub-style unified code diff with 2.5D Z-depth AI review callout, focal-plane rack-focus, HDR emissive merge confirmation, and GPU motion blur.',
     width: 1280,
     height: 720,
     fps: 60,
     duration: 11.5,
     background: '#F5F5F7',
     shutterAngle: 190,
-    shader: { preset: 'cinema' },
+    shader: {
+      preset: 'cinema',
+      hdr: true,
+      toneMap: 'agx',
+      bloom: 0.18,
+      bloomThreshold: 0.96,
+      bloomRadius: 1.12,
+    },
     camera: [
-      { t: 0.0, x: 640, y: 360, zoom: 1.04, tiltX: 4.5, tiltY: -7.0, focusBlur: 0.35 },
-      { t: 1.15, x: 640, y: 360, zoom: 1.0, tiltX: 0, tiltY: 0, focusBlur: 0.0, easing: 'springGentle' },
-      { t: 2.35, x: 640, y: 360, zoom: 1.0, tiltX: 0, tiltY: 0 },
-      // Zoom into the unified WGSL diff + popping AI review comment
-      { t: 3.1, x: 410, y: 370, zoom: 1.44, easing: 'springGentle' },
-      { t: 5.4, x: 410, y: 370, zoom: 1.44 },
+      { t: 0.0, x: 640, y: 360, zoom: 1.04, tiltX: 4.5, tiltY: -7.0, focusBlur: 0.35, focusDistance: 0, aperture: 0 },
+      { t: 1.15, x: 640, y: 360, zoom: 1.0, tiltX: 0, tiltY: 0, focusBlur: 0.0, focusDistance: 0, aperture: 0, easing: 'springGentle' },
+      { t: 2.35, x: 640, y: 360, zoom: 1.0, tiltX: 0, tiltY: 0, focusDistance: 0, aperture: 0 },
+      // Zoom into unified WGSL diff + rack-focus gently onto elevated 2.5D AI review comment (z=115)
+      { t: 3.1, x: 410, y: 370, zoom: 1.44, focusDistance: 115, aperture: 0.56, easing: 'springGentle' },
+      { t: 5.4, x: 410, y: 370, zoom: 1.44, focusDistance: 115, aperture: 0.56 },
       // Whip-pan across to right column (GPU Bench + Approve & Merge)
-      { t: 6.15, x: 970, y: 400, zoom: 1.32, easing: 'spring' },
-      { t: 8.65, x: 970, y: 400, zoom: 1.32 },
+      { t: 6.15, x: 970, y: 400, zoom: 1.32, focusDistance: 0, aperture: 0.18, easing: 'spring' },
+      { t: 8.65, x: 970, y: 400, zoom: 1.32, focusDistance: 0, aperture: 0.18 },
       // Pull back to full settled merged state
-      { t: 9.4, x: 640, y: 360, zoom: 1.0, easing: 'springGentle' },
-      { t: 11.5, x: 640, y: 360, zoom: 1.0 },
+      { t: 9.4, x: 640, y: 360, zoom: 1.0, focusDistance: 0, aperture: 0, easing: 'springGentle' },
+      { t: 11.5, x: 640, y: 360, zoom: 1.0, focusDistance: 0, aperture: 0 },
     ],
     layers: [
       {
         id: 'dots',
         type: 'grid',
+        z: -95,
         spacing: 28,
         color: '#E2E2E8',
         variant: 'dots',
@@ -227,6 +237,7 @@ export function createAiPrReviewScene(): MotionScene {
         from: 0.05,
         x: 56,
         y: 30,
+        motionBlur: 0.4,
         text: 'Complex HTML/CSS layouts · rendered on GPU',
         fontSize: 24,
         fontWeight: 800,
@@ -241,6 +252,7 @@ export function createAiPrReviewScene(): MotionScene {
         from: 0.25,
         x: 1006,
         y: 30,
+        motionBlur: 0.35,
         text: 'TOML + Inline HTML/CSS',
         fill: '#FFFFFF',
         color: '#2B1A10',
@@ -249,7 +261,7 @@ export function createAiPrReviewScene(): MotionScene {
         fontSize: 12,
       },
 
-      // LEFT COLUMN: Rich HTML/CSS GitHub PR & Unified Diff
+      // LEFT COLUMN: Rich HTML/CSS GitHub PR & Unified Diff (recedes gently during AI review focus)
       {
         id: 'pr-left-open',
         type: 'html',
@@ -257,6 +269,14 @@ export function createAiPrReviewScene(): MotionScene {
         to: 7.75,
         x: 56,
         y: springTo(0.2, 114, 78, { easing: 'springSnappy' }),
+        z: [
+          { t: 0.2, value: 0 },
+          { t: 3.15, value: 0 },
+          { t: 3.55, value: -38, easing: 'springGentle' },
+          { t: 5.4, value: -38 },
+          { t: 6.1, value: 0, easing: 'springGentle' },
+        ],
+        motionBlur: 0.45,
         width: 704,
         height: 590,
         radius: 18,
@@ -280,7 +300,7 @@ export function createAiPrReviewScene(): MotionScene {
         shadow: { color: 'rgba(15, 23, 42, 0.09)', blur: 32, offsetY: 14 },
       },
 
-      // Inline AI Review Comment Card springing over the diff
+      // Inline AI Review Comment Card floating in 2.5D foreground depth above the diff
       {
         id: 'ai-comment',
         type: 'html',
@@ -288,6 +308,17 @@ export function createAiPrReviewScene(): MotionScene {
         to: 11.5,
         x: 108,
         y: springTo(3.25, 488, 466, { easing: 'springSnappy' }),
+        z: [
+          { t: 3.25, value: 65 },
+          { t: 3.65, value: 115, easing: 'springSnappy' },
+          { t: 5.4, value: 115 },
+          { t: 6.2, value: 24, easing: 'springGentle' },
+        ],
+        rotateX: [
+          { t: 3.25, value: 6 },
+          { t: 3.65, value: 0, easing: 'springSnappy' },
+        ],
+        motionBlur: 0.55,
         width: 604,
         height: 108,
         radius: 14,
@@ -297,13 +328,14 @@ export function createAiPrReviewScene(): MotionScene {
         opacity: springTo(3.25, 0, 1, { duration: 0.3 }),
       },
 
-      // RIGHT COLUMN: Nested `stack` auto-layout container (dark KPI bench + checks card)
+      // RIGHT COLUMN: Nested group container (dark KPI bench + checks card)
       {
         id: 'right-column-group',
         type: 'group',
         from: 0.34,
         x: 780,
         y: springTo(0.34, 118, 78, { easing: 'springSnappy' }),
+        motionBlur: 0.45,
         opacity: springTo(0.34, 0, 1, { duration: 0.35 }),
         children: [
           {
@@ -378,6 +410,25 @@ export function createAiPrReviewScene(): MotionScene {
             shadow: { color: 'rgba(15, 23, 42, 0.08)', blur: 26, offsetY: 12 },
           },
         ],
+      },
+      // Crisp HDR emissive check/merge confirmation badge glowing right on approval
+      {
+        id: 'merge-confirmed-badge',
+        type: 'badge',
+        from: 7.72,
+        to: 11.5,
+        x: 992,
+        y: springTo(7.72, 412, 394, { easing: 'springSnappy' }),
+        z: 45,
+        emissive: 0.72,
+        motionBlur: 0.45,
+        text: 'Merged · 51/51 Checks',
+        fill: '#18181B',
+        color: '#FFFFFF',
+        stroke: '#7C3AED',
+        dotColor: '#22C55E',
+        fontSize: 12,
+        opacity: springTo(7.72, 0, 1, { duration: 0.25 }),
       },
 
       // Organic macOS cursor sweeping in to click Approve & Merge

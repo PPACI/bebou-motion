@@ -34,6 +34,7 @@ import { getBuiltInDemos, createDiagramsShowcaseScene } from '../dist/demos/inde
 import { autoChoreographTake } from '../dist/take.js';
 import { resolveSceneTimeRange } from '../dist/timeline.js';
 import { parseShaderPresetSpec } from '../dist/webgpu.js';
+import { runCompare } from './compare.mjs';
 
 const CLI_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = resolve(CLI_DIR, '..');
@@ -51,6 +52,10 @@ const MIME_TYPES = {
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
   '.wav': 'audio/wav',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
 };
 
 function findChrome() {
@@ -340,6 +345,19 @@ async function run() {
     if (!resp.ok) throw new Error('Upload failed: ' + resp.status);
     log('Audio WAV ready!');
     return;
+  }
+
+  if (Array.isArray(scene.fonts) && scene.fonts.length > 0) {
+    scene = {
+      ...scene,
+      fonts: scene.fonts.map((f) => ({
+        ...f,
+        src:
+          f.src.startsWith('data:') || f.src.startsWith('http://') || f.src.startsWith('https://') || f.src.startsWith('/')
+            ? f.src
+            : '/assets/' + encodeURIComponent(f.src),
+      })),
+    };
   }
 
   const images = new Map();
@@ -768,6 +786,7 @@ Usage:
   bebou-motion render  [scene.toml|json] [--demo <id>] [--take <dir>] [--fps 60|120] [--from <sec>] [--to <sec>] [--resolution 720p|1080p|4k] [--shutter 180] [--shader hd2d+crt16|cinema|...] [--audio|--no-audio] [--audio-shader auto|cinema|...] [--audio-engine auto|webgpu|wasm] [--audio-out sfx.wav] [--audio-only] [--out clip.mp4]
   bebou-motion audio   [scene.toml|json] [--demo <id>] [--from <sec>] [--to <sec>] [--shader ...] [--audio-shader auto|cinema|crt16|...] [--audio-engine auto|webgpu|wasm] [--out sfx.wav]
   bebou-motion preview [scene.toml|json] [--demo <id>] [--port 4410]
+  bebou-motion compare <target.mp4> <candidate.mp4> [--from <sec>] [--to <sec>] [--fps 12] [--sheet diff.png] [--bokeh-sheet bokeh.png] [--stack stacked.mp4] [--json report.json]
   bebou-motion demos`);
     return;
   }
@@ -834,6 +853,27 @@ Usage:
       },
     });
     await runPreview(values, positionals);
+    return;
+  }
+
+  if (cmd === 'compare') {
+    const { values, positionals } = parseArgs({
+      args: process.argv.slice(3),
+      allowPositionals: true,
+      options: {
+        from: { type: 'string' },
+        to: { type: 'string' },
+        fps: { type: 'string' },
+        width: { type: 'string' },
+        window: { type: 'string' },
+        worst: { type: 'string' },
+        sheet: { type: 'string' },
+        'bokeh-sheet': { type: 'string' },
+        stack: { type: 'string' },
+        json: { type: 'string' },
+      },
+    });
+    await runCompare(values, positionals);
     return;
   }
 

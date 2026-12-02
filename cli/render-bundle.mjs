@@ -36,17 +36,79 @@ var SPRING_PRESETS = {
   springBouncy: { stiffness: 240, damping: 16, mass: 1 },
   springGentle: { stiffness: 130, damping: 22, mass: 1.1 }
 };
-function applyEasing(u, easing = "easeOutCubic", elapsedSec, springCfg) {
+function solveCubicBezier(u, x1, y1, x2, y2) {
+  const x = clamp(u, 0, 1);
+  if (x <= 0)
+    return 0;
+  if (x >= 1)
+    return 1;
+  const ax = 3 * x1 - 3 * x2 + 1;
+  const bx = 3 * x2 - 6 * x1;
+  const cx = 3 * x1;
+  const sampleX = (t2) => ((ax * t2 + bx) * t2 + cx) * t2;
+  const sampleDerivX = (t2) => (3 * ax * t2 + 2 * bx) * t2 + cx;
+  let t = x;
+  for (let i = 0; i < 6; i++) {
+    const err = sampleX(t) - x;
+    if (Math.abs(err) < 1e-5)
+      break;
+    const d = sampleDerivX(t);
+    if (Math.abs(d) < 1e-6)
+      break;
+    t = clamp(t - err / d, 0, 1);
+  }
+  let lo = 0;
+  let hi = 1;
+  if (Math.abs(sampleX(t) - x) > 1e-4) {
+    t = x;
+    for (let i = 0; i < 12; i++) {
+      const mid = (lo + hi) * 0.5;
+      if (sampleX(mid) < x)
+        lo = mid;
+      else
+        hi = mid;
+      t = mid;
+    }
+  }
+  const ay = 3 * y1 - 3 * y2 + 1;
+  const by = 3 * y2 - 6 * y1;
+  const cy = 3 * y1;
+  return ((ay * t + by) * t + cy) * t;
+}
+function applyEasing(u, easing = "easeOutCubic", elapsedSec, springCfg, bezier) {
   const t = clamp(u, 0, 1);
+  if (bezier && bezier.length === 4) {
+    return solveCubicBezier(t, bezier[0], bezier[1], bezier[2], bezier[3]);
+  }
   switch (easing) {
     case "linear":
       return t;
+    case "easeInQuad":
+      return t * t;
+    case "easeOutQuad":
+      return 1 - (1 - t) * (1 - t);
+    case "easeInOutQuad":
+      return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    case "easeInCubic":
+      return t * t * t;
     case "easeOutCubic": {
       const inv = 1 - t;
       return 1 - inv * inv * inv;
     }
     case "easeInOutCubic":
       return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    case "easeInQuart":
+      return t * t * t * t;
+    case "easeOutQuart": {
+      const inv = 1 - t;
+      return 1 - inv * inv * inv * inv;
+    }
+    case "easeInOutQuart":
+      return t < 0.5 ? 8 * t * t * t * t : 1 - Math.pow(-2 * t + 2, 4) / 2;
+    case "easeInQuint":
+      return t * t * t * t * t;
+    case "easeInExpo":
+      return t === 0 ? 0 : Math.pow(2, 10 * t - 10);
     case "easeOutExpo":
       return t === 1 ? 1 : 1 - Math.pow(2, -10 * t);
     case "easeInOutExpo":
@@ -59,6 +121,28 @@ function applyEasing(u, easing = "easeOutCubic", elapsedSec, springCfg) {
     }
     case "easeInOutQuint":
       return t < 0.5 ? 16 * t * t * t * t * t : 1 - Math.pow(-2 * t + 2, 5) / 2;
+    case "easeInSine":
+      return 1 - Math.cos(t * Math.PI / 2);
+    case "easeOutSine":
+      return Math.sin(t * Math.PI / 2);
+    case "easeInOutSine":
+      return -(Math.cos(Math.PI * t) - 1) / 2;
+    case "easeInBack": {
+      const c1 = 1.70158;
+      const c3 = c1 + 1;
+      return c3 * t * t * t - c1 * t * t;
+    }
+    case "easeOutBack": {
+      const c1 = 1.70158;
+      const c3 = c1 + 1;
+      const d = t - 1;
+      return 1 + c3 * d * d * d + c1 * d * d;
+    }
+    case "easeInOutBack": {
+      const c1 = 1.70158;
+      const c2 = c1 * 1.525;
+      return t < 0.5 ? Math.pow(2 * t, 2) * ((c2 + 1) * 2 * t - c2) / 2 : (Math.pow(2 * t - 2, 2) * ((c2 + 1) * (t * 2 - 2) + c2) + 2) / 2;
+    }
     case "minimumJerk":
       return t * t * t * (t * (6 * t - 15) + 10);
     case "spring":
@@ -69,6 +153,8 @@ function applyEasing(u, easing = "easeOutCubic", elapsedSec, springCfg) {
       const sec = elapsedSec !== void 0 ? elapsedSec : t * 0.85;
       return solveSpring(sec, cfg);
     }
+    default:
+      return t;
   }
 }
 function interpolate(input, inRange, outRange, easing = "linear", springCfg) {
@@ -173,7 +259,7 @@ function evalAnimatable(prop, t, fallback = 0) {
         return k1.value;
       const u = (t - k0.t) / span;
       const easing2 = k1.easing ?? "easeOutCubic";
-      const e = applyEasing(u, easing2, t - k0.t, k1.spring);
+      const e = applyEasing(u, easing2, t - k0.t, k1.spring, k1.bezier);
       return lerp(k0.value, k1.value, e);
     }
   }
@@ -198,7 +284,9 @@ function fromKeyframe(k) {
     focusBlur: k.focusBlur ?? 0,
     dof: k.dof ?? 0,
     focusX: k.focusX ?? 0.5,
-    focusY: k.focusY ?? 0.5
+    focusY: k.focusY ?? 0.5,
+    focusDistance: k.focusDistance ?? 0,
+    aperture: clamp(k.aperture ?? 0, 0, 1.5)
   };
 }
 function lerpCameraPose(a, b, e) {
@@ -212,7 +300,9 @@ function lerpCameraPose(a, b, e) {
     focusBlur: lerp(a.focusBlur, b.focusBlur, e),
     dof: lerp(a.dof, b.dof, e),
     focusX: lerp(a.focusX, b.focusX, e),
-    focusY: lerp(a.focusY, b.focusY, e)
+    focusY: lerp(a.focusY, b.focusY, e),
+    focusDistance: lerp(a.focusDistance, b.focusDistance, e),
+    aperture: clamp(lerp(a.aperture, b.aperture, e), 0, 1.5)
   };
 }
 function evalCameraRaw(keyframes, t, defaultX, defaultY) {
@@ -227,7 +317,9 @@ function evalCameraRaw(keyframes, t, defaultX, defaultY) {
       focusBlur: 0,
       dof: 0,
       focusX: 0.5,
-      focusY: 0.5
+      focusY: 0.5,
+      focusDistance: 0,
+      aperture: 0
     };
   }
   if (keyframes.length === 1 || t <= keyframes[0].t) {
@@ -242,7 +334,7 @@ function evalCameraRaw(keyframes, t, defaultX, defaultY) {
         return fromKeyframe(k1);
       const u = (t - k0.t) / span;
       const easing2 = k1.easing ?? "spring";
-      const e = applyEasing(u, easing2, t - k0.t, k1.spring);
+      const e = applyEasing(u, easing2, t - k0.t, k1.spring, k1.bezier);
       return lerpCameraPose(fromKeyframe(k0), fromKeyframe(k1), e);
     }
   }
@@ -317,8 +409,11 @@ function evalCursor(waypoints, t) {
         if (span <= 0)
           return { x: b.x, y: b.y };
         const raw = (time - a.t) / span;
-        const u = b.drag ? applyEasing(raw, "easeInOutCubic") : applyEasing(raw, "easeOutQuint");
-        const arc = b.arc !== void 0 ? Math.max(b.arc, b.drag ? 0.06 : 0.16) : b.drag ? 0.08 : 0.19;
+        const u = b.easing ? applyEasing(raw, b.easing) : b.drag ? applyEasing(raw, "easeInOutCubic") : applyEasing(raw, "easeOutQuint");
+        const arc = b.arc !== void 0 ? Math.max(0, b.arc) : b.drag ? 0.08 : 0.19;
+        if (arc <= 1e-4) {
+          return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u };
+        }
         return organicCursorArc(a.x, a.y, b.x, b.y, u, arc);
       }
     }
@@ -1362,6 +1457,8 @@ function parseSceneSource(raw, format = "auto") {
     fps: typeof parsed.fps === "number" && parsed.fps >= 12 ? parsed.fps : 60,
     duration: parsed.duration,
     background: typeof parsed.background === "string" ? parsed.background : "#F5F5F7",
+    fonts: Array.isArray(parsed.fonts) ? parsed.fonts : void 0,
+    fontFamily: typeof parsed.fontFamily === "string" ? parsed.fontFamily : void 0,
     shutterAngle: typeof parsed.shutterAngle === "number" ? parsed.shutterAngle : 180,
     shader: parsed.shader && typeof parsed.shader === "object" ? parsed.shader : void 0,
     shaderCues: Array.isArray(parsed.shaderCues) ? parsed.shaderCues : void 0,
@@ -1377,18 +1474,91 @@ function stringifySceneToml(scene) {
 }
 
 // dist/htmlRaster.js
+var DEFAULT_FONT_STACK = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif';
 var BASE_HTML_CSS = `
 *, *::before, *::after { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; background: transparent; }
 .bm-root {
   width: 100%;
   height: 100%;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+  font-family: ${DEFAULT_FONT_STACK};
   -webkit-font-smoothing: antialiased;
   font-variant-numeric: tabular-nums;
   color: #18181B;
 }
 `;
+var loadedFontCache = /* @__PURE__ */ new Map();
+function arrayBufferToBase64(buf) {
+  const bytes2 = new Uint8Array(buf);
+  let bin = "";
+  const chunk = 32768;
+  for (let i = 0; i < bytes2.length; i += chunk) {
+    bin += String.fromCharCode(...bytes2.subarray(i, Math.min(bytes2.length, i + chunk)));
+  }
+  return btoa(bin);
+}
+function guessFontFormat(src) {
+  const lower = src.toLowerCase();
+  if (lower.includes(".woff2") || lower.startsWith("data:font/woff2")) {
+    return { mime: "font/woff2", format: "woff2" };
+  }
+  if (lower.includes(".woff") || lower.startsWith("data:font/woff")) {
+    return { mime: "font/woff", format: "woff" };
+  }
+  if (lower.includes(".otf") || lower.startsWith("data:font/otf")) {
+    return { mime: "font/otf", format: "opentype" };
+  }
+  return { mime: "font/ttf", format: "truetype" };
+}
+async function prepareSceneFonts(scene) {
+  if (!scene.fonts || scene.fonts.length === 0 || typeof document === "undefined" || typeof fetch === "undefined") {
+    return "";
+  }
+  const cssBlocks = [];
+  for (const font of scene.fonts) {
+    if (!font.family || !font.src)
+      continue;
+    const cacheKey = `${font.family}|${font.weight ?? ""}|${font.style ?? ""}|${font.src}`;
+    const cached = loadedFontCache.get(cacheKey);
+    if (cached !== void 0) {
+      if (cached)
+        cssBlocks.push(cached);
+      continue;
+    }
+    try {
+      const resp = await fetch(font.src);
+      if (!resp.ok) {
+        loadedFontCache.set(cacheKey, "");
+        continue;
+      }
+      const buf = await resp.arrayBuffer();
+      const { mime, format } = guessFontFormat(font.src);
+      if (typeof FontFace !== "undefined") {
+        const face = new FontFace(font.family, buf, {
+          weight: font.weight ?? "100 900",
+          style: font.style ?? "normal"
+        });
+        await face.load();
+        document.fonts.add(face);
+      }
+      const b64 = arrayBufferToBase64(buf);
+      const css = `@font-face {
+  font-family: '${font.family.replace(/'/g, "\\'")}';
+  font-style: ${font.style ?? "normal"};
+  font-weight: ${font.weight ?? "100 900"};
+  src: url('data:${mime};base64,${b64}') format('${format}');
+}`;
+      loadedFontCache.set(cacheKey, css);
+      cssBlocks.push(css);
+    } catch {
+      loadedFontCache.set(cacheKey, "");
+    }
+  }
+  if (document.fonts && "ready" in document.fonts) {
+    await document.fonts.ready;
+  }
+  return cssBlocks.join("\n");
+}
 function fnv1a32(str) {
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) {
@@ -1410,10 +1580,75 @@ function gpuParticleHtmlCacheKey(layerId, target) {
   const hash = fnv1a32(`${html}\0${css}`);
   return `__gpup_html__:${layerId}:${w}x${h}@${dpr}:${hash}`;
 }
-function collectHtmlRasterItems(layers, out = []) {
+var MAX_HTML_TEXTURE_DIM = 4096;
+function peakAnimatableAbs(prop, fallback) {
+  if (prop === void 0)
+    return Math.abs(fallback);
+  if (typeof prop === "number")
+    return Number.isFinite(prop) ? Math.abs(prop) : Math.abs(fallback);
+  if (prop.length === 0)
+    return Math.abs(fallback);
+  let peak = 0;
+  for (let i = 0; i < prop.length; i++) {
+    const v = Math.abs(prop[i].value);
+    if (Number.isFinite(v) && v > peak)
+      peak = v;
+  }
+  return peak > 0 ? peak : Math.abs(fallback);
+}
+function peakAnimatableSigned(prop, fallback) {
+  if (prop === void 0)
+    return fallback;
+  if (typeof prop === "number")
+    return Number.isFinite(prop) ? prop : fallback;
+  if (prop.length === 0)
+    return fallback;
+  let peak = prop[0].value;
+  for (let i = 1; i < prop.length; i++) {
+    const v = prop[i].value;
+    if (Number.isFinite(v) && v > peak)
+      peak = v;
+  }
+  return Number.isFinite(peak) ? peak : fallback;
+}
+function peakLayerScaleFactor(layer) {
+  const s = peakAnimatableAbs(layer.scale, 1);
+  const sx = layer.scaleX !== void 0 ? peakAnimatableAbs(layer.scaleX, 1) : s;
+  const sy = layer.scaleY !== void 0 ? peakAnimatableAbs(layer.scaleY, 1) : s;
+  const peakZ = peakAnimatableSigned(layer.z, 0);
+  const persp = Math.max(200, layer.perspective ?? 1200);
+  const zBoost = peakZ > 0 ? persp / Math.max(200, persp - peakZ) : 1;
+  return Math.max(0.1, Math.max(sx, sy) * zBoost);
+}
+function peakSceneCameraZoom(scene) {
+  const kfs = scene.camera;
+  if (!kfs || kfs.length === 0)
+    return 1;
+  let peak = 1;
+  for (let i = 0; i < kfs.length; i++) {
+    const z = kfs[i].zoom;
+    if (Number.isFinite(z) && z > peak)
+      peak = z;
+  }
+  return peak;
+}
+function computeHtmlPeakDpr(scene, layer, ancestorPeakScale = 1, minDpr) {
+  const maxDim = Math.max(1, Math.round(layer.width), Math.round(layer.height));
+  const maxSafeDpr = Math.max(1, MAX_HTML_TEXTURE_DIM / maxDim);
+  if (layer.dpr !== void 0 && Number.isFinite(layer.dpr)) {
+    const pinned = clamp(layer.dpr, 1, 4);
+    return Math.max(1, Math.min(pinned, maxSafeDpr));
+  }
+  const camPeak = layer.fixed ? 1 : peakSceneCameraZoom(scene);
+  const peakScale = peakLayerScaleFactor(layer) * Math.max(0.1, ancestorPeakScale) * camPeak;
+  const baseDpr = clamp(Math.max(2, minDpr ?? 2), 2, 4);
+  const dynamicDpr = clamp(Math.ceil(peakScale * baseDpr), baseDpr, 4);
+  return Math.max(1, Math.min(dynamicDpr, maxSafeDpr));
+}
+function collectHtmlRasterItems(layers, ancestorPeakScale = 1, out = []) {
   for (const layer of layers) {
     if (layer.type === "html") {
-      out.push({ key: htmlLayerCacheKey(layer), layer });
+      out.push({ key: htmlLayerCacheKey(layer), layer, ancestorPeakScale });
     } else if (layer.type === "gpuParticles") {
       const gp = layer;
       const targets = gp.targets ?? [];
@@ -1433,23 +1668,33 @@ function collectHtmlRasterItems(layers, out = []) {
               width: w,
               height: h,
               dpr
-            }
+            },
+            ancestorPeakScale: 1,
+            pinnedDpr: dpr
           });
         }
       }
     } else if (layer.type === "group" || layer.type === "stack") {
-      collectHtmlRasterItems(layer.children, out);
+      const nextScale = ancestorPeakScale * peakLayerScaleFactor(layer);
+      collectHtmlRasterItems(layer.children, nextScale, out);
     }
   }
   return out;
 }
-async function rasterizeHtmlLayer(layer, minDpr) {
-  const dpr = Math.min(4, Math.max(1, layer.dpr ?? 2, minDpr ?? 0));
+async function rasterizeHtmlLayer(layer, minDpr, extraCss = "", defaultFontFamily) {
   const w = Math.max(1, Math.round(layer.width));
   const h = Math.max(1, Math.round(layer.height));
-  const css = `${BASE_HTML_CSS}
+  const maxSafeDpr = Math.max(1, MAX_HTML_TEXTURE_DIM / Math.max(w, h));
+  const desiredDpr = layer.dpr !== void 0 && Number.isFinite(layer.dpr) ? clamp(layer.dpr, 1, 4) : clamp(Math.max(2, minDpr ?? 2), 1, 4);
+  const dpr = Math.max(1, Math.min(maxSafeDpr, desiredDpr));
+  const outW = Math.min(MAX_HTML_TEXTURE_DIM, Math.max(1, Math.round(w * dpr)));
+  const outH = Math.min(MAX_HTML_TEXTURE_DIM, Math.max(1, Math.round(h * dpr)));
+  const fontOverride = defaultFontFamily ? `.bm-root { font-family: ${defaultFontFamily}, ${DEFAULT_FONT_STACK}; }` : "";
+  const css = `${extraCss}
+${BASE_HTML_CSS}
+${fontOverride}
 ${layer.css ?? ""}`.replaceAll("]]>", "]]]]><![CDATA[>");
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w * dpr}" height="${h * dpr}" viewBox="0 0 ${w} ${h}">
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${outW}" height="${outH}" viewBox="0 0 ${w} ${h}">
   <foreignObject x="0" y="0" width="${w}" height="${h}">
     <div xmlns="http://www.w3.org/1999/xhtml" class="bm-root">
       <style><![CDATA[${css}]]></style>
@@ -1462,8 +1707,8 @@ ${layer.css ?? ""}`.replaceAll("]]>", "]]]]><![CDATA[>");
   img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   await img.decode();
   const canvas = document.createElement("canvas");
-  canvas.width = Math.round(w * dpr);
-  canvas.height = Math.round(h * dpr);
+  canvas.width = outW;
+  canvas.height = outH;
   const ctx = canvas.getContext("2d");
   if (ctx) {
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
@@ -1482,24 +1727,28 @@ async function prepareSceneHtmlAssets(scene, assets, options) {
   if (typeof document === "undefined" || typeof Image === "undefined") {
     return resolved;
   }
+  const fontCss = await prepareSceneFonts(scene);
   const minDpr = options?.minDpr;
   const htmlItems = collectHtmlRasterItems(scene.layers);
   const unique = /* @__PURE__ */ new Map();
   for (const item of htmlItems) {
     const l = item.layer;
     const key = item.key;
-    const targetDpr = Math.min(4, Math.max(1, l.dpr ?? 2, minDpr ?? 0));
-    const minNeededW = Math.round(Math.max(1, Math.round(l.width)) * targetDpr) - 2;
+    const targetDpr = item.pinnedDpr !== void 0 ? item.pinnedDpr : computeHtmlPeakDpr(scene, l, item.ancestorPeakScale, minDpr);
+    const minNeededW = Math.min(MAX_HTML_TEXTURE_DIM, Math.round(Math.max(1, Math.round(l.width)) * targetDpr)) - 2;
     const existing = resolved.images.get(key);
     const existingW = existing && "width" in existing ? existing.width : 0;
-    if ((!existing || existingW < minNeededW) && !unique.has(key)) {
-      unique.set(key, l);
+    const queued = unique.get(key);
+    if (!existing || existingW < minNeededW) {
+      if (!queued || targetDpr > queued.targetDpr) {
+        unique.set(key, { layer: l, targetDpr });
+      }
     }
   }
   if (unique.size === 0)
     return resolved;
   const entries = [...unique.entries()];
-  const bitmaps = await Promise.all(entries.map(([, l]) => rasterizeHtmlLayer(l, minDpr)));
+  const bitmaps = await Promise.all(entries.map(([, entry]) => rasterizeHtmlLayer(entry.layer, entry.targetDpr, fontCss, scene.fontFamily)));
   for (let i = 0; i < entries.length; i++) {
     const key = entries[i][0];
     const prev = resolved.images.get(key);
@@ -2084,6 +2333,11 @@ function drawPixelBitmapText(ctx, text, x, y, fontSize, color, align = "left", b
 }
 
 // dist/webgpu.js
+var TONE_MAP_INDEX = {
+  none: 0,
+  agx: 1,
+  aces: 2
+};
 var BOKEH_SHAPE_INDEX = {
   circle: 0,
   hex: 1,
@@ -2110,6 +2364,10 @@ var HALATION_TINT_INDEX = {
   vermilion: 3
 };
 var ZERO_STYLE = {
+  hdr: true,
+  toneMap: "agx",
+  bloomThreshold: 0.94,
+  bloomRadius: 1,
   pixelSize: 0,
   pixelColors: 10,
   pixelDither: 0,
@@ -2519,6 +2777,10 @@ function mergePresetNonDestructive(acc, next) {
   const accHasPixel = acc.pixelSize > 0;
   return {
     preset: acc.preset,
+    hdr: acc.hdr && next.hdr,
+    toneMap: next.toneMap !== "agx" ? next.toneMap : acc.toneMap,
+    bloomThreshold: Math.min(acc.bloomThreshold, next.bloomThreshold),
+    bloomRadius: Math.max(acc.bloomRadius, next.bloomRadius),
     bokehShape: next.bokehShape !== "circle" ? next.bokehShape : acc.bokehShape,
     chromatic: Math.max(acc.chromatic, next.chromatic),
     dof: Math.max(acc.dof, next.dof),
@@ -2561,9 +2823,14 @@ function resolveShaderPreset(cfg) {
   for (let i = 1; i < presets.length; i++) {
     b = mergePresetNonDestructive(b, SHADER_PRESET_BASE[presets[i]]);
   }
+  const hdr = cfg?.hdr ?? b.hdr;
   return {
     preset: presets[0],
     presets,
+    hdr,
+    toneMap: cfg?.toneMap ?? (hdr ? b.toneMap : "none"),
+    bloomThreshold: cfg?.bloomThreshold ?? b.bloomThreshold,
+    bloomRadius: cfg?.bloomRadius ?? b.bloomRadius,
     bokehShape: cfg?.bokehShape ?? b.bokehShape,
     chromatic: cfg?.chromatic ?? b.chromatic,
     dof: cfg?.dof ?? b.dof,
@@ -2600,6 +2867,10 @@ function interpolateResolvedShader(a, b, alpha) {
   return {
     preset: useB ? b.preset : a.preset,
     presets: useB ? b.presets : a.presets,
+    hdr: useB ? b.hdr : a.hdr,
+    toneMap: useB ? b.toneMap : a.toneMap,
+    bloomThreshold: mixNum(a.bloomThreshold, b.bloomThreshold, t),
+    bloomRadius: mixNum(a.bloomRadius, b.bloomRadius, t),
     bokehShape: useB ? b.bokehShape : a.bokehShape,
     chromatic: mixNum(a.chromatic, b.chromatic, t),
     dof: mixNum(a.dof, b.dof, t),
@@ -2693,26 +2964,91 @@ function parseHexRgb01(hex) {
   }
   return [0.96, 0.96, 0.97];
 }
+function srgbChannelToLinear(c) {
+  const x = Math.max(0, Math.min(1, c));
+  return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+}
+function linearChannelToSrgb(c) {
+  const x = Math.max(0, Math.min(1, c));
+  return x <= 31308e-7 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
+}
+function perceptualLinearAlpha(rSrgb, gSrgb, bSrgb, a) {
+  const alpha = Math.max(0, Math.min(1, a));
+  const l = 0.2126 * Math.max(0, Math.min(1, rSrgb)) + 0.7152 * Math.max(0, Math.min(1, gSrgb)) + 0.0722 * Math.max(0, Math.min(1, bSrgb));
+  const aDark = 1 - srgbChannelToLinear(1 - alpha);
+  const aLight = srgbChannelToLinear(alpha);
+  return aDark + (aLight - aDark) * l;
+}
+function applyMidtonePreservingToneMap(r, g, b, mode = "agx") {
+  const cr = Math.max(0, r);
+  const cg = Math.max(0, g);
+  const cb = Math.max(0, b);
+  const maxC = Math.max(cr, cg, cb);
+  if (mode === "none" || maxC <= 1) {
+    return [Math.min(1, cr), Math.min(1, cg), Math.min(1, cb)];
+  }
+  const excess = maxC - 1;
+  const nr = cr / maxC;
+  const ng = cg / maxC;
+  const nb = cb / maxC;
+  if (mode === "agx") {
+    const rr2 = 0.84247906 * cr + 0.0784336 * cg + 0.07922375 * cb;
+    const rg2 = 0.04232824 * cr + 0.87846864 * cg + 0.07916613 * cb;
+    const rb2 = 0.04237565 * cr + 0.0784336 * cg + 0.87914297 * cb;
+    const rMax2 = Math.max(rr2, rg2, rb2, 1e-5);
+    const insetBlend2 = 1 - Math.exp(-excess * 0.72);
+    const hr2 = nr + (rr2 / rMax2 - nr) * insetBlend2;
+    const hg2 = ng + (rg2 / rMax2 - ng) * insetBlend2;
+    const hb2 = nb + (rb2 / rMax2 - nb) * insetBlend2;
+    const whiteMix2 = 1 - Math.exp(-excess * 0.44);
+    return [
+      Math.min(1, Math.max(0, hr2 + (1 - hr2) * whiteMix2)),
+      Math.min(1, Math.max(0, hg2 + (1 - hg2) * whiteMix2)),
+      Math.min(1, Math.max(0, hb2 + (1 - hb2) * whiteMix2))
+    ];
+  }
+  const rr = 0.79 * cr + 0.155 * cg + 0.055 * cb;
+  const rg = 0.07 * cr + 0.845 * cg + 0.085 * cb;
+  const rb = 0.045 * cr + 0.115 * cg + 0.84 * cb;
+  const rMax = Math.max(rr, rg, rb, 1e-5);
+  const insetBlend = 1 - Math.exp(-excess * 0.88);
+  const hr = nr + (rr / rMax - nr) * insetBlend;
+  const hg = ng + (rg / rMax - ng) * insetBlend;
+  const hb = nb + (rb / rMax - nb) * insetBlend;
+  const whiteMix = 1 - 1 / (1 + excess * 0.62);
+  const tWarm = Math.max(0, Math.min(1, (excess - 2.5) / 4.5));
+  const smWarm = tWarm * tWarm * (3 - 2 * tWarm);
+  const pr = 1;
+  const pg = 0.992 + (1 - 0.992) * smWarm;
+  const pb = 0.976 + (1 - 0.976) * smWarm;
+  return [
+    Math.min(1, Math.max(0, hr + (pr - hr) * whiteMix)),
+    Math.min(1, Math.max(0, hg + (pg - hg) * whiteMix)),
+    Math.min(1, Math.max(0, hb + (pb - hb) * whiteMix))
+  ];
+}
 var OPTICAL_WGSL = (
   /* wgsl */
   `
 struct Uniforms {
-  u0: vec4<f32>, // blurX, blurY, blurZoom, blurRot
-  u1: vec4<f32>, // tiltX, tiltY, focusBlur, dof
-  u2: vec4<f32>, // focusX, focusY, chromatic, vignette
-  u3: vec4<f32>, // clarity, specular, frameIndex, aspect
-  u4: vec4<f32>, // bgR, bgG, bgB, bokehShape
-  u5: vec4<f32>, // texelW, texelH, bloom, grain
-  u6: vec4<f32>, // lensDistortion, scanlines, gradeMode, pixelSize
-  u7: vec4<f32>, // pixelColors, pixelDither, pixelPalette, pixelOutline
-  u8: vec4<f32>, // animeInk, animeBands, animeHalation, animeVibrance
-  u9: vec4<f32>, // godRays, crtMask, shadowInk, halationTint
+  u0: vec4<f32>,  // blurX, blurY, blurZoom, blurRot
+  u1: vec4<f32>,  // tiltX, tiltY, focusBlur, dof
+  u2: vec4<f32>,  // focusX, focusY, chromatic, vignette
+  u3: vec4<f32>,  // clarity, specular, frameIndex, aspect
+  u4: vec4<f32>,  // bgR, bgG, bgB, bokehShape
+  u5: vec4<f32>,  // texelW, texelH, bloom, grain
+  u6: vec4<f32>,  // lensDistortion, scanlines, gradeMode, pixelSize
+  u7: vec4<f32>,  // pixelColors, pixelDither, pixelPalette, pixelOutline
+  u8: vec4<f32>,  // animeInk, animeBands, animeHalation, animeVibrance
+  u9: vec4<f32>,  // godRays, crtMask, shadowInk, halationTint
+  u10: vec4<f32>, // hdrMode, toneMapMode, bloomThreshold, bloomRadius
 };
 
 @group(0) @binding(0) var samp: sampler;
 @group(0) @binding(1) var srcTex: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> u: Uniforms;
 @group(0) @binding(3) var hudTex: texture_2d<f32>;
+@group(0) @binding(4) var bloomTex: texture_2d<f32>;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -2731,6 +3067,72 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
   out.pos = vec4<f32>(p, 0.0, 1.0);
   out.uv = vec2<f32>((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
   return out;
+}
+
+fn linearToSrgbOpt(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  let lo = x * 12.92;
+  let hi = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+  return select(lo, hi, x > vec3<f32>(0.0031308));
+}
+
+// Midtone-preserving AgX / ACES HDR highlight rolloff:
+// - Strictly preserves SDR colors & pure white #FFFFFF (max <= 1.0) without graying light-mode UI
+// - Smoothly desaturates >1.0 HDR peaks toward incandescent white with vivid colored skirts
+fn applyHighlightToneMap(colIn: vec3<f32>, mode: f32) -> vec3<f32> {
+  let col = max(colIn, vec3<f32>(0.0));
+  let maxC = max(col.r, max(col.g, col.b));
+  if (mode < 0.5 || maxC <= 1.0) {
+    return clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+
+  let excess = maxC - 1.0;
+  let normCol = col / maxC;
+
+  if (mode < 1.5) {
+    // AgX inset chromaticity rotation + smooth path-to-white
+    let agxInset = mat3x3<f32>(
+      vec3<f32>(0.84247906, 0.04232824, 0.04237565),
+      vec3<f32>(0.07843360, 0.87846864, 0.07843360),
+      vec3<f32>(0.07922375, 0.07916613, 0.87914297)
+    );
+    let rotRaw = agxInset * col;
+    let rotMax = max(rotRaw.r, max(rotRaw.g, rotRaw.b));
+    let rotNorm = rotRaw / max(rotMax, 1e-5);
+    let insetBlend = 1.0 - exp(-excess * 0.72);
+    let huePath = mix(normCol, rotNorm, insetBlend);
+    let whiteMix = 1.0 - exp(-excess * 0.44);
+    return clamp(mix(huePath, vec3<f32>(1.0, 1.0, 1.0), whiteMix), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+
+  // ACES AP1-inspired chromaticity path-to-white
+  let acesInset = mat3x3<f32>(
+    vec3<f32>(0.790, 0.070, 0.045),
+    vec3<f32>(0.155, 0.845, 0.115),
+    vec3<f32>(0.055, 0.085, 0.840)
+  );
+  let rotRaw = acesInset * col;
+  let rotMax = max(rotRaw.r, max(rotRaw.g, rotRaw.b));
+  let rotNorm = rotRaw / max(rotMax, 1e-5);
+  let insetBlend = 1.0 - exp(-excess * 0.88);
+  let huePath = mix(normCol, rotNorm, insetBlend);
+  let whiteMix = 1.0 - 1.0 / (1.0 + excess * 0.62);
+  let warmPeak = vec3<f32>(1.0, 0.992, 0.976);
+  let peakTarget = mix(warmPeak, vec3<f32>(1.0), smoothstep(2.5, 7.0, excess));
+  return clamp(mix(huePath, peakTarget, whiteMix), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn encodeStageToSrgb(col: vec3<f32>) -> vec3<f32> {
+  if (u.u10.x > 0.5) {
+    let mapped = applyHighlightToneMap(col, u.u10.y);
+    return linearToSrgbOpt(mapped);
+  }
+  return clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn sampleSrcSrgb(uv: vec2<f32>) -> vec3<f32> {
+  let raw = textureSampleLevel(srcTex, samp, uv, 0.0).rgb;
+  return encodeStageToSrgb(raw);
 }
 
 fn ign(px: vec2<f32>, frame: f32) -> f32 {
@@ -2828,16 +3230,6 @@ fn bokehTapOffset(k: i32, radius: f32, baseAngle: f32, shape: f32, aspect: f32) 
   return vec2<f32>(cos(theta), sin(theta)) * (rNorm * radius) * aspectScale;
 }
 
-fn highlightEnergy(c: vec3<f32>) -> vec3<f32> {
-  let lum = dot(c, vec3<f32>(0.299, 0.587, 0.114));
-  let maxC = max(c.r, max(c.g, c.b));
-  let minC = min(c.r, min(c.g, c.b));
-  let sat = maxC - minC;
-  let accentGlow = sat * smoothstep(0.32, 0.82, maxC) * 0.9;
-  let specGlow = smoothstep(0.76, 1.0, lum) * (0.45 + sat * 0.55);
-  return c * (accentGlow + specGlow);
-}
-
 // Graphic-novel & dark-gothic black ink shadow crushing (Underworld Ink / Gothic 16-bit / Manhwa)
 fn applyShadowInk(col: vec3<f32>, strength: f32) -> vec3<f32> {
   if (strength < 0.01) { return col; }
@@ -2851,7 +3243,7 @@ fn applyShadowInk(col: vec3<f32>, strength: f32) -> vec3<f32> {
 }
 
 // Screen-space volumetric diagonal god rays with organic time-animated sweep & shimmer (6-tap IGN \u2014 4K 120Hz optimized)
-fn applyGodRays(col: vec3<f32>, uv: vec2<f32>, noise: f32, amount: f32) -> vec3<f32> {
+fn applyGodRays(col: vec3<f32>, uv: vec2<f32>, noise: f32, amount: f32, isLinear: bool) -> vec3<f32> {
   if (amount < 0.01) { return col; }
   let tSec = u.u3.z / 60.0;
   let sweep = sin(tSec * 0.52) * 0.075 + cos(tSec * 0.27) * 0.03;
@@ -2865,9 +3257,10 @@ fn applyGodRays(col: vec3<f32>, uv: vec2<f32>, noise: f32, amount: f32) -> vec3<
   for (var s: i32 = 0; s < 6; s = s + 1) {
     curUv = curUv - delta;
     let clamped = clamp(curUv, vec2<f32>(0.0005), vec2<f32>(0.9995));
-    let sampCol = textureSampleLevel(srcTex, samp, clamped, 0.0).rgb;
-    let l = dot(sampCol, vec3<f32>(0.299, 0.587, 0.114));
-    let bright = smoothstep(0.54, 0.95, l);
+    let rawSamp = textureSampleLevel(srcTex, samp, clamped, 0.0).rgb;
+    let sampCol = select(encodeStageToSrgb(rawSamp), max(rawSamp, vec3<f32>(0.0)), isLinear);
+    let l = dot(sampCol, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let bright = select(smoothstep(0.54, 0.95, l), smoothstep(0.32, 0.95, l), isLinear);
     rays = rays + sampCol * bright * decay;
     decay = decay * 0.78;
   }
@@ -2877,7 +3270,8 @@ fn applyGodRays(col: vec3<f32>, uv: vec2<f32>, noise: f32, amount: f32) -> vec3<
   let shaftWave = 0.84 + 0.16 * sin(rayAngle * 13.0 + tSec * 0.9) * cos(length(toOrigin) * 6.5 - tSec * 1.15);
   let rayTint = select(vec3<f32>(1.16, 0.98, 0.74), vec3<f32>(1.08, 0.84, 0.68), u.u9.w > 2.5);
   let falloff = clamp(1.16 - length(toOrigin) * 0.72, 0.22, 1.0);
-  return clamp(col + (rays / 6.0) * rayTint * amount * 0.72 * falloff * shaftWave, vec3<f32>(0.0), vec3<f32>(1.0));
+  let added = col + (rays / 6.0) * rayTint * amount * 0.72 * falloff * shaftWave;
+  return select(clamp(added, vec3<f32>(0.0), vec3<f32>(1.0)), max(added, vec3<f32>(0.0)), isLinear);
 }
 
 fn samplePixelGridCore(uv: vec2<f32>) -> vec3<f32> {
@@ -2895,7 +3289,7 @@ fn samplePixelGridCore(uv: vec2<f32>) -> vec3<f32> {
   let cellUv = (cell + vec2<f32>(0.5)) / grid;
   let stepUv = vec2<f32>(1.0) / grid;
 
-  let raw = textureSampleLevel(srcTex, samp, clamp(cellUv, vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let raw = sampleSrcSrgb(clamp(cellUv, vec2<f32>(0.0005), vec2<f32>(0.9995)));
   let b = bayer4(cell) * ditherAmt;
 
   var col = raw;
@@ -2913,10 +3307,10 @@ fn samplePixelGridCore(uv: vec2<f32>) -> vec3<f32> {
   }
 
   if (outlineAmt > 0.01) {
-    let cL = textureSampleLevel(srcTex, samp, clamp(cellUv + vec2<f32>(-stepUv.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-    let cR = textureSampleLevel(srcTex, samp, clamp(cellUv + vec2<f32>( stepUv.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-    let cU = textureSampleLevel(srcTex, samp, clamp(cellUv + vec2<f32>(0.0, -stepUv.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-    let cD = textureSampleLevel(srcTex, samp, clamp(cellUv + vec2<f32>(0.0,  stepUv.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let cL = sampleSrcSrgb(clamp(cellUv + vec2<f32>(-stepUv.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)));
+    let cR = sampleSrcSrgb(clamp(cellUv + vec2<f32>( stepUv.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)));
+    let cU = sampleSrcSrgb(clamp(cellUv + vec2<f32>(0.0, -stepUv.y), vec2<f32>(0.0), vec2<f32>(1.0)));
+    let cD = sampleSrcSrgb(clamp(cellUv + vec2<f32>(0.0,  stepUv.y), vec2<f32>(0.0), vec2<f32>(1.0)));
     let diff = max(max(length(raw - cL), length(raw - cR)), max(length(raw - cU), length(raw - cD)));
     let lCenter = dot(raw, vec3<f32>(0.299, 0.587, 0.114));
     let lNbr = min(min(dot(cL, vec3<f32>(0.299, 0.587, 0.114)), dot(cR, vec3<f32>(0.299, 0.587, 0.114))),
@@ -2969,7 +3363,7 @@ fn samplePixelArtPipeline(rawUv: vec2<f32>, noise: f32) -> vec3<f32> {
     for (var k: i32 = 0; k < taps; k = k + 1) {
       let off = bokehTapOffset(k, dofRadius, baseAngle, bokehShape, aspect);
       let sUv = clamp(uv + off, vec2<f32>(0.0005), vec2<f32>(0.9995));
-      let s = textureSampleLevel(srcTex, samp, sUv, 0.0).rgb;
+      let s = sampleSrcSrgb(sUv);
       let lum = dot(s, vec3<f32>(0.299, 0.587, 0.114));
       let w = 1.0 + lum * 0.55;
       bokehAcc = bokehAcc + s * w;
@@ -2984,21 +3378,14 @@ fn samplePixelArtPipeline(rawUv: vec2<f32>, noise: f32) -> vec3<f32> {
 
   // Volumetric HD-2D / Gothic sunbeams & torch shafts
   if (godRays > 0.01 && !(palMode > 2.5 && palMode < 3.5)) {
-    col = applyGodRays(col, uv, noise, godRays);
+    col = applyGodRays(col, uv, noise, godRays, false);
   }
 
-  // HDR Torch / Spell / Phosphor Bloom (4-tap IGN-rotated ring \u2014 silky smooth at 4K 120Hz)
+  // HDR Torch / Spell / Phosphor Bloom via 5-level Dual-Kawase pyramid
   if (bloom > 0.01 && !(palMode > 2.5 && palMode < 3.5)) {
-    var glow = vec3<f32>(0.0);
-    let radX = 0.014;
-    let radY = 0.014 * aspect;
-    for (var b: i32 = 0; b < 4; b = b + 1) {
-      let ang = f32(b) * 1.5707963 + noise * 1.5707963;
-      let ring = vec2<f32>(cos(ang) * radX, sin(ang) * radY);
-      let s = textureSampleLevel(srcTex, samp, clamp(uv + ring, vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
-      glow = glow + highlightEnergy(s);
-    }
-    col = clamp(col + (glow * 0.25) * bloom * 0.54, vec3<f32>(0.0), vec3<f32>(1.0));
+    let bSample = max(textureSampleLevel(bloomTex, samp, uv, 0.0).rgb, vec3<f32>(0.0));
+    let bSrgb = select(bSample, linearToSrgbOpt(applyHighlightToneMap(bSample, u.u10.y)), u.u10.x > 0.5);
+    col = clamp(col + bSrgb * bloom * 0.42, vec3<f32>(0.0), vec3<f32>(1.0));
   }
 
   return col;
@@ -3054,7 +3441,7 @@ fn applyAnimeStyle(baseCol: vec3<f32>, uv: vec2<f32>, noise: f32) -> vec3<f32> {
       let a = f32(h) * 0.78539816 + noise * 0.78539816;
       let rRing = select(spread, spread * 0.52, (h & 1) == 0);
       let off = vec2<f32>(cos(a) * rRing / max(0.5, aspect), sin(a) * rRing);
-      let s = textureSampleLevel(srcTex, samp, clamp(uv + off, vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+      let s = sampleSrcSrgb(clamp(uv + off, vec2<f32>(0.0005), vec2<f32>(0.9995)));
       let sl = dot(s, vec3<f32>(0.299, 0.587, 0.114));
       let sat = max(s.r, max(s.g, s.b)) - min(s.r, min(s.g, s.b));
       let e = smoothstep(0.62, 0.96, sl) * 0.58 + sat * smoothstep(0.36, 0.88, sl) * 0.82;
@@ -3086,10 +3473,10 @@ fn applyAnimeStyle(baseCol: vec3<f32>, uv: vec2<f32>, noise: f32) -> vec3<f32> {
     let resScale = max(1.0, (1.0 / max(texel.y, 1e-5)) / 720.0);
     let thick = select(1.45, 1.9, shadowInk > 0.65);
     let t = texel * thick * resScale;
-    let ml = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>(-t.x,  0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-    let mr = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>( t.x,  0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-    let tc = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>( 0.0, -t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-    let bc = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>( 0.0,  t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let ml = sampleSrcSrgb(clamp(uv + vec2<f32>(-t.x,  0.0), vec2<f32>(0.0), vec2<f32>(1.0)));
+    let mr = sampleSrcSrgb(clamp(uv + vec2<f32>( t.x,  0.0), vec2<f32>(0.0), vec2<f32>(1.0)));
+    let tc = sampleSrcSrgb(clamp(uv + vec2<f32>( 0.0, -t.y), vec2<f32>(0.0), vec2<f32>(1.0)));
+    let bc = sampleSrcSrgb(clamp(uv + vec2<f32>( 0.0,  t.y), vec2<f32>(0.0), vec2<f32>(1.0)));
 
     let gx = (mr - ml) * 2.4;
     let gy = (bc - tc) * 2.4;
@@ -3123,6 +3510,7 @@ fn sampleOptical(rawUv: vec2<f32>, noise: f32) -> vec3<f32> {
   let bloom = u.u5.z;
   let lensK = u.u6.x;
   let godRays = u.u9.x;
+  let isHdr = u.u10.x > 0.5;
 
   let uv = applyLensDistortion(rawUv, lensK);
   let centered = uv - vec2<f32>(0.5, 0.5);
@@ -3150,7 +3538,7 @@ fn sampleOptical(rawUv: vec2<f32>, noise: f32) -> vec3<f32> {
       let e = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>( texel.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
       let w = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>(-texel.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
       let detail = clamp(base - (n + s + e + w) * 0.25, vec3<f32>(-0.14), vec3<f32>(0.14));
-      col = clamp(base + detail * clarity, vec3<f32>(0.0), vec3<f32>(1.0));
+      col = max(base + detail * clarity, vec3<f32>(0.0));
     } else {
       col = base;
     }
@@ -3185,16 +3573,18 @@ fn sampleOptical(rawUv: vec2<f32>, noise: f32) -> vec3<f32> {
     }
 
     if (dofRadius >= 0.0003) {
-      var bokehAcc = vec3<f32>(0.0);
-      var bSum = 0.0;
+      let centerS = col;
+      let centerW = mix(1.4, 0.25, smoothstep(0.001, 0.006, dofRadius));
+      var bokehAcc = centerS * centerW;
+      var bSum = centerW;
       let baseAngle = select(noise * 6.2831853, 0.523598 + noise * 0.12, bokehShape > 0.5 && bokehShape < 1.5);
-      let taps = select(8, 12, dofRadius > 0.009);
+      let taps = select(8, 12, dofRadius > 0.008);
 
       for (var k: i32 = 0; k < taps; k = k + 1) {
         let off = bokehTapOffset(k, dofRadius, baseAngle, bokehShape, aspect);
         let sUv = clamp(uv + off, vec2<f32>(0.0005), vec2<f32>(0.9995));
         let s = textureSampleLevel(srcTex, samp, sUv, 0.0).rgb;
-        let lum = dot(s, vec3<f32>(0.299, 0.587, 0.114));
+        let lum = min(3.0, dot(max(s, vec3<f32>(0.0)), vec3<f32>(0.2126, 0.7152, 0.0722)));
         let w = 1.0 + lum * 0.45;
         bokehAcc = bokehAcc + s * w;
         bSum = bSum + w;
@@ -3205,34 +3595,23 @@ fn sampleOptical(rawUv: vec2<f32>, noise: f32) -> vec3<f32> {
     }
   }
 
-  // Optional Anime / 90s Cel / Manhwa / Underworld Ink stylization
+  // Optional volumetric light shafts in linear HDR
+  if (godRays > 0.01) {
+    col = applyGodRays(col, uv, noise, godRays, isHdr);
+  }
+
+  // Composite 5-level Dual-Kawase HDR bloom pyramid in linear light (before AgX/ACES highlight rolloff!)
+  if (bloom > 0.01) {
+    let bloomCol = max(textureSampleLevel(bloomTex, samp, uv, 0.0).rgb, vec3<f32>(0.0));
+    col = max(col, vec3<f32>(0.0)) + bloomCol * bloom * 0.34;
+  }
+
+  // Midtone-preserving AgX / ACES highlight rolloff + linear -> sRGB encoding
+  col = encodeStageToSrgb(col);
+
+  // Optional Anime / 90s Cel / Manhwa / Underworld Ink stylization (in sRGB)
   if (u.u8.x > 0.01 || u.u8.y >= 2.0 || u.u8.z > 0.01 || u.u9.z > 0.01) {
     col = applyAnimeStyle(col, uv, noise);
-  }
-
-  // Optional volumetric light shafts in non-pixel scenes
-  if (godRays > 0.01) {
-    col = applyGodRays(col, uv, noise, godRays);
-  }
-
-  // Soft Optical Highlight Bloom (4-tap IGN-rotated ring or 6-tap Horizontal Anamorphic Streak)
-  if (bloom > 0.01) {
-    var glow = vec3<f32>(0.0);
-    let isAnamorphic = bokehShape > 1.5 && bokehShape < 2.5;
-    let radX = select(0.012, 0.042, isAnamorphic);
-    let radY = select(0.012 * aspect, 0.006 * aspect, isAnamorphic);
-    let bCount = select(4, 6, isAnamorphic);
-    for (var b: i32 = 0; b < bCount; b = b + 1) {
-      let ang = f32(b) * 1.5707963 + noise * 1.5707963;
-      let ring = select(
-        vec2<f32>(cos(ang) * radX, sin(ang) * radY),
-        vec2<f32>((f32(b) - 2.5) * 0.018, (noise - 0.5) * 0.002),
-        isAnamorphic
-      );
-      let s = textureSampleLevel(srcTex, samp, clamp(uv + ring, vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
-      glow = glow + highlightEnergy(s);
-    }
-    col = clamp(col + (glow / f32(bCount)) * bloom * 0.44, vec3<f32>(0.0), vec3<f32>(1.0));
   }
 
   return col;
@@ -3379,7 +3758,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let dTube = sdRoundedBox(curved, vec2<f32>(1.055, 1.055), 0.13);
     let tubeMask = 1.0 - smoothstep(-0.016, 0.008, dTube);
     let edgeRoll = 1.0 - smoothstep(-0.085, 0.0, dTube) * 0.34;
-    let glassSheen = smoothstep(0.65, -0.35, in.uv.x * 0.65 + in.uv.y * 1.1) * 0.028 * crtMask;
+    let glassSheen = (1.0 - smoothstep(-0.35, 0.65, in.uv.x * 0.65 + in.uv.y * 1.1)) * 0.028 * crtMask;
     outColor = (outColor * edgeRoll + vec3<f32>(glassSheen)) * tubeMask;
   }
 
@@ -3403,11 +3782,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 `
 );
-var FG_BLIT_WGSL = (
+var STAGE_BLIT_WGSL = (
   /* wgsl */
   `
+struct BlitUniforms {
+  // x: srgbToLinear (0 or 1), y: emissive (0..8), z: premultipliedInput (0=opaque, 1=premul alpha), w: reserved
+  params: vec4<f32>,
+};
+
 @group(0) @binding(0) var samp: sampler;
-@group(0) @binding(1) var fgTex: texture_2d<f32>;
+@group(0) @binding(1) var inTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> bu: BlitUniforms;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -3415,7 +3800,7 @@ struct VsOut {
 };
 
 @vertex
-fn vs_fg(@builtin(vertex_index) idx: u32) -> VsOut {
+fn vs_blit(@builtin(vertex_index) idx: u32) -> VsOut {
   var positions = array<vec2<f32>, 3>(
     vec2<f32>(-1.0, -1.0),
     vec2<f32>( 3.0, -1.0),
@@ -3428,13 +3813,167 @@ fn vs_fg(@builtin(vertex_index) idx: u32) -> VsOut {
   return out;
 }
 
+fn srgbScalarToLinearB(v: f32) -> f32 {
+  let x = clamp(v, 0.0, 1.0);
+  return select(x / 12.92, pow((x + 0.055) / 1.055, 2.4), x > 0.04045);
+}
+
+fn srgbToLinearB(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  let lo = x / 12.92;
+  let hi = pow((x + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+  return select(lo, hi, x > vec3<f32>(0.04045));
+}
+
 @fragment
-fn fs_fg(inp: VsOut) -> @location(0) vec4<f32> {
-  return textureSampleLevel(fgTex, samp, inp.uv, 0.0);
+fn fs_blit(inp: VsOut) -> @location(0) vec4<f32> {
+  let s = textureSampleLevel(inTex, samp, inp.uv, 0.0);
+  let toLinear = bu.params.x > 0.5;
+  let gain = 1.0 + max(0.0, bu.params.y);
+  let isPremul = bu.params.z > 0.5;
+  if (isPremul) {
+    let a = s.a;
+    if (a <= 1e-4) {
+      return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+    if (toLinear) {
+      let straight = clamp(s.rgb / a, vec3<f32>(0.0), vec3<f32>(1.0));
+      let l = dot(straight, vec3<f32>(0.2126, 0.7152, 0.0722));
+      let aEff = mix(1.0 - srgbScalarToLinearB(1.0 - a), srgbScalarToLinearB(a), l);
+      let lin = srgbToLinearB(straight) * gain;
+      return vec4<f32>(lin * aEff, aEff);
+    }
+    return vec4<f32>(s.rgb * gain, a);
+  }
+  let col = select(s.rgb, srgbToLinearB(s.rgb), toLinear) * gain;
+  return vec4<f32>(col, 1.0);
 }
 `
 );
+var KAWASE_BLOOM_WGSL = (
+  /* wgsl */
+  `
+struct KawaseUniforms {
+  // u0: (srcTexelW, srcTexelH, paramA, paramB)
+  //   prefilter: paramA = threshold, paramB = radius
+  //   down:      paramA = radius,    paramB = 0
+  //   up:        paramA = radius,    paramB = levelWeight
+  u0: vec4<f32>,
+  // u1: (anamorphicStretch, 0, 0, 0)
+  u1: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var inTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> ku: KawaseUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_kawase(@builtin(vertex_index) idx: u32) -> VsOut {
+  var positions = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let p = positions[idx];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
+  return out;
+}
+
+fn extractSoftKnee(cIn: vec3<f32>, threshold: f32) -> vec3<f32> {
+  let c = max(cIn, vec3<f32>(0.0));
+  let br = max(c.r, max(c.g, c.b));
+  let knee = max(0.05, threshold * 0.14);
+  let soft = clamp(br - threshold + knee, 0.0, 2.0 * knee);
+  let softContrib = (soft * soft) / (4.0 * knee + 1e-5);
+  let contrib = clamp(max(softContrib, br - threshold) / max(br, 1e-4), 0.0, 1.0);
+  let extracted = c * contrib;
+  let lum = dot(extracted, vec3<f32>(0.2126, 0.7152, 0.0722));
+  return extracted / (1.0 + lum * 0.05);
+}
+
+fn kawaseAxisScale() -> vec2<f32> {
+  let anam = ku.u1.x;
+  return vec2<f32>(1.0 + anam * 1.45, 1.0 - anam * 0.38);
+}
+
+@fragment
+fn fs_prefilter_down(inp: VsOut) -> @location(0) vec4<f32> {
+  let thr = ku.u0.z;
+  let rad = max(0.25, ku.u0.w);
+  let hp = ku.u0.xy * rad * kawaseAxisScale();
+  let uv = inp.uv;
+  let c0 = extractSoftKnee(textureSampleLevel(inTex, samp, uv, 0.0).rgb, thr);
+  let c1 = extractSoftKnee(textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(-hp.x, -hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, thr);
+  let c2 = extractSoftKnee(textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>( hp.x, -hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, thr);
+  let c3 = extractSoftKnee(textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(-hp.x,  hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, thr);
+  let c4 = extractSoftKnee(textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>( hp.x,  hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, thr);
+  let outCol = (c0 * 4.0 + c1 + c2 + c3 + c4) * 0.125;
+  return vec4<f32>(outCol, 1.0);
+}
+
+@fragment
+fn fs_kawase_down(inp: VsOut) -> @location(0) vec4<f32> {
+  let rad = max(0.25, ku.u0.z);
+  let hp = ku.u0.xy * rad * kawaseAxisScale();
+  let uv = inp.uv;
+  let c0 = textureSampleLevel(inTex, samp, uv, 0.0).rgb;
+  let c1 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(-hp.x, -hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let c2 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>( hp.x, -hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let c3 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(-hp.x,  hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let c4 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>( hp.x,  hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let outCol = (c0 * 4.0 + c1 + c2 + c3 + c4) * 0.125;
+  return vec4<f32>(max(outCol, vec3<f32>(0.0)), 1.0);
+}
+
+@fragment
+fn fs_kawase_up(inp: VsOut) -> @location(0) vec4<f32> {
+  let rad = max(0.25, ku.u0.z);
+  let weight = ku.u0.w;
+  let hp = ku.u0.xy * rad * kawaseAxisScale();
+  let uv = inp.uv;
+  let a1 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(-hp.x * 2.0, 0.0), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let a2 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>( hp.x * 2.0, 0.0), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let a3 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(0.0, -hp.y * 2.0), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let a4 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(0.0,  hp.y * 2.0), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let d1 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(-hp.x, -hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let d2 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>( hp.x, -hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let d3 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>(-hp.x,  hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let d4 = textureSampleLevel(inTex, samp, clamp(uv + vec2<f32>( hp.x,  hp.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb;
+  let sum = (a1 + a2 + a3 + a4 + (d1 + d2 + d3 + d4) * 2.0) * (weight / 12.0);
+  return vec4<f32>(max(sum, vec3<f32>(0.0)), 1.0);
+}
+`
+);
+var MAX_BLOOM_LEVELS = 7;
+function chooseBloomLevels(srcH) {
+  if (srcH > 1440)
+    return 7;
+  if (srcH > 900)
+    return 6;
+  return 5;
+}
 var sharedGpuPromise = null;
+function probeStageFormat(device) {
+  try {
+    const testTex = device.createTexture({
+      size: [2, 2, 1],
+      format: "rgba16float",
+      usage: 4 | 16
+      // TEXTURE_BINDING | RENDER_ATTACHMENT
+    });
+    testTex.destroy();
+    return "rgba16float";
+  } catch {
+    return "rgba8unorm";
+  }
+}
 async function getSharedGpuContext() {
   if (typeof navigator === "undefined")
     return null;
@@ -3449,6 +3988,7 @@ async function getSharedGpuContext() {
           return null;
         const device = await adapter.requestDevice();
         const format = gpu.getPreferredCanvasFormat();
+        const stageFormat = probeStageFormat(device);
         const shaderModule = device.createShaderModule({ code: OPTICAL_WGSL });
         const pipeline = device.createRenderPipeline({
           layout: "auto",
@@ -3460,18 +4000,67 @@ async function getSharedGpuContext() {
           },
           primitive: { topology: "triangle-list" }
         });
-        const fgModule = device.createShaderModule({ code: FG_BLIT_WGSL });
-        const fgBlitPipeline = device.createRenderPipeline({
+        const blitModule = device.createShaderModule({ code: STAGE_BLIT_WGSL });
+        const opaqueStageBlitPipeline = device.createRenderPipeline({
           layout: "auto",
-          vertex: { module: fgModule, entryPoint: "vs_fg" },
+          vertex: { module: blitModule, entryPoint: "vs_blit" },
           fragment: {
-            module: fgModule,
-            entryPoint: "fs_fg",
+            module: blitModule,
+            entryPoint: "fs_blit",
+            targets: [{ format: stageFormat }]
+          },
+          primitive: { topology: "triangle-list" }
+        });
+        const alphaStageBlitPipeline = device.createRenderPipeline({
+          layout: "auto",
+          vertex: { module: blitModule, entryPoint: "vs_blit" },
+          fragment: {
+            module: blitModule,
+            entryPoint: "fs_blit",
             targets: [
               {
-                format: "rgba8unorm",
+                format: stageFormat,
                 blend: {
                   color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+                  alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
+                }
+              }
+            ]
+          },
+          primitive: { topology: "triangle-list" }
+        });
+        const kawaseModule = device.createShaderModule({ code: KAWASE_BLOOM_WGSL });
+        const bloomPrefilterPipeline = device.createRenderPipeline({
+          layout: "auto",
+          vertex: { module: kawaseModule, entryPoint: "vs_kawase" },
+          fragment: {
+            module: kawaseModule,
+            entryPoint: "fs_prefilter_down",
+            targets: [{ format: stageFormat }]
+          },
+          primitive: { topology: "triangle-list" }
+        });
+        const bloomDownPipeline = device.createRenderPipeline({
+          layout: "auto",
+          vertex: { module: kawaseModule, entryPoint: "vs_kawase" },
+          fragment: {
+            module: kawaseModule,
+            entryPoint: "fs_kawase_down",
+            targets: [{ format: stageFormat }]
+          },
+          primitive: { topology: "triangle-list" }
+        });
+        const bloomUpPipeline = device.createRenderPipeline({
+          layout: "auto",
+          vertex: { module: kawaseModule, entryPoint: "vs_kawase" },
+          fragment: {
+            module: kawaseModule,
+            entryPoint: "fs_kawase_up",
+            targets: [
+              {
+                format: stageFormat,
+                blend: {
+                  color: { srcFactor: "one", dstFactor: "one", operation: "add" },
                   alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
                 }
               }
@@ -3492,10 +4081,30 @@ async function getSharedGpuContext() {
         });
         device.queue.writeTexture({ texture: emptyHudTex }, new Uint8Array([0, 0, 0, 0]), { bytesPerRow: 4 }, [1, 1, 1]);
         const emptyHudView = emptyHudTex.createView();
+        const emptyBloomTex = device.createTexture({
+          size: [1, 1, 1],
+          format: "rgba8unorm",
+          usage: 4 | 2
+        });
+        device.queue.writeTexture({ texture: emptyBloomTex }, new Uint8Array([0, 0, 0, 0]), { bytesPerRow: 4 }, [1, 1, 1]);
+        const emptyBloomView = emptyBloomTex.createView();
         device.lost?.then(() => {
           sharedGpuPromise = null;
         });
-        return { device, pipeline, fgBlitPipeline, sampler, emptyHudView, format };
+        return {
+          device,
+          pipeline,
+          opaqueStageBlitPipeline,
+          alphaStageBlitPipeline,
+          bloomPrefilterPipeline,
+          bloomDownPipeline,
+          bloomUpPipeline,
+          sampler,
+          emptyHudView,
+          emptyBloomView,
+          format,
+          stageFormat
+        };
       } catch {
         sharedGpuPromise = null;
         return null;
@@ -3512,20 +4121,32 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
   device;
   context;
   pipeline;
-  fgBlitPipeline;
+  opaqueStageBlitPipeline;
+  alphaStageBlitPipeline;
+  bloomPrefilterPipeline;
+  bloomDownPipeline;
+  bloomUpPipeline;
   sampler;
   emptyHudView;
+  emptyBloomView;
   uniformBuffer;
-  uniformData = new Float32Array(40);
+  uniformData = new Float32Array(44);
+  // 11 vec4<f32> = 176 bytes
   srcTexture = null;
   srcView = null;
-  fgTexture = null;
-  fgBindGroup = null;
-  fgWidth = 0;
-  fgHeight = 0;
+  stageUploadSlot = null;
+  overlaySlots = [];
+  bloomMips = [];
+  bloomUniformBuffers = [];
+  bloomDownBindGroups = [];
+  bloomUpBindGroups = [];
+  bloomW = 0;
+  bloomH = 0;
+  bloomLevels = 5;
   hudTexture = null;
   hudView = null;
   boundHudView = null;
+  boundBloomView = null;
   bindGroup = null;
   texWidth = 0;
   texHeight = 0;
@@ -3534,20 +4155,36 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
   outWidth = 0;
   outHeight = 0;
   format;
+  stageFormat;
   canvas;
-  constructor(canvas, device, context, pipeline, fgBlitPipeline, sampler, emptyHudView, uniformBuffer, format) {
+  constructor(canvas, shared, context, uniformBuffer) {
     this.canvas = canvas;
-    this.device = device;
+    this.device = shared.device;
     this.context = context;
-    this.pipeline = pipeline;
-    this.fgBlitPipeline = fgBlitPipeline;
-    this.sampler = sampler;
-    this.emptyHudView = emptyHudView;
+    this.pipeline = shared.pipeline;
+    this.opaqueStageBlitPipeline = shared.opaqueStageBlitPipeline;
+    this.alphaStageBlitPipeline = shared.alphaStageBlitPipeline;
+    this.bloomPrefilterPipeline = shared.bloomPrefilterPipeline;
+    this.bloomDownPipeline = shared.bloomDownPipeline;
+    this.bloomUpPipeline = shared.bloomUpPipeline;
+    this.sampler = shared.sampler;
+    this.emptyHudView = shared.emptyHudView;
+    this.emptyBloomView = shared.emptyBloomView;
     this.uniformBuffer = uniformBuffer;
-    this.format = format;
+    this.format = shared.format;
+    this.stageFormat = shared.stageFormat;
+    for (let i = 0; i < MAX_BLOOM_LEVELS * 2 - 1; i++) {
+      this.bloomUniformBuffers.push(this.device.createBuffer({
+        size: 32,
+        usage: 64 | 8
+      }));
+    }
   }
   getDevice() {
     return this.device;
+  }
+  getStageFormat() {
+    return this.stageFormat;
   }
   static async create(canvas) {
     const shared = await getSharedGpuContext();
@@ -3564,15 +4201,176 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
         alphaMode: "opaque"
       });
       const uniformBuffer = shared.device.createBuffer({
-        size: 160,
+        size: 176,
         usage: 64 | 8
       });
-      return new _WebGPUPostProcessor(canvas, shared.device, context, shared.pipeline, shared.fgBlitPipeline, shared.sampler, shared.emptyHudView, uniformBuffer, shared.format);
+      return new _WebGPUPostProcessor(canvas, shared, context, uniformBuffer);
     } catch {
       return null;
     }
   }
-  ensureBuffers(srcW, srcH, outW, outH, hudW, hudH, fgW, fgH) {
+  ensureOverlaySlot(existing, w, h) {
+    if (existing && existing.width === w && existing.height === h) {
+      return existing;
+    }
+    if (existing) {
+      try {
+        existing.texture?.destroy();
+        existing.uniformBuffer?.destroy();
+      } catch {
+      }
+    }
+    const texture = this.device.createTexture({
+      size: [w, h, 1],
+      format: "rgba8unorm",
+      usage: 4 | 2 | 16
+    });
+    const view2 = texture.createView();
+    const uniformBuffer = this.device.createBuffer({
+      size: 16,
+      usage: 64 | 8
+    });
+    const opaqueBindGroup = this.device.createBindGroup({
+      layout: this.opaqueStageBlitPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: view2 },
+        { binding: 2, resource: { buffer: uniformBuffer } }
+      ]
+    });
+    const alphaBindGroup = this.device.createBindGroup({
+      layout: this.alphaStageBlitPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: view2 },
+        { binding: 2, resource: { buffer: uniformBuffer } }
+      ]
+    });
+    return { texture, view: view2, uniformBuffer, opaqueBindGroup, alphaBindGroup, width: w, height: h };
+  }
+  /**
+   * Uploads a Canvas 2D overlay surface to a pooled RGBA8 staging texture slot for ordered
+   * linear-HDR compositing inside `encodeStage`.
+   */
+  uploadOverlayCanvas(slotIdx, canvas, premultiplied = true) {
+    const w = canvas.width;
+    const h = canvas.height;
+    if (w <= 0 || h <= 0)
+      return;
+    while (this.overlaySlots.length <= slotIdx) {
+      this.overlaySlots.push(null);
+    }
+    const slot = this.ensureOverlaySlot(this.overlaySlots[slotIdx] ?? null, w, h);
+    this.overlaySlots[slotIdx] = slot;
+    this.device.queue.copyExternalImageToTexture({ source: canvas }, { texture: slot.texture, premultipliedAlpha: premultiplied }, [w, h]);
+  }
+  destroyBloomPyramid() {
+    for (const m of this.bloomMips) {
+      try {
+        m.texture?.destroy();
+      } catch {
+      }
+    }
+    this.bloomMips = [];
+    this.bloomDownBindGroups = [];
+    this.bloomUpBindGroups = [];
+    this.bloomW = 0;
+    this.bloomH = 0;
+  }
+  ensureBloomPyramid(srcW, srcH) {
+    const levels = chooseBloomLevels(srcH);
+    if (this.bloomMips.length === levels && this.bloomLevels === levels && this.bloomW === srcW && this.bloomH === srcH) {
+      return;
+    }
+    this.destroyBloomPyramid();
+    this.bloomLevels = levels;
+    let w = srcW;
+    let h = srcH;
+    for (let i = 0; i < levels; i++) {
+      w = Math.max(1, Math.ceil(w / 2));
+      h = Math.max(1, Math.ceil(h / 2));
+      const texture = this.device.createTexture({
+        size: [w, h, 1],
+        format: this.stageFormat,
+        usage: 4 | 16
+      });
+      this.bloomMips.push({ texture, view: texture.createView(), width: w, height: h });
+    }
+    for (let i = 0; i < levels; i++) {
+      const pipe = i === 0 ? this.bloomPrefilterPipeline : this.bloomDownPipeline;
+      const inView = i === 0 ? this.srcView : this.bloomMips[i - 1].view;
+      this.bloomDownBindGroups.push(this.device.createBindGroup({
+        layout: pipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: this.sampler },
+          { binding: 1, resource: inView },
+          { binding: 2, resource: { buffer: this.bloomUniformBuffers[i] } }
+        ]
+      }));
+    }
+    for (let j = 0; j < levels - 1; j++) {
+      const srcIdx = levels - 1 - j;
+      this.bloomUpBindGroups.push(this.device.createBindGroup({
+        layout: this.bloomUpPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: this.sampler },
+          { binding: 1, resource: this.bloomMips[srcIdx].view },
+          { binding: 2, resource: { buffer: this.bloomUniformBuffers[MAX_BLOOM_LEVELS + j] } }
+        ]
+      }));
+    }
+    this.bloomW = srcW;
+    this.bloomH = srcH;
+  }
+  encodeDualKawaseBloom(encoder, srcW, srcH, threshold, radius, anamorphicStretch) {
+    this.ensureBloomPyramid(srcW, srcH);
+    const levels = this.bloomLevels;
+    const resNorm = Math.max(0.5, Math.min(2, srcH / (720 * Math.pow(2, levels - 5))));
+    const effRadius = Math.max(0.25, radius * resNorm);
+    for (let i = 0; i < levels; i++) {
+      const inW = i === 0 ? srcW : this.bloomMips[i - 1].width;
+      const inH = i === 0 ? srcH : this.bloomMips[i - 1].height;
+      const uData = i === 0 ? new Float32Array([1 / inW, 1 / inH, threshold, effRadius, anamorphicStretch, 0, 0, 0]) : new Float32Array([1 / inW, 1 / inH, effRadius, 0, anamorphicStretch, 0, 0, 0]);
+      this.device.queue.writeBuffer(this.bloomUniformBuffers[i], 0, uData);
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: this.bloomMips[i].view,
+            loadOp: "clear",
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            storeOp: "store"
+          }
+        ]
+      });
+      pass.setPipeline(i === 0 ? this.bloomPrefilterPipeline : this.bloomDownPipeline);
+      pass.setBindGroup(0, this.bloomDownBindGroups[i]);
+      pass.draw(3, 1, 0, 0);
+      pass.end();
+    }
+    const levelWeight = 0.68;
+    for (let j = 0; j < levels - 1; j++) {
+      const srcIdx = levels - 1 - j;
+      const dstIdx = srcIdx - 1;
+      const inW = this.bloomMips[srcIdx].width;
+      const inH = this.bloomMips[srcIdx].height;
+      const uData = new Float32Array([1 / inW, 1 / inH, effRadius, levelWeight, anamorphicStretch, 0, 0, 0]);
+      this.device.queue.writeBuffer(this.bloomUniformBuffers[MAX_BLOOM_LEVELS + j], 0, uData);
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: this.bloomMips[dstIdx].view,
+            loadOp: "load",
+            storeOp: "store"
+          }
+        ]
+      });
+      pass.setPipeline(this.bloomUpPipeline);
+      pass.setBindGroup(0, this.bloomUpBindGroups[j]);
+      pass.draw(3, 1, 0, 0);
+      pass.end();
+    }
+  }
+  ensureBuffers(srcW, srcH, outW, outH, hudW, hudH, useBloom) {
     if (this.outWidth !== outW || this.outHeight !== outH || this.canvas.width !== outW || this.canvas.height !== outH) {
       this.canvas.width = outW;
       this.canvas.height = outH;
@@ -3589,9 +4387,10 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
     if (!this.srcTexture || this.texWidth !== srcW || this.texHeight !== srcH) {
       if (this.srcTexture)
         this.srcTexture.destroy();
+      this.destroyBloomPyramid();
       this.srcTexture = this.device.createTexture({
         size: [srcW, srcH, 1],
-        format: "rgba8unorm",
+        format: this.stageFormat,
         usage: 4 | 2 | 16
       });
       this.srcView = this.srcTexture.createView();
@@ -3599,25 +4398,10 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
       this.texHeight = srcH;
       needBindGroup = true;
     }
-    if (fgW > 0 && fgH > 0) {
-      if (!this.fgTexture || this.fgWidth !== fgW || this.fgHeight !== fgH) {
-        if (this.fgTexture)
-          this.fgTexture.destroy();
-        this.fgTexture = this.device.createTexture({
-          size: [fgW, fgH, 1],
-          format: "rgba8unorm",
-          usage: 4 | 2 | 16
-        });
-        this.fgBindGroup = this.device.createBindGroup({
-          layout: this.fgBlitPipeline.getBindGroupLayout(0),
-          entries: [
-            { binding: 0, resource: this.sampler },
-            { binding: 1, resource: this.fgTexture.createView() }
-          ]
-        });
-        this.fgWidth = fgW;
-        this.fgHeight = fgH;
-      }
+    let activeBloomView = this.emptyBloomView;
+    if (useBloom) {
+      this.ensureBloomPyramid(srcW, srcH);
+      activeBloomView = this.bloomMips[0].view;
     }
     let activeHudView = this.emptyHudView;
     if (hudW > 0 && hudH > 0) {
@@ -3636,18 +4420,20 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
       }
       activeHudView = this.hudView;
     }
-    if (activeHudView !== this.boundHudView) {
+    if (activeHudView !== this.boundHudView || activeBloomView !== this.boundBloomView) {
       needBindGroup = true;
     }
     if (needBindGroup) {
       this.boundHudView = activeHudView;
+      this.boundBloomView = activeBloomView;
       this.bindGroup = this.device.createBindGroup({
         layout: this.pipeline.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: this.sampler },
           { binding: 1, resource: this.srcView },
           { binding: 2, resource: { buffer: this.uniformBuffer } },
-          { binding: 3, resource: activeHudView }
+          { binding: 3, resource: activeHudView },
+          { binding: 4, resource: activeBloomView }
         ]
       });
     }
@@ -3661,13 +4447,22 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
     const outH = targetHeight && targetHeight > 0 ? targetHeight : srcH;
     const hudW = hudCanvas && hudCanvas.width > 0 ? hudCanvas.width : 0;
     const hudH = hudCanvas && hudCanvas.height > 0 ? hudCanvas.height : 0;
+    const hdrLinear = this.stageFormat === "rgba16float" && (uniforms.hdr ?? 1) > 0.5;
+    const useBloom = uniforms.bloom > 0.01;
+    this.ensureBuffers(srcW, srcH, outW, outH, hudW, hudH, useBloom);
     const fgCanvas = overlay?.fgCanvas ?? null;
-    const fgW = fgCanvas && fgCanvas.width > 0 ? fgCanvas.width : 0;
-    const fgH = fgCanvas && fgCanvas.height > 0 ? fgCanvas.height : 0;
-    this.ensureBuffers(srcW, srcH, outW, outH, hudW, hudH, fgW, fgH);
-    this.device.queue.copyExternalImageToTexture({ source: sourceCanvas }, { texture: this.srcTexture }, [srcW, srcH]);
-    if (fgCanvas && fgW > 0 && fgH > 0) {
-      this.device.queue.copyExternalImageToTexture({ source: fgCanvas }, { texture: this.fgTexture, premultipliedAlpha: true }, [fgW, fgH]);
+    const bgOverlayCanvas = overlay?.backdropOverlayCanvas ?? null;
+    if (!overlay?.encodeStage) {
+      if (!overlay?.encodeBackdrop) {
+        this.stageUploadSlot = this.ensureOverlaySlot(this.stageUploadSlot, srcW, srcH);
+        this.device.queue.copyExternalImageToTexture({ source: sourceCanvas }, { texture: this.stageUploadSlot.texture }, [srcW, srcH]);
+        this.device.queue.writeBuffer(this.stageUploadSlot.uniformBuffer, 0, new Float32Array([hdrLinear ? 1 : 0, 0, 0, 0]));
+      } else if (bgOverlayCanvas && bgOverlayCanvas.width > 0 && bgOverlayCanvas.height > 0) {
+        this.uploadOverlayCanvas(0, bgOverlayCanvas, true);
+      }
+      if (fgCanvas && fgCanvas.width > 0 && fgCanvas.height > 0) {
+        this.uploadOverlayCanvas(1, fgCanvas, true);
+      }
     }
     if (hudCanvas && hudW > 0 && hudH > 0) {
       this.device.queue.copyExternalImageToTexture({ source: hudCanvas }, { texture: this.hudTexture, premultipliedAlpha: true }, [hudW, hudH]);
@@ -3713,25 +4508,100 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
     d[37] = uniforms.crtMask;
     d[38] = uniforms.shadowInk;
     d[39] = uniforms.halationTint;
+    d[40] = hdrLinear ? 1 : 0;
+    d[41] = uniforms.toneMap ?? (hdrLinear ? 1 : 0);
+    d[42] = uniforms.bloomThreshold ?? 0.94;
+    d[43] = uniforms.bloomRadius ?? 1;
     this.device.queue.writeBuffer(this.uniformBuffer, 0, d);
     const encoder = this.device.createCommandEncoder();
-    if (overlay?.encodeBeforeOptical) {
-      overlay.encodeBeforeOptical(encoder, this.srcView, srcW, srcH);
-    }
-    if (fgCanvas && fgW > 0 && fgH > 0 && this.fgBindGroup) {
-      const fgPass = encoder.beginRenderPass({
+    const encodeBlitSlot = (slotIdx, emissive = 0, clearFirst = false, clearRgb) => {
+      const slot = this.overlaySlots[slotIdx];
+      if (!slot)
+        return;
+      this.device.queue.writeBuffer(slot.uniformBuffer, 0, new Float32Array([hdrLinear ? 1 : 0, Math.max(0, emissive), clearFirst ? 0 : 1, 0]));
+      const pass2 = encoder.beginRenderPass({
         colorAttachments: [
-          {
+          clearFirst ? {
+            view: this.srcView,
+            loadOp: "clear",
+            clearValue: clearRgb ? { r: clearRgb[0], g: clearRgb[1], b: clearRgb[2], a: 1 } : { r: 0, g: 0, b: 0, a: 1 },
+            storeOp: "store"
+          } : {
             view: this.srcView,
             loadOp: "load",
             storeOp: "store"
           }
         ]
       });
-      fgPass.setPipeline(this.fgBlitPipeline);
-      fgPass.setBindGroup(0, this.fgBindGroup);
-      fgPass.draw(3, 1, 0, 0);
-      fgPass.end();
+      pass2.setPipeline(clearFirst ? this.opaqueStageBlitPipeline : this.alphaStageBlitPipeline);
+      pass2.setBindGroup(0, clearFirst ? slot.opaqueBindGroup : slot.alphaBindGroup);
+      pass2.draw(3, 1, 0, 0);
+      pass2.end();
+    };
+    if (overlay?.encodeStage) {
+      overlay.encodeStage({
+        encoder,
+        srcView: this.srcView,
+        srcW,
+        srcH,
+        stageFormat: this.stageFormat,
+        hdrLinear,
+        blitOverlaySlot: encodeBlitSlot,
+        clearStage: (r, g, b) => {
+          const lr = hdrLinear ? srgbChannelToLinear(r) : r;
+          const lg = hdrLinear ? srgbChannelToLinear(g) : g;
+          const lb = hdrLinear ? srgbChannelToLinear(b) : b;
+          const clrPass = encoder.beginRenderPass({
+            colorAttachments: [
+              {
+                view: this.srcView,
+                loadOp: "clear",
+                clearValue: { r: lr, g: lg, b: lb, a: 1 },
+                storeOp: "store"
+              }
+            ]
+          });
+          clrPass.end();
+        }
+      });
+    } else if (overlay?.encodeBackdrop) {
+      overlay.encodeBackdrop(encoder, this.srcView, srcW, srcH);
+      if (bgOverlayCanvas && bgOverlayCanvas.width > 0 && bgOverlayCanvas.height > 0) {
+        encodeBlitSlot(0, 0, false);
+      }
+      if (overlay.encodeBeforeOptical) {
+        overlay.encodeBeforeOptical(encoder, this.srcView, srcW, srcH);
+      }
+      if (fgCanvas && fgCanvas.width > 0 && fgCanvas.height > 0) {
+        encodeBlitSlot(1, 0, false);
+      }
+    } else {
+      if (this.stageUploadSlot) {
+        const basePass = encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view: this.srcView,
+              loadOp: "clear",
+              clearValue: { r: 0, g: 0, b: 0, a: 1 },
+              storeOp: "store"
+            }
+          ]
+        });
+        basePass.setPipeline(this.opaqueStageBlitPipeline);
+        basePass.setBindGroup(0, this.stageUploadSlot.opaqueBindGroup);
+        basePass.draw(3, 1, 0, 0);
+        basePass.end();
+      }
+      if (overlay?.encodeBeforeOptical) {
+        overlay.encodeBeforeOptical(encoder, this.srcView, srcW, srcH);
+      }
+      if (fgCanvas && fgCanvas.width > 0 && fgCanvas.height > 0) {
+        encodeBlitSlot(1, 0, false);
+      }
+    }
+    if (useBloom) {
+      const anamorphicStretch = uniforms.bokehShape > 1.5 && uniforms.bokehShape < 2.5 ? 1 : 0;
+      this.encodeDualKawaseBloom(encoder, srcW, srcH, uniforms.bloomThreshold ?? 0.94, uniforms.bloomRadius ?? 1, anamorphicStretch);
     }
     const pass = encoder.beginRenderPass({
       colorAttachments: [
@@ -3754,13 +4624,27 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
       this.srcTexture?.destroy();
       this.srcTexture = null;
       this.srcView = null;
-      this.fgTexture?.destroy();
-      this.fgTexture = null;
-      this.fgBindGroup = null;
+      this.stageUploadSlot?.texture?.destroy();
+      this.stageUploadSlot?.uniformBuffer?.destroy();
+      this.stageUploadSlot = null;
+      for (const s of this.overlaySlots) {
+        s?.texture?.destroy();
+        s?.uniformBuffer?.destroy();
+      }
+      this.overlaySlots = [];
+      for (const m of this.bloomMips) {
+        m?.texture?.destroy();
+      }
+      this.bloomMips = [];
+      for (const b of this.bloomUniformBuffers) {
+        b?.destroy();
+      }
+      this.bloomUniformBuffers = [];
       this.hudTexture?.destroy();
       this.hudTexture = null;
       this.hudView = null;
       this.boundHudView = null;
+      this.boundBloomView = null;
       this.uniformBuffer?.destroy();
       this.uniformBuffer = null;
       this.context?.unconfigure?.();
@@ -5349,10 +6233,20 @@ fn vs_particle(
     isAlphaBlend
   );
 
+  let useLinearAlpha = ru.r[3].w > 1.5;
+  var outRgb = p.color.xyz;
+  if (useLinearAlpha) {
+    let clamped = clamp(outRgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let lo = clamped / 12.92;
+    let hi = pow((clamped + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    let emissiveGain = max(1.0, ru.r[5].z);
+    outRgb = select(lo, hi, clamped > vec3<f32>(0.04045)) * emissiveGain;
+  }
+
   var out: VsOut;
   out.pos = vec4<f32>(ndcX, ndcY, 0.0, 1.0);
   out.localUv = corner;
-  out.color = vec4<f32>(p.color.xyz, p.color.w * layerOpacity * gain);
+  out.color = vec4<f32>(outRgb, p.color.w * layerOpacity * gain);
   out.shapeInfo = vec4<f32>(shapeId, aspect, shardStroke * 0.5, aaWidth);
   return out;
 }
@@ -5448,7 +6342,8 @@ var HDR_COMPOSITE_WGSL = (
   /* wgsl */
   `
 struct CompositeUniforms {
-  params: vec4<f32>, // x = exposure, y = reserved, z = reserved, w = reserved
+  // x = exposure, y = isHdrLinear (0 or 1), z = emissiveBoost (0..8), w = reserved
+  params: vec4<f32>,
 };
 
 @group(0) @binding(0) var samp: sampler;
@@ -5474,6 +6369,13 @@ fn vs_full(@builtin(vertex_index) idx: u32) -> VsOut {
   return out;
 }
 
+fn srgbToLinearC(c: vec3<f32>) -> vec3<f32> {
+  let clamped = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  let lo = clamped / 12.92;
+  let hi = pow((clamped + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+  return select(lo, hi, clamped > vec3<f32>(0.04045));
+}
+
 @fragment
 fn fs_tonemap(inp: VsOut) -> @location(0) vec4<f32> {
   let hdr = max(textureSampleLevel(hdrTex, samp, inp.uv, 0.0).rgb, vec3<f32>(0.0));
@@ -5483,8 +6385,15 @@ fn fs_tonemap(inp: VsOut) -> @location(0) vec4<f32> {
   let huePreserved = hdr * (mappedLum / max(lum, 1e-4));
   // Subtle incandescent hot-core lift only in extreme overlap hotspots (preserves rich hue gradients during bursts)
   let hotCore = smoothstep(3.2, 9.5, lum * effExp) * 0.30;
-  let mapped = mix(huePreserved, vec3<f32>(1.0, 0.99, 0.96), hotCore * mappedLum);
-  return vec4<f32>(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+  let mapped = clamp(mix(huePreserved, vec3<f32>(1.0, 0.99, 0.96), hotCore * mappedLum), vec3<f32>(0.0), vec3<f32>(1.0));
+  if (cu.params.y > 0.5) {
+    // Convert perceptual tone-shaped particle field to linear HDR + allow hotspots & emissive to exceed 1.0 for Kawase bloom
+    let emissive = max(0.0, cu.params.z);
+    let hdrTail = smoothstep(1.2, 5.0, lum * effExp) * 0.65;
+    let lin = srgbToLinearC(mapped) * (1.0 + emissive + hdrTail);
+    return vec4<f32>(lin, 1.0);
+  }
+  return vec4<f32>(mapped, 1.0);
 }
 `
 );
@@ -5567,6 +6476,24 @@ function getOrCreatePipelines(device) {
     },
     primitive: { topology: "triangle-list" }
   });
+  const renderAlphaHdrPipeline = device.createRenderPipeline({
+    layout: renderPipelineLayout,
+    vertex: { module: renderModule, entryPoint: "vs_particle" },
+    fragment: {
+      module: renderModule,
+      entryPoint: "fs_particle_alpha",
+      targets: [
+        {
+          format: "rgba16float",
+          blend: {
+            color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+            alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
+          }
+        }
+      ]
+    },
+    primitive: { topology: "triangle-list" }
+  });
   const compositeModule = device.createShaderModule({ code: HDR_COMPOSITE_WGSL });
   const compositePipeline = device.createRenderPipeline({
     layout: "auto",
@@ -5579,6 +6506,42 @@ function getOrCreatePipelines(device) {
           format: "rgba8unorm",
           blend: {
             color: { srcFactor: "one", dstFactor: "one-minus-src", operation: "add" },
+            alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
+          }
+        }
+      ]
+    },
+    primitive: { topology: "triangle-list" }
+  });
+  const compositeHdrSdrPipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: compositeModule, entryPoint: "vs_full" },
+    fragment: {
+      module: compositeModule,
+      entryPoint: "fs_tonemap",
+      targets: [
+        {
+          format: "rgba16float",
+          blend: {
+            color: { srcFactor: "one", dstFactor: "one-minus-src", operation: "add" },
+            alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
+          }
+        }
+      ]
+    },
+    primitive: { topology: "triangle-list" }
+  });
+  const compositeHdrPipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: compositeModule, entryPoint: "vs_full" },
+    fragment: {
+      module: compositeModule,
+      entryPoint: "fs_tonemap",
+      targets: [
+        {
+          format: "rgba16float",
+          blend: {
+            color: { srcFactor: "one", dstFactor: "one", operation: "add" },
             alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
           }
         }
@@ -5600,7 +6563,10 @@ function getOrCreatePipelines(device) {
     stepPipeline,
     renderAdditivePipeline,
     renderAlphaPipeline,
+    renderAlphaHdrPipeline,
     compositePipeline,
+    compositeHdrSdrPipeline,
+    compositeHdrPipeline,
     sampler
   };
   sharedPipelinesByDevice.set(device, bundle);
@@ -5743,12 +6709,12 @@ var GpuParticlesEngine = class _GpuParticlesEngine {
     }
     return this.hdrView;
   }
-  getCompositeBindGroup(state) {
-    const key = `${state.layerId}:${this.hdrW}x${this.hdrH}`;
+  getCompositeBindGroup(state, pipe, pipeKey) {
+    const key = `${state.layerId}:${this.hdrW}x${this.hdrH}:${pipeKey}`;
     let bg = this.compositeBindGroups.get(key);
     if (!bg) {
       bg = this.device.createBindGroup({
-        layout: this.pipelines.compositePipeline.getBindGroupLayout(0),
+        layout: pipe.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: this.pipelines.sampler },
           { binding: 1, resource: this.hdrView },
@@ -6117,6 +7083,10 @@ var GpuParticlesEngine = class _GpuParticlesEngine {
       state.initialized = true;
       state.currentStep = targetStep;
     }
+    const targetFormat = args.targetFormat ?? "rgba8unorm";
+    const isHdrTarget = targetFormat === "rgba16float";
+    const hdrLinear = isHdrTarget && (args.hdrLinear ?? true);
+    const layerEmissive = clamp(evalAnimatable(layer.emissive, tSec, 0), 0, 8);
     const isAdditive = config.blend === "additive";
     const evalFinal = evaluateGpuParticleTargetsAtStep(config, layerFrom, targetStep);
     const springLockNow = clamp(evalFinal.springEnvelope * evalFinal.springStrengthScale, 0, 1);
@@ -6140,14 +7110,14 @@ var GpuParticlesEngine = class _GpuParticlesEngine {
       lrotRad,
       opacity,
       layer.fixed ? 1 : 0,
-      isAdditive ? 0 : 1,
+      isAdditive ? 0 : hdrLinear ? 2 : 1,
       config.size,
       config.shardSize,
       config.stretch,
       config.shardStroke,
       microGain,
       shardGain,
-      config.count,
+      hdrLinear ? 1 + layerEmissive : 1,
       tightLock
     ]);
     this.device.queue.writeBuffer(state.renderUniformBuffer, 0, ruData);
@@ -6167,7 +7137,9 @@ var GpuParticlesEngine = class _GpuParticlesEngine {
       accumPass.setBindGroup(0, state.renderBindGroup);
       accumPass.draw(6, state.count, 0, 0);
       accumPass.end();
-      this.device.queue.writeBuffer(state.compositeUniformBuffer, 0, new Float32Array([config.exposure, 0, 0, 0]));
+      this.device.queue.writeBuffer(state.compositeUniformBuffer, 0, new Float32Array([config.exposure, hdrLinear ? 1 : 0, layerEmissive, 0]));
+      const compPipe = isHdrTarget ? hdrLinear ? this.pipelines.compositeHdrPipeline : this.pipelines.compositeHdrSdrPipeline : this.pipelines.compositePipeline;
+      const compKey = isHdrTarget ? hdrLinear ? "hdr16" : "sdr16" : "sdr8";
       const compPass = frameEncoder.beginRenderPass({
         colorAttachments: [
           {
@@ -6177,8 +7149,8 @@ var GpuParticlesEngine = class _GpuParticlesEngine {
           }
         ]
       });
-      compPass.setPipeline(this.pipelines.compositePipeline);
-      compPass.setBindGroup(0, this.getCompositeBindGroup(state));
+      compPass.setPipeline(compPipe);
+      compPass.setBindGroup(0, this.getCompositeBindGroup(state, compPipe, compKey));
       compPass.draw(3, 1, 0, 0);
       compPass.end();
     } else {
@@ -6191,7 +7163,7 @@ var GpuParticlesEngine = class _GpuParticlesEngine {
           }
         ]
       });
-      alphaPass.setPipeline(this.pipelines.renderAlphaPipeline);
+      alphaPass.setPipeline(isHdrTarget ? this.pipelines.renderAlphaHdrPipeline : this.pipelines.renderAlphaPipeline);
       alphaPass.setBindGroup(0, state.renderBindGroup);
       alphaPass.draw(6, state.count, 0, 0);
       alphaPass.end();
@@ -6711,6 +7683,3985 @@ function renderGpuParticlesFallback2D(ctx, layer, tSec, sceneW, sceneH, assets) 
   ctx.restore();
 }
 
+// dist/gpuLightingEngine.js
+var MAX_GPU_LIGHT_LOBES = 32;
+var HEADER_FLOATS = 20;
+var LOBE_FLOATS = 16;
+var UNIFORM_FLOATS = HEADER_FLOATS + MAX_GPU_LIGHT_LOBES * LOBE_FLOATS;
+var LIGHTING_WGSL = (
+  /* wgsl */
+  `
+struct LightLobe {
+  // p0: (cx, cy, invRx, invRy)
+  p0: vec4<f32>,
+  // p1: (cosA, sinA, falloff, opacity)
+  p1: vec4<f32>,
+  // p2: (srgbR, srgbG, srgbB, blendMode)  blendMode: 0=screen, 1=add(lighter), 2=normal
+  p2: vec4<f32>,
+  // p3: (emissiveGain, 0, 0, 0)  1.0 when emissive=0, >1.0 for HDR emitters
+  p3: vec4<f32>,
+};
+
+struct LightingUniforms {
+  // sceneInfo: (sceneW, sceneH, lightCount, timeSec)
+  sceneInfo: vec4<f32>,
+  // cam0: (camX, camY, invZoom, cosRot)
+  cam0: vec4<f32>,
+  // cam1: (sinRot, frameIndex, lightLeakStreak, isHdr)
+  cam1: vec4<f32>,
+  // bg: (bgR, bgG, bgB, 1.0) \u2014 linear when isHdr > 0.5, sRGB otherwise
+  bg: vec4<f32>,
+  // aurora: (noiseAmount, noiseScale, noiseSpeed, auroraStyle: 0=harmonic, 1=curl)
+  aurora: vec4<f32>,
+  lobes: array<LightLobe, 32>,
+};
+
+@group(0) @binding(0) var<uniform> u: LightingUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_light(@builtin(vertex_index) vid: u32) -> VsOut {
+  var out: VsOut;
+  let x = f32((vid & 1u) << 2u) - 1.0;
+  let y = f32((vid & 2u) << 1u) - 1.0;
+  out.pos = vec4<f32>(x, y, 0.0, 1.0);
+  out.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
+  return out;
+}
+
+fn srgbToLinearL(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  let lo = x / 12.92;
+  let hi = pow((x + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+  return select(lo, hi, x > vec3<f32>(0.04045));
+}
+
+fn linearToSrgbL(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  let lo = x * 12.92;
+  let hi = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+  return select(lo, hi, x > vec3<f32>(0.0031308));
+}
+
+// Continuous C-infinity multi-harmonic aurora field warp (zero grid/lattice artifacts at any resolution)
+fn auroraWarpHarmonic(p: vec2<f32>, t: f32, scale: f32) -> vec2<f32> {
+  let q = p * scale;
+  let wx = sin(q.y * 2.1 + t * 0.85) * 0.55 + cos(q.x * 1.4 - q.y * 1.7 + t * 0.6) * 0.45;
+  let wy = cos(q.x * 1.9 - t * 0.72) * 0.55 + sin(q.y * 1.5 + q.x * 1.3 - t * 0.55) * 0.45;
+  let wx2 = sin((q.y + wy * 0.4) * 3.7 - t * 1.1) * 0.35;
+  let wy2 = cos((q.x + wx * 0.4) * 3.3 + t * 0.95) * 0.35;
+  return vec2<f32>(wx + wx2, wy + wy2);
+}
+
+fn hash22(p: vec2<f32>) -> vec2<f32> {
+  let q = vec2<f32>(
+    dot(p, vec2<f32>(127.1, 311.7)),
+    dot(p, vec2<f32>(269.5, 183.3))
+  );
+  return fract(sin(q) * 43758.5453123) * 2.0 - vec2<f32>(1.0);
+}
+
+// C2-continuous quintic gradient noise (zero cell/lattice seam artifacts)
+fn gradNoise2(p: vec2<f32>) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  let a = dot(hash22(i + vec2<f32>(0.0, 0.0)), f - vec2<f32>(0.0, 0.0));
+  let b = dot(hash22(i + vec2<f32>(1.0, 0.0)), f - vec2<f32>(1.0, 0.0));
+  let c = dot(hash22(i + vec2<f32>(0.0, 1.0)), f - vec2<f32>(0.0, 1.0));
+  let d = dot(hash22(i + vec2<f32>(1.0, 1.0)), f - vec2<f32>(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// 3-octave rotated FBM potential for organic billowing light curtains
+fn fbm3(pIn: vec2<f32>) -> f32 {
+  var p = pIn;
+  var sum = 0.0;
+  var amp = 0.54;
+  let rot = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
+  for (var o: i32 = 0; o < 3; o = o + 1) {
+    sum = sum + gradNoise2(p) * amp;
+    p = rot * p * 2.03 + vec2<f32>(17.3, -9.7);
+    amp = amp * 0.5;
+  }
+  return sum;
+}
+
+// Divergence-free 2-stage Curl-FBM domain warp for fluid, non-elliptical light leaks
+fn auroraWarpCurl(p: vec2<f32>, t: f32, scale: f32) -> vec2<f32> {
+  let q = p * scale + vec2<f32>(t * 0.24, -t * 0.17);
+  let eps = 0.035;
+  let n0 = fbm3(q);
+  let nx = fbm3(q + vec2<f32>(eps, 0.0));
+  let ny = fbm3(q + vec2<f32>(0.0, eps));
+  let c1 = vec2<f32>((ny - n0) / eps, -(nx - n0) / eps);
+
+  let q2 = q * 1.42 + c1 * 0.22 + vec2<f32>(-t * 0.18, t * 0.23);
+  let m0 = fbm3(q2);
+  let mx = fbm3(q2 + vec2<f32>(eps, 0.0));
+  let my = fbm3(q2 + vec2<f32>(0.0, eps));
+  let c2 = vec2<f32>((my - m0) / eps, -(mx - m0) / eps);
+  return clamp(c1 * 0.55 + c2 * 0.32, vec2<f32>(-2.4), vec2<f32>(2.4));
+}
+
+@fragment
+fn fs_light(inp: VsOut) -> @location(0) vec4<f32> {
+  let sceneW = u.sceneInfo.x;
+  let sceneH = u.sceneInfo.y;
+  let count = u32(clamp(u.sceneInfo.z, 0.0, 32.0));
+  let timeSec = u.sceneInfo.w;
+  let streakAmt = u.cam1.z;
+  let isHdr = u.cam1.w > 0.5;
+
+  // Map screen UV cleanly through inverse virtual camera into world scene coordinates
+  let dx = (inp.uv.x * sceneW - sceneW * 0.5) * u.cam0.z;
+  let dy = (inp.uv.y * sceneH - sceneH * 0.5) * u.cam0.z;
+  let cosR = u.cam0.w;
+  let sinR = u.cam1.x;
+  var worldPos = vec2<f32>(
+    u.cam0.x + dx * cosR + dy * sinR,
+    u.cam0.y - dx * sinR + dy * cosR
+  );
+
+  let noiseAmt = u.aurora.x;
+  if (noiseAmt > 0.001) {
+    let normPos = worldPos / max(sceneW, sceneH);
+    let isCurl = u.aurora.w > 0.5;
+    let warp = select(
+      auroraWarpHarmonic(normPos, timeSec * u.aurora.z, u.aurora.y * 3.2),
+      auroraWarpCurl(normPos, timeSec * u.aurora.z, u.aurora.y * 2.6),
+      isCurl
+    );
+    worldPos = worldPos + warp * (noiseAmt * min(sceneW, sceneH) * 0.16);
+  }
+
+  var col = u.bg.rgb;
+
+  for (var i: u32 = 0u; i < count; i = i + 1u) {
+    let lobe = u.lobes[i];
+    let d = worldPos - lobe.p0.xy;
+    let lx = (d.x * lobe.p1.x + d.y * lobe.p1.y) * lobe.p0.z;
+    let ly = (-d.x * lobe.p1.y + d.y * lobe.p1.x) * lobe.p0.w;
+    let dist2 = lx * lx + ly * ly;
+    let falloff = max(0.5, lobe.p1.z);
+    let dPow = pow(max(dist2, 1e-6), falloff * 0.5);
+    var w = exp(-2.5 * dPow) * lobe.p1.w;
+
+    if (streakAmt > 0.001) {
+      // Directional optical light-leak ribbon stretching along the lobe's primary axis
+      let sEnv = exp(-0.78 * lx * lx - 3.4 * pow(abs(ly) + 1e-4, 1.25));
+      let prismRib = 0.84 + 0.16 * sin(ly * 7.2 + timeSec * 1.05 + f32(i) * 1.7);
+      let streakW = sEnv * prismRib * lobe.p1.w * 0.94;
+      w = mix(w, max(w, streakW), streakAmt);
+    }
+
+    if (w <= 0.0002) {
+      continue;
+    }
+
+    let rawSrgb = lobe.p2.rgb;
+    let mode = lobe.p2.w;
+    let emissiveGain = max(1.0, lobe.p3.x);
+
+    if (isHdr) {
+      // Perceptual-calibrated SDR [0..1] lighting skirts (exact parity with legacy sRGB when emissive=0)
+      // plus unbounded linear HDR energy above 1.0 whenever emissive > 0 or w > 1.0.
+      let wSdr = min(w, 1.0);
+      let rawLin = srgbToLinearL(rawSrgb);
+      let hdrWeight = max(0.0, w - 1.0) + w * max(0.0, emissiveGain - 1.0);
+      let hdrLight = rawLin * hdrWeight;
+
+      let sdrColLin = min(col, vec3<f32>(1.0));
+      let hdrColLin = max(col - vec3<f32>(1.0), vec3<f32>(0.0));
+      let sdrColSrgb = linearToSrgbL(sdrColLin);
+
+      if (mode > 1.5) {
+        // source-over (alpha blend): perceptual SDR mix + linear HDR emissive excess
+        let mixedSrgb = mix(sdrColSrgb, rawSrgb, wSdr);
+        let hdrNormal = rawLin * (max(0.0, emissiveGain - 1.0) * wSdr + max(0.0, w - 1.0));
+        col = srgbToLinearL(mixedSrgb) + hdrColLin * (1.0 - wSdr) + hdrNormal;
+      } else if (mode > 0.5) {
+        // lighter (additive): exact sRGB skirt parity below 1.0 + unbounded linear HDR overflow above 1.0
+        let sumSrgb = sdrColSrgb + rawSrgb * wSdr;
+        let clampedSrgb = min(sumSrgb, vec3<f32>(1.0));
+        let overflowHdr = max(sumSrgb - vec3<f32>(1.0), vec3<f32>(0.0));
+        col = srgbToLinearL(clampedSrgb) + hdrColLin + overflowHdr + hdrLight;
+      } else {
+        // screen: exact perceptual screen in [0..1] + additive linear HDR excess (zero negative-factor darkening)
+        let contribSdr = clamp(rawSrgb * wSdr, vec3<f32>(0.0), vec3<f32>(1.0));
+        let screenedSrgb = vec3<f32>(1.0) - (vec3<f32>(1.0) - sdrColSrgb) * (vec3<f32>(1.0) - contribSdr);
+        col = srgbToLinearL(screenedSrgb) + hdrColLin + hdrLight;
+      }
+    } else {
+      if (mode > 1.5) {
+        col = mix(col, rawSrgb, clamp(w, 0.0, 1.0));
+      } else if (mode > 0.5) {
+        col = col + rawSrgb * w;
+      } else {
+        let clampedC = clamp(rawSrgb * w, vec3<f32>(0.0), vec3<f32>(1.0));
+        col = vec3<f32>(1.0) - (vec3<f32>(1.0) - col) * (vec3<f32>(1.0) - clampedC);
+      }
+    }
+  }
+
+  if (isHdr) {
+    // Linear rgba16float output: preserve full HDR dynamic range for Dual-Kawase bloom + AgX rolloff
+    return vec4<f32>(max(col, vec3<f32>(0.0)), 1.0);
+  }
+
+  // Legacy 8-bit sRGB path: IGN +/-0.5/255 dither eliminates gradient banding
+  let frameIdx = u.cam1.y;
+  let ign = fract(52.9829189 * fract(dot(inp.pos.xy + vec2<f32>(frameIdx * 0.37, frameIdx * 0.61), vec2<f32>(0.06711056, 0.00583715))));
+  col = clamp(col + vec3<f32>((ign - 0.5) / 255.0), vec3<f32>(0.0), vec3<f32>(1.0));
+  return vec4<f32>(col, 1.0);
+}
+`
+);
+function isAnalyticalGpuLightingLayer(layer, scene) {
+  if (layer.type !== "gradient" || layer.fixed)
+    return false;
+  const kind = layer.kind ?? (layer.blobs && layer.blobs.length > 0 ? "mesh" : "linear");
+  if (kind !== "mesh" && kind !== "shader")
+    return false;
+  if (!layer.blobs || layer.blobs.length === 0)
+    return false;
+  if (layer.meshKeyframes || layer.meshGrid || layer.corners || layer.stops)
+    return false;
+  if (layer.borderWidth || layer.glow || layer.radius || layer.clipRect || layer.edgeFade || layer.blurMask)
+    return false;
+  if (layer.blur || layer.reveal || layer.rotate || layer.scale || layer.scaleX || layer.scaleY)
+    return false;
+  if (layer.z || layer.rotateX || layer.rotateY || layer.motionBlur)
+    return false;
+  if (layer.blendMode && layer.blendMode !== "source-over")
+    return false;
+  const x = typeof layer.x === "number" ? layer.x : 0;
+  const y = typeof layer.y === "number" ? layer.y : 0;
+  if (typeof layer.x !== "undefined" && typeof layer.x !== "number")
+    return false;
+  if (typeof layer.y !== "undefined" && typeof layer.y !== "number")
+    return false;
+  if (Math.abs(x) > 0.5 || Math.abs(y) > 0.5)
+    return false;
+  const w = typeof layer.width === "number" ? layer.width : -1;
+  const h = typeof layer.height === "number" ? layer.height : -1;
+  return w >= scene.width - 0.5 && h >= scene.height - 0.5;
+}
+function countLeadingGpuLightingLayers(scene) {
+  let count = 0;
+  for (let i = 0; i < scene.layers.length; i++) {
+    const layer = scene.layers[i];
+    if (layer.fixed)
+      continue;
+    if (isAnalyticalGpuLightingLayer(layer, scene)) {
+      count = i + 1;
+    } else {
+      break;
+    }
+  }
+  return count;
+}
+var GpuLightingEngine = class {
+  device;
+  shaderModule;
+  pipelines = /* @__PURE__ */ new Map();
+  uniformBuffer;
+  bindGroups = /* @__PURE__ */ new Map();
+  data = new Float32Array(UNIFORM_FLOATS);
+  constructor(device) {
+    this.device = device;
+    this.shaderModule = device.createShaderModule({ code: LIGHTING_WGSL });
+    this.uniformBuffer = device.createBuffer({
+      size: UNIFORM_FLOATS * 4,
+      usage: 64 | 8
+      // UNIFORM | COPY_DST
+    });
+  }
+  getPipeline(targetFormat) {
+    let pipeline = this.pipelines.get(targetFormat);
+    let bindGroup = this.bindGroups.get(targetFormat);
+    if (!pipeline || !bindGroup) {
+      pipeline = this.device.createRenderPipeline({
+        layout: "auto",
+        vertex: { module: this.shaderModule, entryPoint: "vs_light" },
+        fragment: {
+          module: this.shaderModule,
+          entryPoint: "fs_light",
+          targets: [{ format: targetFormat }]
+        },
+        primitive: { topology: "triangle-list" }
+      });
+      bindGroup = this.device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer: this.uniformBuffer } }]
+      });
+      this.pipelines.set(targetFormat, pipeline);
+      this.bindGroups.set(targetFormat, bindGroup);
+    }
+    return { pipeline, bindGroup };
+  }
+  encodeBackdrop(encoder, targetView, scene, lightingEndIdx, tSec, cam, bgColorHex, frameIndex, targetFormat = "rgba16float", hdrLinear = true) {
+    const d = this.data;
+    d.fill(0);
+    const useLinearHdr = hdrLinear && targetFormat === "rgba16float";
+    const rawBg = parseHexRgb01(bgColorHex);
+    let bgSrgbR = rawBg[0];
+    let bgSrgbG = rawBg[1];
+    let bgSrgbB = rawBg[2];
+    let auroraNoise = 0;
+    let auroraScale = 1;
+    let auroraSpeed = 0.35;
+    let auroraStyleCode = 0;
+    let lightLeakStreak = 0;
+    let lobeCount = 0;
+    for (let li = 0; li < lightingEndIdx; li++) {
+      const layer = scene.layers[li];
+      if (!isAnalyticalGpuLightingLayer(layer, scene))
+        continue;
+      const lFrom = layer.from ?? 0;
+      const lTo = layer.to ?? Number.POSITIVE_INFINITY;
+      if (tSec < lFrom || tSec > lTo)
+        continue;
+      const layerOp = clamp(evalAnimatable(layer.opacity, tSec, 1), 0, 1);
+      if (layerOp <= 1e-3)
+        continue;
+      const layerEmissive = clamp(evalAnimatable(layer.emissive, tSec, 0), 0, 8);
+      const layerGain = useLinearHdr ? 1 + layerEmissive : 1;
+      if (layer.baseColor) {
+        const rawBase = parseHexRgb01(layer.baseColor);
+        bgSrgbR = bgSrgbR * (1 - layerOp) + rawBase[0] * layerOp;
+        bgSrgbG = bgSrgbG * (1 - layerOp) + rawBase[1] * layerOp;
+        bgSrgbB = bgSrgbB * (1 - layerOp) + rawBase[2] * layerOp;
+      }
+      if (layer.auroraNoise && layer.auroraNoise > auroraNoise) {
+        auroraNoise = clamp(layer.auroraNoise, 0, 1);
+        auroraScale = layer.auroraScale ?? 1;
+        auroraSpeed = layer.auroraSpeed ?? 0.35;
+        auroraStyleCode = layer.auroraStyle === "curl" ? 1 : 0;
+      } else if (layer.auroraStyle === "curl" && auroraStyleCode < 0.5 && (layer.auroraNoise ?? 0) > 0) {
+        auroraStyleCode = 1;
+      }
+      if (layer.lightLeakStreak && layer.lightLeakStreak > lightLeakStreak) {
+        lightLeakStreak = clamp(layer.lightLeakStreak, 0, 1);
+      }
+      const defaultBlend = layer.blobBlend ?? "screen";
+      const localT = tSec - lFrom;
+      const blobs = layer.blobs ?? [];
+      for (let bi = 0; bi < blobs.length && lobeCount < MAX_GPU_LIGHT_LOBES; bi++) {
+        const b = blobs[bi];
+        const bFrom = b.from ?? lFrom;
+        const bTo = b.to ?? lTo;
+        if (tSec < bFrom || tSec > bTo)
+          continue;
+        const maxOp = useLinearHdr ? 6 : 3.5;
+        const bop = clamp(evalAnimatable(b.opacity, tSec, 0.85), 0, maxOp) * layerOp;
+        if (bop <= 2e-3)
+          continue;
+        const blobEmissive = clamp(evalAnimatable(b.emissive, tSec, 0), 0, 4);
+        const emissiveGain = useLinearHdr ? (1 + blobEmissive) * layerGain : 1;
+        const sp = b.speed ?? 0.6;
+        const ph = b.phase ?? bi * 1.9;
+        const bx = evalAnimatable(b.x, tSec, scene.width * 0.5) + (b.driftX ? Math.sin(localT * sp + ph) * b.driftX : 0);
+        const by = evalAnimatable(b.y, tSec, scene.height * 0.5) + (b.driftY ? Math.cos(localT * sp * 0.85 + ph) * b.driftY : 0);
+        const baseR = Math.max(1, evalAnimatable(b.radius, tSec, Math.max(scene.width, scene.height) * 0.45));
+        const rx = Math.max(1, evalAnimatable(b.radiusX, tSec, baseR));
+        const ry = Math.max(1, evalAnimatable(b.radiusY, tSec, baseR));
+        const angRad = evalAnimatable(b.angle, tSec, 0) * Math.PI / 180;
+        const falloff = clamp(b.falloff ?? 2, 0.6, 6);
+        const rawC = parseHexRgb01(b.color);
+        const blendStr = b.blend ?? defaultBlend;
+        const blendCode = blendStr === "source-over" ? 2 : blendStr === "lighter" ? 1 : 0;
+        const off = HEADER_FLOATS + lobeCount * LOBE_FLOATS;
+        d[off + 0] = bx;
+        d[off + 1] = by;
+        d[off + 2] = 1 / rx;
+        d[off + 3] = 1 / ry;
+        d[off + 4] = Math.cos(angRad);
+        d[off + 5] = Math.sin(angRad);
+        d[off + 6] = falloff;
+        d[off + 7] = bop;
+        d[off + 8] = rawC[0];
+        d[off + 9] = rawC[1];
+        d[off + 10] = rawC[2];
+        d[off + 11] = blendCode;
+        d[off + 12] = emissiveGain;
+        lobeCount++;
+      }
+    }
+    const bgR = useLinearHdr ? srgbChannelToLinear(bgSrgbR) : bgSrgbR;
+    const bgG = useLinearHdr ? srgbChannelToLinear(bgSrgbG) : bgSrgbG;
+    const bgB = useLinearHdr ? srgbChannelToLinear(bgSrgbB) : bgSrgbB;
+    const rotRad = cam.rotate * Math.PI / 180;
+    d[0] = scene.width;
+    d[1] = scene.height;
+    d[2] = lobeCount;
+    d[3] = tSec;
+    d[4] = cam.x;
+    d[5] = cam.y;
+    d[6] = 1 / Math.max(0.05, cam.zoom);
+    d[7] = Math.cos(rotRad);
+    d[8] = Math.sin(rotRad);
+    d[9] = frameIndex;
+    d[10] = lightLeakStreak;
+    d[11] = useLinearHdr ? 1 : 0;
+    d[12] = bgR;
+    d[13] = bgG;
+    d[14] = bgB;
+    d[15] = 1;
+    d[16] = auroraNoise;
+    d[17] = auroraScale;
+    d[18] = auroraSpeed;
+    d[19] = auroraStyleCode;
+    this.device.queue.writeBuffer(this.uniformBuffer, 0, d);
+    const { pipeline, bindGroup } = this.getPipeline(targetFormat);
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: targetView,
+          loadOp: "clear",
+          clearValue: { r: bgR, g: bgG, b: bgB, a: 1 },
+          storeOp: "store"
+        }
+      ]
+    });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bindGroup);
+    pass.draw(3, 1, 0, 0);
+    pass.end();
+  }
+  dispose() {
+    try {
+      this.uniformBuffer?.destroy();
+    } catch {
+    }
+    this.pipelines.clear();
+    this.bindGroups.clear();
+  }
+};
+
+// dist/gpuFieldEngine.js
+var FLOATS_PER_INSTANCE = 12;
+var BYTES_PER_INSTANCE = FLOATS_PER_INSTANCE * 4;
+var UNIFORM_FLOATS2 = 20;
+var UNIFORM_BYTES = UNIFORM_FLOATS2 * 4;
+var BUF_STORAGE2 = 128;
+var BUF_UNIFORM2 = 64;
+var BUF_COPY_DST2 = 8;
+function smoothstep3(edge0, edge1, x) {
+  const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+function parseColorRgb01(str) {
+  const s = str.trim();
+  const mRgba = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i.exec(s);
+  if (mRgba) {
+    return [
+      clamp(Number(mRgba[1]) / 255, 0, 1),
+      clamp(Number(mRgba[2]) / 255, 0, 1),
+      clamp(Number(mRgba[3]) / 255, 0, 1)
+    ];
+  }
+  const clean = s.replace(/^#/, "");
+  if (clean.length === 3) {
+    return [
+      parseInt(clean[0] + clean[0], 16) / 255,
+      parseInt(clean[1] + clean[1], 16) / 255,
+      parseInt(clean[2] + clean[2], 16) / 255
+    ];
+  }
+  if (clean.length >= 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return [r / 255, g / 255, b / 255];
+    }
+  }
+  return [1, 1, 1];
+}
+function sampleColorStops01(colors, u) {
+  if (colors.length === 0)
+    return [1, 1, 1];
+  if (colors.length === 1)
+    return colors[0];
+  const t = clamp(u, 0, 1) * (colors.length - 1);
+  const i0 = Math.floor(t);
+  const i1 = Math.min(colors.length - 1, i0 + 1);
+  const f = t - i0;
+  const c0 = colors[i0];
+  const c1 = colors[i1];
+  return [lerp(c0[0], c1[0], f), lerp(c0[1], c1[1], f), lerp(c0[2], c1[2], f)];
+}
+function sampleEnvelope(layer, t) {
+  const env = layer.envelope;
+  if (!env || env.length === 0)
+    return null;
+  const fps = layer.envelopeFps ?? 20;
+  const t0 = layer.envelopeStart ?? (layer.from ?? 0);
+  const idx = (t - t0) * fps;
+  if (idx <= 0)
+    return clamp(env[0], 0, 2);
+  if (idx >= env.length - 1)
+    return clamp(env[env.length - 1], 0, 2);
+  const i0 = Math.floor(idx);
+  const i1 = Math.min(env.length - 1, i0 + 1);
+  const frac = idx - i0;
+  const sm = frac * frac * (3 - 2 * frac);
+  return clamp(lerp(env[i0], env[i1], sm), 0, 2);
+}
+function sampleBand(layer, t, normPos) {
+  const bands = layer.bands;
+  if (!bands || bands.length === 0)
+    return null;
+  const fps = layer.envelopeFps ?? 20;
+  const t0 = layer.envelopeStart ?? (layer.from ?? 0);
+  const fIdx = clamp((t - t0) * fps, 0, bands.length - 1);
+  const f0 = Math.floor(fIdx);
+  const f1 = Math.min(bands.length - 1, f0 + 1);
+  const ft = fIdx - f0;
+  const sm = ft * ft * (3 - 2 * ft);
+  const row0 = bands[f0];
+  const row1 = bands[f1];
+  if (!row0 || row0.length === 0)
+    return null;
+  const bPos = clamp(normPos, 0, 1) * (row0.length - 1);
+  const b0 = Math.floor(bPos);
+  const b1 = Math.min(row0.length - 1, b0 + 1);
+  const bt = bPos - b0;
+  const v0 = lerp(row0[b0] ?? 0, row0[b1] ?? 0, bt);
+  const v1 = lerp(row1?.[b0] ?? v0, row1?.[b1] ?? v0, bt);
+  return clamp(lerp(v0, v1, sm), 0, 2);
+}
+var FIELD_WGSL = (
+  /* wgsl */
+  `
+struct FieldUniforms {
+  // u0: (sceneW, sceneH, srcW, srcH)
+  u0: vec4<f32>,
+  // u1: (camX, camY, camZoom, camRotRad)
+  u1: vec4<f32>,
+  // u2: (layerX, layerY, layerSx, layerSy)
+  u2: vec4<f32>,
+  // u3: (layerRotRad, layerOpacity, layerPerspScale, aaPx)
+  u3: vec4<f32>,
+  // u4: (hdrLinearFlag, passMode: 0=full, 1=sdrClampedScreen, 2=hdrExcessAdd, 0, 0)
+  u4: vec4<f32>,
+};
+
+struct FieldInstance {
+  // p0: (x0, y0, x1, y1) in orb-local scene px
+  p0: vec4<f32>,
+  // p1: (radiusPx, cocPx, fresnelRim, kindFlags)
+  //   kindFlags: 0 = capsule/disc particle, 1 = hollow cavity dark occlusion, 2 = soft volumetric halo,
+  //              3 = ring particle, 4 = diamond particle, 5 = rounded square particle
+  p1: vec4<f32>,
+  // p2: (r, g, b, alpha) \u2014 already linear HDR when hdrLinearFlag > 0.5
+  p2: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> fu: FieldUniforms;
+@group(0) @binding(1) var<storage, read> instances: array<FieldInstance>;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  // localPos in capsule-aligned scene pixels (x along segment, y perpendicular)
+  @location(0) localPos: vec2<f32>,
+  // geom: (halfLen, radiusPx, cocPx, fresnelRim)
+  @location(1) geom: vec4<f32>,
+  // color: (r, g, b, alpha)
+  @location(2) color: vec4<f32>,
+  // extra: (kindFlags, aaScenePx, 0, 0)
+  @location(3) extra: vec4<f32>,
+};
+
+@vertex
+fn vs_field(
+  @builtin(vertex_index) vid: u32,
+  @builtin(instance_index) iid: u32
+) -> VsOut {
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 1.0, -1.0),
+    vec2<f32>( 1.0,  1.0),
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 1.0,  1.0),
+    vec2<f32>(-1.0,  1.0)
+  );
+  let c = corners[vid];
+  let inst = instances[iid];
+
+  let pA = inst.p0.xy;
+  let pB = inst.p0.zw;
+  let seg = pB - pA;
+  let segLen = length(seg);
+  let halfLen = segLen * 0.5;
+  let dir = select(vec2<f32>(1.0, 0.0), seg / max(segLen, 1e-5), segLen > 1e-4);
+  let nrm = vec2<f32>(-dir.y, dir.x);
+  let mid = (pA + pB) * 0.5;
+
+  let radius = max(0.4, inst.p1.x);
+  let coc = max(0.0, inst.p1.y);
+  let fresnel = inst.p1.z;
+  let kind = inst.p1.w;
+
+  // Only cavity (1) and outer halo (2) are fixed-radius discs; ring (3), diamond (4), square (5), and capsule (0)
+  // all get full optical bokeh CoC + Fresnel padding so defocused shapes never clip!
+  let isFixedDisc = kind > 0.5 && kind < 2.5;
+  let blurPad = select(coc * 2.35 + 3.0 + fresnel * 2.5, 2.0, isFixedDisc);
+  let effR = select(sqrt(radius * radius + coc * coc * 0.65), radius, isFixedDisc);
+  let halfPerp = effR + blurPad;
+  let halfAlong = halfLen + halfPerp;
+
+  let localPx = vec2<f32>(c.x * halfAlong, c.y * halfPerp);
+  let orbPt = mid + dir * localPx.x + nrm * localPx.y;
+
+  // Apply layer 2D scale, rotation, and world translation
+  let lsx = fu.u2.z;
+  let lsy = fu.u2.w;
+  let lrot = fu.u3.x;
+  let cl = cos(lrot);
+  let sl = sin(lrot);
+  let scaled = vec2<f32>(orbPt.x * lsx, orbPt.y * lsy);
+  let worldPos = vec2<f32>(
+    fu.u2.x + scaled.x * cl - scaled.y * sl,
+    fu.u2.y + scaled.x * sl + scaled.y * cl
+  );
+
+  // Apply virtual camera + optional layer Z perspective scale
+  let sceneW = fu.u0.x;
+  let sceneH = fu.u0.y;
+  let camX = fu.u1.x;
+  let camY = fu.u1.y;
+  let camZoom = fu.u1.z;
+  let camRot = fu.u1.w;
+  let perspScale = fu.u3.z;
+
+  let dCam = worldPos - vec2<f32>(camX, camY);
+  let cc = cos(camRot);
+  let sc = sin(camRot);
+  let rotCam = vec2<f32>(dCam.x * cc - dCam.y * sc, dCam.x * sc + dCam.y * cc) * camZoom * perspScale;
+
+  let ndcX = rotCam.x / max(sceneW * 0.5, 1.0);
+  let ndcY = -rotCam.y / max(sceneH * 0.5, 1.0);
+
+  let scaleMag = max(0.1, max(abs(lsx), abs(lsy)) * camZoom * perspScale);
+  let aaScenePx = fu.u3.w / scaleMag;
+
+  var out: VsOut;
+  out.pos = vec4<f32>(ndcX, ndcY, 0.0, 1.0);
+  out.localPos = localPx;
+  out.geom = vec4<f32>(halfLen, radius, coc, fresnel);
+  out.color = vec4<f32>(inst.p2.rgb, inst.p2.a * fu.u3.y);
+  out.extra = vec4<f32>(kind, aaScenePx, 0.0, 0.0);
+  return out;
+}
+
+fn srgbScalarToLinearF(v: f32) -> f32 {
+  let x = clamp(v, 0.0, 1.0);
+  return select(x / 12.92, pow((x + 0.055) / 1.055, 2.4), x > 0.04045);
+}
+
+fn formatPassOutput(premulRgb: vec3<f32>, a: f32, passMode: f32) -> vec4<f32> {
+  if (passMode > 1.5) {
+    // Pass 2 of continuous HDR screen: emit strictly > 1.0 excess additively
+    let excess = max(premulRgb - vec3<f32>(1.0), vec3<f32>(0.0));
+    if (max(excess.r, max(excess.g, excess.b)) <= 0.0005) {
+      discard;
+    }
+    return vec4<f32>(excess, 0.0);
+  }
+  if (passMode > 0.5) {
+    // Pass 1 of continuous HDR screen: clamp to [0..1] so hardware (1 - src) never goes negative
+    return vec4<f32>(clamp(premulRgb, vec3<f32>(0.0), vec3<f32>(1.0)), a);
+  }
+  return vec4<f32>(premulRgb, a);
+}
+
+@fragment
+fn fs_field(inp: VsOut) -> @location(0) vec4<f32> {
+  let halfLen = inp.geom.x;
+  let radius = inp.geom.y;
+  let coc = inp.geom.z;
+  let fresnel = inp.geom.w;
+  let kind = inp.extra.x;
+  let aa = max(0.45, inp.extra.y);
+  let isHdr = fu.u4.x > 0.5;
+  let passMode = fu.u4.y;
+
+  // Soft outer volumetric bokeh halo (kind == 2)
+  if (kind > 1.5 && kind < 2.5) {
+    let rNorm = length(inp.localPos) / max(radius, 1.0);
+    if (rNorm >= 1.0) { discard; }
+    let env = exp(-2.7 * rNorm * rNorm) * (1.0 - smoothstep(0.68, 1.0, rNorm));
+    let rawA = clamp(env * inp.color.a, 0.0, 1.0);
+    if (rawA <= 0.001) { discard; }
+    let aEff = select(rawA, srgbScalarToLinearF(rawA), isHdr);
+    return formatPassOutput(inp.color.rgb * aEff, aEff, passMode);
+  }
+
+  // Hollow dark center cavity occlusion disc (kind == 1)
+  if (kind > 0.5 && kind < 1.5) {
+    if (passMode > 1.5) { discard; }
+    let rNorm = length(inp.localPos) / max(radius, 1.0);
+    if (rNorm >= 1.0) { discard; }
+    let occ = (1.0 - smoothstep(0.14, 1.0, rNorm)) * (1.0 - smoothstep(0.55, 1.0, rNorm) * 0.32);
+    let rawA = clamp(occ * inp.color.a, 0.0, 0.94);
+    if (rawA <= 0.002) { discard; }
+    // Perceptual dark occlusion in linear HDR so the pitch-black cavity preserves full Canvas 2D contrast
+    let aEff = select(rawA, 1.0 - pow(1.0 - rawA, 2.2), isHdr);
+    return vec4<f32>(0.0, 0.0, 0.0, aEff);
+  }
+
+  // Exact analytical SDF distance in scene pixels
+  var d = 0.0;
+  if (kind > 4.5) {
+    // Rounded square dot
+    let halfSz = max(0.5, radius * 0.88);
+    let cr = halfSz * 0.25;
+    let q = abs(inp.localPos) - vec2<f32>(halfSz - cr);
+    d = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - cr + radius;
+  } else if (kind > 3.5) {
+    // Diamond dot
+    d = (abs(inp.localPos.x) + abs(inp.localPos.y)) * 0.78;
+  } else if (kind > 2.5) {
+    // Hollow ring
+    let rDist = abs(length(inp.localPos) - radius * 0.76);
+    d = rDist + radius * 0.72;
+  } else {
+    // Capsule / circular disc SDF
+    let ax = max(0.0, abs(inp.localPos.x) - halfLen);
+    d = length(vec2<f32>(ax, inp.localPos.y));
+  }
+
+  // Continuous optical Circle-of-Confusion bokeh disc physics
+  let effR = sqrt(radius * radius + coc * coc * 0.68);
+  let feather = max(aa * 1.15, coc * 1.12);
+  let cov = 1.0 - smoothstep(max(0.0, effR - feather), effR + feather * 0.78, d);
+
+  // Energy conservation across defocus expansion + subtle optical bokeh edge rim
+  let energyNorm = clamp((radius * radius) / max(effR * effR, 1e-3), 0.26, 1.0);
+  let bokehBlend = smoothstep(0.9, 4.8, coc);
+  let bokehRing = 1.0 + smoothstep(0.48, 0.94, d / max(effR, 0.5)) * 0.24 * bokehBlend;
+
+  // Soft Gaussian optical glow skirt around luminous front crests & Fresnel rims
+  let glowRadius = effR + coc * 0.72 + 2.2;
+  let skirt = exp(-2.4 * (d / max(glowRadius, 0.5)) * (d / max(glowRadius, 0.5))) *
+              (1.0 - smoothstep(0.85, 1.35, d / max(glowRadius, 0.5)));
+  let skirtStrength = (0.14 + fresnel * 0.24 + bokehBlend * 0.14);
+
+  let shapeAlpha = clamp(cov * mix(1.0, energyNorm * bokehRing, bokehBlend * 0.72) + skirt * skirtStrength * (1.0 - cov * 0.6), 0.0, 1.0);
+  let finalAlpha = clamp(shapeAlpha * inp.color.a, 0.0, 1.0);
+  if (finalAlpha <= 0.002) { discard; }
+
+  // Luminance-weighted perceptual alpha calibration in linear HDR so emissive=0 matches Canvas 2D parity
+  var outAlpha = finalAlpha;
+  if (isHdr) {
+    let srgbApprox = clamp(pow(max(inp.color.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), vec3<f32>(0.0), vec3<f32>(1.0));
+    let l = dot(srgbApprox, vec3<f32>(0.2126, 0.7152, 0.0722));
+    outAlpha = mix(1.0 - srgbScalarToLinearF(1.0 - finalAlpha), srgbScalarToLinearF(finalAlpha), l);
+  }
+
+  // Fresnel rim specular sheen + calibrated linear core highlight (no white washout in HDR)
+  let coreSpec = exp(-2.8 * (d / max(radius, 0.6)) * (d / max(radius, 0.6))) * (1.0 - bokehBlend * 0.65);
+  let fresnelLift = 1.0 + fresnel * (0.24 + 0.30 * coreSpec);
+  let whiteLift = select(0.16, 0.022, isHdr);
+  let col = inp.color.rgb * fresnelLift + vec3<f32>(whiteLift) * coreSpec * fresnel;
+
+  return formatPassOutput(col * outAlpha, outAlpha, passMode);
+}
+`
+);
+function isGpuFieldLayer(layer) {
+  if (layer.type !== "field")
+    return false;
+  if (layer.layout !== "sphere")
+    return false;
+  if (layer.gpu === false)
+    return false;
+  if (layer.fixed)
+    return false;
+  if (layer.clipRect || layer.edgeFade || layer.blurMask || layer.reveal !== void 0)
+    return false;
+  if ((layer.motionBlur ?? 0) > 0.01)
+    return false;
+  if (layer.rotateX !== void 0 || layer.rotateY !== void 0)
+    return false;
+  if (layer.blendMode && layer.blendMode !== "source-over" && layer.blendMode !== "lighter" && layer.blendMode !== "screen") {
+    return false;
+  }
+  return true;
+}
+var GpuFieldEngine = class {
+  device;
+  shaderModule;
+  bindGroupLayout;
+  pipelineLayout;
+  pipelines = /* @__PURE__ */ new Map();
+  slots = [];
+  constructor(device) {
+    this.device = device;
+    this.shaderModule = device.createShaderModule({ code: FIELD_WGSL });
+    this.bindGroupLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 1 | 2, buffer: { type: "uniform", minBindingSize: UNIFORM_BYTES } },
+        { binding: 1, visibility: 1, buffer: { type: "read-only-storage" } }
+      ]
+    });
+    this.pipelineLayout = device.createPipelineLayout({
+      bindGroupLayouts: [this.bindGroupLayout]
+    });
+  }
+  getPipeline(targetFormat, blendMode) {
+    const key = `${targetFormat}:${blendMode}`;
+    let pipe = this.pipelines.get(key);
+    if (!pipe) {
+      const blend = blendMode === "lighter" ? {
+        color: { srcFactor: "one", dstFactor: "one", operation: "add" },
+        alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
+      } : blendMode === "screen" ? {
+        color: { srcFactor: "one", dstFactor: "one-minus-src", operation: "add" },
+        alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
+      } : {
+        color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+        alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
+      };
+      pipe = this.device.createRenderPipeline({
+        layout: this.pipelineLayout,
+        vertex: { module: this.shaderModule, entryPoint: "vs_field" },
+        fragment: {
+          module: this.shaderModule,
+          entryPoint: "fs_field",
+          targets: [{ format: targetFormat, blend }]
+        },
+        primitive: { topology: "triangle-list" }
+      });
+      this.pipelines.set(key, pipe);
+    }
+    return pipe;
+  }
+  ensureSlot(slotIdx, requiredInstances) {
+    while (this.slots.length <= slotIdx) {
+      this.slots.push(null);
+    }
+    let slot = this.slots[slotIdx];
+    const minCap = Math.max(256, requiredInstances);
+    if (!slot) {
+      const cap = Math.pow(2, Math.ceil(Math.log2(minCap)));
+      const uniformBuffer = this.device.createBuffer({
+        size: UNIFORM_BYTES,
+        usage: BUF_UNIFORM2 | BUF_COPY_DST2
+      });
+      const uniformBufferExcess = this.device.createBuffer({
+        size: UNIFORM_BYTES,
+        usage: BUF_UNIFORM2 | BUF_COPY_DST2
+      });
+      const instanceBuffer = this.device.createBuffer({
+        size: cap * BYTES_PER_INSTANCE,
+        usage: BUF_STORAGE2 | BUF_COPY_DST2
+      });
+      const bindGroup = this.device.createBindGroup({
+        layout: this.bindGroupLayout,
+        entries: [
+          { binding: 0, resource: { buffer: uniformBuffer } },
+          { binding: 1, resource: { buffer: instanceBuffer } }
+        ]
+      });
+      const bindGroupExcess = this.device.createBindGroup({
+        layout: this.bindGroupLayout,
+        entries: [
+          { binding: 0, resource: { buffer: uniformBufferExcess } },
+          { binding: 1, resource: { buffer: instanceBuffer } }
+        ]
+      });
+      slot = {
+        uniformBuffer,
+        uniformBufferExcess,
+        instanceBuffer,
+        instanceCapacity: cap,
+        staging: new Float32Array(cap * FLOATS_PER_INSTANCE),
+        bindGroup,
+        bindGroupExcess
+      };
+      this.slots[slotIdx] = slot;
+    } else if (slot.instanceCapacity < requiredInstances) {
+      const cap = Math.pow(2, Math.ceil(Math.log2(minCap)));
+      try {
+        slot.instanceBuffer?.destroy();
+      } catch {
+      }
+      slot.instanceBuffer = this.device.createBuffer({
+        size: cap * BYTES_PER_INSTANCE,
+        usage: BUF_STORAGE2 | BUF_COPY_DST2
+      });
+      slot.instanceCapacity = cap;
+      slot.staging = new Float32Array(cap * FLOATS_PER_INSTANCE);
+      slot.bindGroup = this.device.createBindGroup({
+        layout: this.bindGroupLayout,
+        entries: [
+          { binding: 0, resource: { buffer: slot.uniformBuffer } },
+          { binding: 1, resource: { buffer: slot.instanceBuffer } }
+        ]
+      });
+      slot.bindGroupExcess = this.device.createBindGroup({
+        layout: this.bindGroupLayout,
+        entries: [
+          { binding: 0, resource: { buffer: slot.uniformBufferExcess } },
+          { binding: 1, resource: { buffer: slot.instanceBuffer } }
+        ]
+      });
+    }
+    return slot;
+  }
+  buildSphereInstances(layer, t, cam, hdrLinear) {
+    const localT = t - (layer.from ?? 0);
+    const colorsRaw = layer.colors && layer.colors.length > 0 ? layer.colors : ["#22C55E", "#A3E635", "#FACC15"];
+    const parsedColors = colorsRaw.map(parseColorRgb01);
+    const colorAxis = layer.colorAxis ?? "x";
+    const envAmp = sampleEnvelope(layer, t);
+    const baseAmp = Math.max(0, evalAnimatable(layer.amplitude, t, 0.8));
+    const amp = envAmp !== null ? baseAmp * (0.14 + 0.96 * envAmp) : baseAmp;
+    const freq = layer.frequency ?? 2;
+    const speed = layer.speed ?? 1.4;
+    const phase = layer.phase ?? 0;
+    const seed = layer.seed ?? 17;
+    const glow = layer.glow ?? 0;
+    const radius = Math.max(8, evalAnimatable(layer.radius, t, 140));
+    const rotX = evalAnimatable(layer.rotX, t, 12) * Math.PI / 180;
+    const rotY = evalAnimatable(layer.rotY, t, localT * 28) * Math.PI / 180;
+    const rotZ = evalAnimatable(layer.rotZ, t, 0) * Math.PI / 180;
+    const persp = Math.max(120, layer.perspective ?? 460);
+    const depthFade = clamp(layer.depthFade ?? 0.88, 0, 1);
+    const displace = layer.displace ?? 0.12;
+    const sphereStyle = layer.sphereStyle ?? "dots";
+    const cavityLevel = clamp(layer.cavity ?? 0.42, 0, 0.85);
+    const itemW = layer.itemWidth ?? Math.max(2.6, radius * (sphereStyle === "ribbon" ? 0.056 : 0.04));
+    const meridian = layer.meridianGrid ?? true;
+    const layerBlur = Math.max(0, evalAnimatable(layer.blur, t, 0));
+    const layerEmissive = clamp(evalAnimatable(layer.emissive, t, 0), 0, 8);
+    const layerZ = evalAnimatable(layer.z, t, 0);
+    const camAperture = clamp(cam.aperture ?? 0, 0, 1.5);
+    const focusDist = cam.focusDistance ?? 0;
+    const toOutputColor = (r01, g01, b01, gain) => {
+      if (hdrLinear) {
+        return [
+          srgbChannelToLinear(r01) * gain,
+          srgbChannelToLinear(g01) * gain,
+          srgbChannelToLinear(b01) * gain
+        ];
+      }
+      return [clamp(r01, 0, 1), clamp(g01, 0, 1), clamp(b01, 0, 1)];
+    };
+    const cosX = Math.cos(rotX);
+    const sinX = Math.sin(rotX);
+    const cosY = Math.cos(rotY);
+    const sinY = Math.sin(rotY);
+    const cosZ = Math.cos(rotZ);
+    const sinZ = Math.sin(rotZ);
+    const out = [];
+    if (sphereStyle === "ribbon") {
+      const hasBands = Boolean(layer.bands && layer.bands.length > 0);
+      const bandRowLen = hasBands ? layer.bands[0]?.length ?? 0 : 0;
+      const gridSide = hasBands ? Math.round(Math.sqrt(bandRowLen)) : 0;
+      const is2dFieldBands = hasBands && gridSide >= 6 && gridSide * gridSide === bandRowLen;
+      const isDualEdgeBands = !is2dFieldBands && hasBands && bandRowLen >= 40 && bandRowLen % 2 === 0;
+      const dualK = isDualEdgeBands ? bandRowLen / 2 : 0;
+      const depthBokeh2 = clamp(layer.depthBokeh ?? 0.8, 0, 1.5);
+      const audioBoost = clamp(amp, 0.14, 1.35);
+      if (glow > 10) {
+        const [grTop, ggTop, gbTop] = sampleColorStops01(parsedColors, 0.65);
+        const haloR = radius * (1.24 + clamp((glow - 10) / 46, 0, 0.32));
+        const hAlpha = clamp((glow - 10) / 28 * (0.14 + 0.14 * depthBokeh2) * clamp(amp, 0.45, 1.15), 0.02, 0.32);
+        const [hr, hg, hb] = toOutputColor(grTop, ggTop, gbTop, 1 + layerEmissive * 0.4);
+        out.push({
+          z: -radius * 3,
+          x0: 0,
+          y0: radius * 0.03,
+          x1: 0,
+          y1: radius * 0.03,
+          r: haloR,
+          coc: 0,
+          fresnel: 0,
+          kind: 2,
+          cr: hr,
+          cg: hg,
+          cb: hb,
+          alpha: hAlpha
+        });
+      }
+      const colCount = Math.max(20, Math.min(26, Math.round(Math.sqrt((layer.count ?? 720) * 0.72))));
+      const frontSteps = 22;
+      const backSteps = 15;
+      const baseDotR = Math.max(1.45, Math.min(radius * 0.032, itemW * 0.52));
+      const dynDisp = clamp(displace || 0.085, 0.04, 0.11);
+      const sampleSliceBand = (colU, offset, count) => {
+        const bands = layer.bands;
+        const fps = layer.envelopeFps ?? 20;
+        const t0 = layer.envelopeStart ?? (layer.from ?? 0);
+        const fIdx = clamp((t - t0) * fps, 0, bands.length - 1);
+        const f0 = Math.floor(fIdx);
+        const f1 = Math.min(bands.length - 1, f0 + 1);
+        const ft = fIdx - f0;
+        const sm = ft * ft * (3 - 2 * ft);
+        const bPos = clamp(colU, 0, 1) * (count - 1);
+        const b0 = Math.floor(bPos);
+        const b1 = Math.min(count - 1, b0 + 1);
+        const bt = bPos - b0;
+        const v0 = lerp(bands[f0][offset + b0] ?? 0, bands[f0][offset + b1] ?? 0, bt);
+        const v1 = lerp(bands[f1][offset + b0] ?? v0, bands[f1][offset + b1] ?? v0, bt);
+        return clamp(lerp(v0, v1, sm), 0, 1);
+      };
+      const backPrims = [];
+      const frontPrims = [];
+      const colPhase = rotY / (Math.PI * 2) * 1.1;
+      const tiltY = Math.sin(rotY * 0.65) * 0.03;
+      const cY = Math.cos(tiltY);
+      const sY = Math.sin(tiltY);
+      const glowHdrLift = glow > 10 ? clamp((glow - 10) / 80, 0, 0.22) : 0;
+      for (let s = 0; s < colCount; s++) {
+        const rawU = (s / colCount + colPhase) % 1;
+        const sliceU = rawU < 0 ? rawU + 1 : rawU;
+        const tCol = sliceU * 2 - 1;
+        const wrapFade = 1 - smoothstep3(0.92, 1, Math.abs(tCol));
+        if (wrapFade <= 0.01)
+          continue;
+        const ux = Math.sin(tCol * Math.PI * 0.465);
+        const ySpan = Math.sqrt(Math.max(0.016, 1 - ux * ux));
+        const edgeTaper = Math.pow(ySpan, 0.55);
+        let merEnergy = 0.54;
+        if (isDualEdgeBands) {
+          const tNorm = sampleSliceBand(sliceU, 0, dualK);
+          const bNorm = sampleSliceBand(sliceU, dualK, dualK);
+          merEnergy = clamp(bNorm - tNorm, 0.16, 1.05);
+        } else if (hasBands && !is2dFieldBands) {
+          const mirror = layer.bandsSymmetric ?? bandRowLen <= 12;
+          const bandU = mirror ? Math.abs(ux) : sliceU;
+          merEnergy = clamp((sampleBand(layer, t, bandU) ?? 0.5) * 0.96 + 0.14, 0.14, 1.28);
+        } else {
+          const h1 = Math.sin(ux * 3.2 + localT * speed * 2.15 + phase + seed * 0.17);
+          const h2 = Math.cos(ux * 5.4 - localT * speed * 1.45 + seed * 0.29);
+          merEnergy = clamp(0.52 + (0.34 * h1 + 0.2 * h2) * audioBoost, 0.14, 1.18);
+        }
+        const pillWave = 0.5 + 0.48 * Math.sin(ux * 2.55 - localT * speed * 1.35 + phase * 1.15 + seed * 0.13) + (merEnergy - 0.5) * 0.65;
+        const isPillCol = pillWave > 0.64;
+        const frontCutY = -0.21 + 0.17 * Math.sin(ux * 2.8 + localT * speed * 1.7 + phase) + 0.09 * Math.cos(ux * 4.6 - localT * speed * 1.25 + seed * 0.37) + 0.11 * ux * Math.cos(localT * speed * 0.48 + 0.4) + (merEnergy - 0.5) * 0.12;
+        const lowerBowlStart = clamp(frontCutY + 0.42 + cavityLevel * 0.56, 0.3, 0.76);
+        const sideLimb = smoothstep3(0.75, 0.96, Math.abs(ux));
+        for (const side of [-1, 1]) {
+          const isBack = side < 0;
+          const steps = isBack ? backSteps : frontSteps;
+          const nodes = [];
+          for (let p = 0; p < steps; p++) {
+            const latU = steps > 1 ? p / (steps - 1) : 0.5;
+            const v = latU * 2 - 1;
+            const uy = Math.sin(v * Math.PI * 0.485) * ySpan;
+            const uzAbs = Math.sqrt(Math.max(0, 1 - ux * ux - uy * uy));
+            const uz = side * uzAbs;
+            const w1 = Math.sin(ux * 2.7 + uy * 1.25 + localT * speed * 1.85 + phase);
+            const w2 = Math.cos(ux * 4.1 - uy * 1.75 - localT * speed * 1.4 + seed * 0.23);
+            const w3 = Math.sin((ux * 1.8 - uy * 1.5 + uz * 1.2) * 1.45 + localT * speed * 2);
+            const topSculpt = uy < 0 ? -uy * (0.045 * Math.sin(ux * 3.1 + localT * speed * 1.7 + phase) + 0.025 * Math.cos(ux * 5.2 - localT * speed * 1.3)) : 0;
+            const organic = 0.52 * w1 + 0.3 * w2 + 0.18 * w3;
+            const r = radius * (1 + (organic * dynDisp * edgeTaper + topSculpt) * (0.48 + 0.62 * merEnergy));
+            const x0 = ux * r * 1.06;
+            const y0 = uy * r * 0.96;
+            const z0 = uz * r;
+            const x1 = x0 * cY + z0 * sY;
+            const z1 = -x0 * sY + z0 * cY;
+            const y2 = y0 * cosX - z1 * sinX;
+            const z2 = y0 * sinX + z1 * cosX;
+            const x3 = x1 * cosZ - y2 * sinZ;
+            const y3 = x1 * sinZ + y2 * cosZ;
+            const proj = persp / Math.max(40, persp - z2);
+            const sx = x3 * proj;
+            const sy = y3 * proj;
+            const zNorm = clamp(z2 / (radius * 1.08), -1, 1);
+            const depth01 = (zNorm + 1) * 0.5;
+            const ny = clamp(y3 / (radius * 1.02), -1, 1);
+            const upperBand = 1 - smoothstep3(frontCutY - 0.05, frontCutY + 0.07, ny);
+            const lowerBowl = smoothstep3(lowerBowlStart - 0.12, lowerBowlStart + 0.26, ny);
+            const rimArc = sideLimb * (1 - smoothstep3(0.68, 0.94, ny)) * smoothstep3(-0.72, -0.35, ny);
+            let alpha = 0;
+            let crest = 0;
+            if (!isBack) {
+              const cavityMask = cavityLevel > 0.04 ? Math.max(upperBand, rimArc * 0.96) : 1;
+              crest = upperBand * smoothstep3(-0.08, 0.32, zNorm);
+              const archAlpha = upperBand * (0.9 + 0.1 * merEnergy) * (0.78 + 0.22 * depth01);
+              const rimAlpha = rimArc * (0.8 + 0.18 * merEnergy);
+              alpha = clamp(Math.max(archAlpha, rimAlpha) * lerp(1, cavityMask, clamp(cavityLevel * 2.5, 0, 1)) * wrapFade, 0, 0.99);
+            } else {
+              const bowlAlpha = lowerBowl * (0.24 + 0.34 * sideLimb + 0.12 * merEnergy) * (1 - smoothstep3(0.92, 1.04, ny));
+              const backSideAlpha = sideLimb * smoothstep3(-0.1, 0.72, ny) * 0.32;
+              alpha = clamp(Math.max(bowlAlpha, backSideAlpha) * wrapFade, 0, 0.52);
+            }
+            const dotR = baseDotR * proj * lerp(0.72, 1.18, depth01) * (0.86 + 0.22 * crest + 0.12 * merEnergy);
+            const fresnel = clamp(Math.pow(1 - clamp(uzAbs, 0, 1), 2.1) * 0.85 + crest * 0.32, 0, 1.2);
+            const colorU = colorAxis === "y" ? clamp(0.88 - (ny + 0.85) * 0.48, 0, 1) : colorAxis === "depth" ? clamp(depth01 * 0.65 + crest * 0.35, 0, 1) : colorAxis === "amplitude" ? clamp(merEnergy * 0.62 + crest * 0.38, 0, 1) : clamp(sliceU * 0.75 + (1 - (ny + 1) * 0.5) * 0.25, 0, 1);
+            nodes.push({ sx, sy, z: z2, alpha, r: dotR, crest, colorU, ny, sideLimb, fresnel, depth01 });
+          }
+          for (let i = 0; i < nodes.length; i++) {
+            const a = nodes[i];
+            if (a.alpha <= 0.04)
+              continue;
+            const b = i + 1 < nodes.length ? nodes[i + 1] : null;
+            const segAlpha = b ? Math.min(a.alpha, b.alpha) : 0;
+            if (isBack) {
+              if (b && segAlpha > 0.05) {
+                const avgZ = (a.z + b.z) * 0.5;
+                const avgDepth01 = (a.depth01 + b.depth01) * 0.5;
+                const focalCoc = camAperture > 1e-3 ? Math.abs(layerZ + avgZ - focusDist) * camAperture * 0.015 : 0;
+                const orbBokehCoc = depthBokeh2 * radius * 0.042 * Math.pow(clamp(1 - avgDepth01, 0, 1), 1.15);
+                const [r01, g01, b01] = sampleColorStops01(parsedColors, (a.colorU + b.colorU) * 0.5);
+                const [cr, cg, cb] = toOutputColor(r01, g01, b01, 1 + layerEmissive * 0.55);
+                backPrims.push({
+                  z: avgZ,
+                  x0: a.sx,
+                  y0: a.sy,
+                  x1: b.sx,
+                  y1: b.sy,
+                  r: (a.r + b.r) * (0.48 + depthBokeh2 * 0.22),
+                  coc: layerBlur + orbBokehCoc + focalCoc,
+                  fresnel: (a.fresnel + b.fresnel) * 0.35,
+                  kind: 0,
+                  cr,
+                  cg,
+                  cb,
+                  alpha: clamp(segAlpha * (0.76 + 0.18 * a.sideLimb), 0.04, 0.72)
+                });
+              }
+            } else if (a.sideLimb > 0.42 && b && segAlpha > 0.14) {
+              const avgZ = (a.z + b.z) * 0.5;
+              const avgDepth01 = (a.depth01 + b.depth01) * 0.5;
+              const focalCoc = camAperture > 1e-3 ? Math.abs(layerZ + avgZ - focusDist) * camAperture * 0.015 : 0;
+              const rimBokehCoc = depthBokeh2 * radius * 0.014 * Math.pow(clamp(1 - avgDepth01, 0, 1), 1.5);
+              const [r01, g01, b01] = sampleColorStops01(parsedColors, (a.colorU + b.colorU) * 0.5);
+              const spec = 0.14;
+              const gain = 1 + layerEmissive + glowHdrLift * 0.85;
+              const [cr, cg, cb] = toOutputColor(lerp(r01, 1, spec), lerp(g01, 1, spec), lerp(b01, 1, spec), gain);
+              frontPrims.push({
+                z: avgZ,
+                x0: a.sx,
+                y0: a.sy,
+                x1: b.sx,
+                y1: b.sy,
+                r: (a.r + b.r) * (0.49 + 0.16 * a.sideLimb),
+                coc: layerBlur + rimBokehCoc + focalCoc,
+                fresnel: clamp((a.fresnel + b.fresnel) * 0.65 + 0.25, 0, 1.3),
+                kind: 0,
+                cr,
+                cg,
+                cb,
+                alpha: clamp(segAlpha * 0.94, 0.1, 0.98)
+              });
+            } else if (isPillCol && b && segAlpha > 0.35 && a.crest > 0.4 && b.crest > 0.32) {
+              const avgZ = (a.z + b.z) * 0.5;
+              const avgDepth01 = (a.depth01 + b.depth01) * 0.5;
+              const focalCoc = camAperture > 1e-3 ? Math.abs(layerZ + avgZ - focusDist) * camAperture * 0.015 : 0;
+              const frontBokehCoc = depthBokeh2 * radius * 8e-3 * Math.pow(clamp(1 - avgDepth01, 0, 1), 1.8);
+              const [r01, g01, b01] = sampleColorStops01(parsedColors, (a.colorU + b.colorU) * 0.5);
+              const spec = 0.16 * a.crest;
+              const gain = 1 + layerEmissive + glowHdrLift * (0.4 + 0.6 * a.crest);
+              const [cr, cg, cb] = toOutputColor(lerp(r01, 1, spec), lerp(g01, 1, spec), lerp(b01, 1, spec), gain);
+              frontPrims.push({
+                z: avgZ,
+                x0: a.sx,
+                y0: a.sy,
+                x1: b.sx,
+                y1: b.sy,
+                r: (a.r + b.r) * 0.48,
+                coc: layerBlur + frontBokehCoc + focalCoc,
+                fresnel: clamp((a.fresnel + b.fresnel) * 0.5, 0, 1.2),
+                kind: 0,
+                cr,
+                cg,
+                cb,
+                alpha: clamp(segAlpha * 1, 0, 0.99)
+              });
+            } else {
+              const focalCoc = camAperture > 1e-3 ? Math.abs(layerZ + a.z - focusDist) * camAperture * 0.015 : 0;
+              const frontBokehCoc = depthBokeh2 * radius * 0.012 * Math.pow(clamp(1 - a.depth01, 0, 1), 1.6);
+              const [r01, g01, b01] = sampleColorStops01(parsedColors, a.colorU);
+              const spec = 0.16 * a.crest;
+              const gain = 1 + layerEmissive + glowHdrLift * (0.35 + 0.65 * a.crest);
+              const [cr, cg, cb] = toOutputColor(lerp(r01, 1, spec), lerp(g01, 1, spec), lerp(b01, 1, spec), gain);
+              frontPrims.push({
+                z: a.z,
+                x0: a.sx,
+                y0: a.sy,
+                x1: a.sx,
+                y1: a.sy,
+                r: Math.max(1, a.r * 1.04),
+                coc: layerBlur + frontBokehCoc + focalCoc,
+                fresnel: a.fresnel,
+                kind: 0,
+                cr,
+                cg,
+                cb,
+                alpha: a.alpha
+              });
+            }
+          }
+        }
+      }
+      backPrims.sort((a, b) => a.z - b.z);
+      for (let i = 0; i < backPrims.length; i++)
+        out.push(backPrims[i]);
+      if (cavityLevel > 0.04) {
+        const coreAlpha = clamp(cavityLevel * 1.48, 0.35, 0.88);
+        out.push({
+          z: 0,
+          x0: 0,
+          y0: radius * 0.1,
+          x1: 0,
+          y1: radius * 0.1,
+          r: radius * 0.76,
+          coc: 0,
+          fresnel: 0,
+          kind: 1,
+          cr: 0,
+          cg: 0,
+          cb: 0,
+          alpha: coreAlpha
+        });
+      }
+      frontPrims.sort((a, b) => a.z - b.z);
+      for (let i = 0; i < frontPrims.length; i++)
+        out.push(frontPrims[i]);
+      return out;
+    }
+    const depthBokeh = clamp(layer.depthBokeh ?? 0.55, 0, 1.5);
+    const shape = layer.shape ?? "circle";
+    const kindFlag = shape === "ring" ? 3 : shape === "diamond" ? 4 : shape === "square" ? 5 : 0;
+    const dotPrims = [];
+    const pushDot = (ux, uy, uz, lonU, latU) => {
+      const waveA = Math.sin(lonU * Math.PI * 2 * Math.max(1, Math.round(freq)) + localT * speed * 2.2 + phase);
+      const waveB = Math.cos(latU * Math.PI * 2 - localT * speed * 1.8 + seed);
+      const bandVal = layer.bands && layer.bands.length > 0 ? sampleBand(layer, t, Math.abs(ux)) : null;
+      const energy = clamp(bandVal !== null ? bandVal * 0.72 + ((waveA * 0.55 + waveB * 0.45) * 0.5 + 0.5) * 0.28 : (waveA * 0.55 + waveB * 0.45) * 0.5 + 0.5, 0, 1.25);
+      const disp = 1 + (energy - 0.5) * 2 * displace * amp;
+      const x = ux * radius * disp;
+      const y = uy * radius * disp;
+      const z = uz * radius * disp;
+      const x1 = x * cosY + z * sinY;
+      const z1 = -x * sinY + z * cosY;
+      const y2 = y * cosX - z1 * sinX;
+      const z2 = y * sinX + z1 * cosX;
+      const x3 = x1 * cosZ - y2 * sinZ;
+      const y3 = x1 * sinZ + y2 * cosZ;
+      const proj = persp / Math.max(40, persp - z2);
+      const depthNorm = clamp((z2 / (radius * 1.1) + 1) * 0.5, 0, 1);
+      const frontFactor = Math.pow(depthNorm, 1.45);
+      const nzAbs = clamp(Math.abs(z2 / Math.max(1, radius * 1.05)), 0, 1);
+      const fresnel = Math.pow(1 - nzAbs, 2.2);
+      const rimFactor = fresnel * 0.58;
+      const upperMask = clamp(0.76 - uy * 0.68 + (energy - 0.5) * 0.35, 0.08, 1);
+      const alpha = clamp(Math.max(lerp(1 - depthFade, 1, frontFactor) * Math.pow(upperMask, 1.2), rimFactor * (0.48 + 0.52 * upperMask)), 0.04, 1);
+      const sz = Math.max(0.8, itemW * 0.52 * proj * lerp(0.55, 1.25, depthNorm) * (0.78 + 0.34 * energy));
+      const colorU = colorAxis === "y" ? clamp((uy + 1) * 0.5, 0, 1) : colorAxis === "depth" ? depthNorm : colorAxis === "amplitude" ? clamp(energy, 0, 1) : clamp((x3 / (radius * 1.1) + 1) * 0.5, 0, 1);
+      const focalCoc = camAperture > 1e-3 ? Math.abs(layerZ + z2 - focusDist) * camAperture * 0.015 : 0;
+      const orbBokehCoc = depthBokeh * radius * 0.042 * Math.pow(clamp(1 - depthNorm, 0, 1), 1.35);
+      const [r01, g01, b01] = sampleColorStops01(parsedColors, colorU);
+      const glowLift = glow > 6 ? clamp((glow - 6) / 60, 0, 0.24) * (0.3 + 0.7 * frontFactor) : 0;
+      const [cr, cg, cb] = toOutputColor(r01, g01, b01, 1 + layerEmissive + glowLift);
+      dotPrims.push({
+        z: z2,
+        x0: x3 * proj,
+        y0: y3 * proj,
+        x1: x3 * proj,
+        y1: y3 * proj,
+        r: sz,
+        coc: layerBlur + orbBokehCoc + focalCoc,
+        fresnel: clamp(fresnel * 1.15, 0, 1.25),
+        kind: kindFlag,
+        cr,
+        cg,
+        cb,
+        alpha
+      });
+    };
+    if (meridian) {
+      const total = Math.max(48, Math.round(layer.count ?? 420));
+      const meridians = Math.max(12, Math.round(Math.sqrt(total * 1.35)));
+      const parallels = Math.max(8, Math.round(total / meridians));
+      for (let m = 0; m < meridians; m++) {
+        const lonU = m / meridians;
+        const lon = lonU * Math.PI * 2;
+        for (let p = 1; p < parallels; p++) {
+          const latU = p / parallels;
+          const lat = (latU - 0.5) * Math.PI * 0.92;
+          const cosLat = Math.cos(lat);
+          pushDot(cosLat * Math.cos(lon), Math.sin(lat), cosLat * Math.sin(lon), lonU, latU);
+        }
+      }
+    } else {
+      const total = Math.max(32, Math.round(layer.count ?? 360));
+      const golden = Math.PI * (3 - Math.sqrt(5));
+      for (let i = 0; i < total; i++) {
+        const latU = (i + 0.5) / total;
+        const uy = 1 - 2 * latU;
+        const rRing = Math.sqrt(Math.max(0, 1 - uy * uy));
+        const lon = golden * i;
+        pushDot(Math.cos(lon) * rRing, uy, Math.sin(lon) * rRing, (lon % (Math.PI * 2) + Math.PI * 2) / (Math.PI * 2), latU);
+      }
+    }
+    if (glow > 10) {
+      const [gr, gg, gb] = sampleColorStops01(parsedColors, 0.5);
+      const [hr, hg, hb] = toOutputColor(gr, gg, gb, 1 + layerEmissive * 0.35);
+      out.push({
+        z: -radius * 3,
+        x0: 0,
+        y0: 0,
+        x1: 0,
+        y1: 0,
+        r: radius * (1.26 + clamp((glow - 10) / 48, 0, 0.3)),
+        coc: 0,
+        fresnel: 0,
+        kind: 2,
+        cr: hr,
+        cg: hg,
+        cb: hb,
+        alpha: clamp((glow - 10) / 72, 0.04, 0.28)
+      });
+    }
+    dotPrims.sort((a, b) => a.z - b.z);
+    for (let i = 0; i < dotPrims.length; i++)
+      out.push(dotPrims[i]);
+    return out;
+  }
+  encodeLayer(slotIdx, encoder, targetView, targetFormat, hdrLinear, scene, layer, tSec, cam, srcW, srcH) {
+    const opacity = clamp(evalAnimatable(layer.opacity, tSec, 1), 0, 1);
+    if (opacity <= 2e-3)
+      return;
+    const prims = this.buildSphereInstances(layer, tSec, cam, hdrLinear);
+    if (prims.length === 0)
+      return;
+    const slot = this.ensureSlot(slotIdx, prims.length);
+    const buf = slot.staging;
+    for (let i = 0; i < prims.length; i++) {
+      const p = prims[i];
+      const o = i * FLOATS_PER_INSTANCE;
+      buf[o + 0] = p.x0;
+      buf[o + 1] = p.y0;
+      buf[o + 2] = p.x1;
+      buf[o + 3] = p.y1;
+      buf[o + 4] = p.r;
+      buf[o + 5] = p.coc;
+      buf[o + 6] = p.fresnel;
+      buf[o + 7] = p.kind;
+      buf[o + 8] = p.cr;
+      buf[o + 9] = p.cg;
+      buf[o + 10] = p.cb;
+      buf[o + 11] = p.alpha;
+    }
+    const lx = evalAnimatable(layer.x, tSec, 0);
+    const ly = evalAnimatable(layer.y, tSec, 0);
+    const s = evalAnimatable(layer.scale, tSec, 1);
+    const sx = layer.scaleX !== void 0 ? evalAnimatable(layer.scaleX, tSec, 1) : s;
+    const sy = layer.scaleY !== void 0 ? evalAnimatable(layer.scaleY, tSec, 1) : s;
+    const lrotRad = evalAnimatable(layer.rotate, tSec, 0) * Math.PI / 180;
+    const layerZ = evalAnimatable(layer.z, tSec, 0);
+    const stagePersp = 1200;
+    const perspScale = stagePersp / Math.max(60, stagePersp - layerZ);
+    const pxScale = Math.max(0.5, (srcW / Math.max(1, scene.width) + srcH / Math.max(1, scene.height)) * 0.5);
+    const aaPx = 1.25 / pxScale;
+    const rawBlend = layer.blendMode ?? "source-over";
+    const isHdrScreen = rawBlend === "screen" && hdrLinear;
+    const uData = new Float32Array([
+      scene.width,
+      scene.height,
+      srcW,
+      srcH,
+      cam.x,
+      cam.y,
+      cam.zoom,
+      cam.rotate * Math.PI / 180,
+      lx,
+      ly,
+      sx,
+      sy,
+      lrotRad,
+      opacity,
+      perspScale,
+      aaPx,
+      hdrLinear ? 1 : 0,
+      isHdrScreen ? 1 : 0,
+      0,
+      0
+    ]);
+    this.device.queue.writeBuffer(slot.uniformBuffer, 0, uData);
+    this.device.queue.writeBuffer(slot.instanceBuffer, 0, buf, 0, prims.length * FLOATS_PER_INSTANCE);
+    const primaryMode = rawBlend === "lighter" ? "lighter" : rawBlend === "screen" ? "screen" : "source-over";
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: targetView,
+          loadOp: "load",
+          storeOp: "store"
+        }
+      ]
+    });
+    pass.setPipeline(this.getPipeline(targetFormat, primaryMode));
+    pass.setBindGroup(0, slot.bindGroup);
+    pass.draw(6, prims.length, 0, 0);
+    pass.end();
+    if (isHdrScreen) {
+      const layerEmissive = clamp(evalAnimatable(layer.emissive, tSec, 0), 0, 8);
+      if (layerEmissive > 1e-3 || (layer.glow ?? 0) > 10) {
+        const uExcess = new Float32Array(uData);
+        uExcess[17] = 2;
+        this.device.queue.writeBuffer(slot.uniformBufferExcess, 0, uExcess);
+        const pass2 = encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view: targetView,
+              loadOp: "load",
+              storeOp: "store"
+            }
+          ]
+        });
+        pass2.setPipeline(this.getPipeline(targetFormat, "lighter"));
+        pass2.setBindGroup(0, slot.bindGroupExcess);
+        pass2.draw(6, prims.length, 0, 0);
+        pass2.end();
+      }
+    }
+  }
+  dispose() {
+    for (const s of this.slots) {
+      try {
+        s?.uniformBuffer?.destroy();
+        s?.uniformBufferExcess?.destroy();
+        s?.instanceBuffer?.destroy();
+      } catch {
+      }
+    }
+    this.slots.length = 0;
+    this.pipelines.clear();
+  }
+};
+
+// dist/gpuLayerEngine.js
+var UNIFORM_FLOATS3 = 56;
+var UNIFORM_BYTES2 = UNIFORM_FLOATS3 * 4;
+var CONVERT_UNIFORM_BYTES = 16;
+var MAX_QUAD_TEX_DIM = 4096;
+var MAX_MIP_LEVELS = 6;
+var MIP_CONVERT_WGSL = (
+  /* wgsl */
+  `
+struct ConvertUniforms {
+  // c0: (emissiveGain, layerOpacity, hdrLinearFlag, 0)
+  c0: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var srcTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> cu: ConvertUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_full(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>(3.0, -1.0),
+    vec2<f32>(-1.0, 3.0)
+  );
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+fn srgbScalarToLinearC(x: f32) -> f32 {
+  let c = clamp(x, 0.0, 1.0);
+  return select(c / 12.92, pow((c + 0.055) / 1.055, 2.4), c > 0.04045);
+}
+
+fn srgbToLinearC(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  let lo = x / 12.92;
+  let hi = pow((x + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+  return select(lo, hi, x > vec3<f32>(0.04045));
+}
+
+@fragment
+fn fs_mip_convert(inp: VsOut) -> @location(0) vec4<f32> {
+  let s = textureSampleLevel(srcTex, samp, inp.uv, 0.0);
+  let a = s.a;
+  if (a <= 1e-4) {
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+  }
+  let emissiveGain = cu.c0.x;
+  let layerOpacity = cu.c0.y;
+  let toLinear = cu.c0.z > 0.5;
+  if (toLinear) {
+    let straight = clamp(s.rgb / a, vec3<f32>(0.0), vec3<f32>(1.0));
+    let rawA = clamp(a * layerOpacity, 0.0, 1.0);
+    let l = dot(straight, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let aEff = mix(1.0 - srgbScalarToLinearC(1.0 - rawA), srgbScalarToLinearC(rawA), l);
+    let lin = srgbToLinearC(straight) * emissiveGain;
+    return vec4<f32>(lin * aEff, aEff);
+  }
+  return vec4<f32>(s.rgb * emissiveGain * layerOpacity, a * layerOpacity);
+}
+`
+);
+var MIP_DOWN_WGSL = (
+  /* wgsl */
+  `
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var srcTex: texture_2d<f32>;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_full(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>(3.0, -1.0),
+    vec2<f32>(-1.0, 3.0)
+  );
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+@fragment
+fn fs_mip_down(inp: VsOut) -> @location(0) vec4<f32> {
+  let dims = vec2<f32>(textureDimensions(srcTex, 0));
+  let h = vec2<f32>(0.5) / max(dims, vec2<f32>(1.0));
+  let uv = inp.uv;
+  let c0 = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>(-h.x, -h.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  let c1 = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>( h.x, -h.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  let c2 = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>(-h.x,  h.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  let c3 = textureSampleLevel(srcTex, samp, clamp(uv + vec2<f32>( h.x,  h.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  return (c0 + c1 + c2 + c3) * 0.25;
+}
+`
+);
+var QUAD_WGSL = (
+  /* wgsl */
+  `
+struct QuadUniforms {
+  // u0: (sceneW, sceneH, camX, camY)
+  u0: vec4<f32>,
+  // u1: (camZoom, cosCam, sinCam, perspective)
+  u1: vec4<f32>,
+  // u2: (quadOriginX, quadOriginY, quadSizeX, quadSizeY)
+  u2: vec4<f32>,
+  // u3: (layerX, layerY, sx, sy)
+  u3: vec4<f32>,
+  // u4: (cosRotZ, sinRotZ, pivot2dX, pivot2dY)
+  u4: vec4<f32>,
+  // u5: (cosRotX, sinRotX, cosRotY, sinRotY)
+  u5: vec4<f32>,
+  // u6: (worldTiltCenterX, worldTiltCenterY, layerZ, layerOpacity)
+  u6: vec4<f32>,
+  // u7: (focusDistance, aperture, layerBlurPx, frameIndex)
+  u7: vec4<f32>,
+  // u8: (contentMinX, contentMinY, contentMaxX, contentMaxY)
+  u8: vec4<f32>,
+  // u9: (bmLeft, bmRight, bmTop, bmBottom)
+  u9: vec4<f32>,
+  // u10: (bmBlurPx, emissiveGain, hdrLinearFlag, preLinearFlag)
+  u10: vec4<f32>,
+  // u11: (velLocalDx, velLocalDy, velScaleDeltaX, velScaleDeltaY)  (pre-multiplied by shutterSec)
+  u11: vec4<f32>,
+  // u12: (velRotDelta, velPivotX, velPivotY, passMode)
+  u12: vec4<f32>,
+  // u13: (texW, texH, maxMip, 0.0)
+  u13: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var quadTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> q: QuadUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) localPos: vec2<f32>,
+  @location(2) worldZ: f32,
+};
+
+@vertex
+fn vs_quad(@builtin(vertex_index) vid: u32) -> VsOut {
+  var uvs = array<vec2<f32>, 6>(
+    vec2<f32>(0.0, 0.0),
+    vec2<f32>(1.0, 0.0),
+    vec2<f32>(1.0, 1.0),
+    vec2<f32>(0.0, 0.0),
+    vec2<f32>(1.0, 1.0),
+    vec2<f32>(0.0, 1.0)
+  );
+  let uv = uvs[vid];
+  let localPos = q.u2.xy + uv * q.u2.zw;
+
+  // 1. Apply 2D layer transform (exact parity with Canvas 2D renderer2d.ts)
+  let piv2d = q.u4.zw;
+  let scaled = (localPos - piv2d) * q.u3.zw;
+  let cosRz = q.u4.x;
+  let sinRz = q.u4.y;
+  let rot2d = vec2<f32>(scaled.x * cosRz - scaled.y * sinRz, scaled.x * sinRz + scaled.y * cosRz);
+  let world2d = q.u3.xy + piv2d + rot2d;
+
+  // 2. Apply 3D Y-then-X tilt around worldTiltCenter and translate to layerZ
+  let rel = world2d - q.u6.xy;
+  let cosX = q.u5.x;
+  let sinX = q.u5.y;
+  let cosY = q.u5.z;
+  let sinY = q.u5.w;
+  let x1 = rel.x * cosY;
+  let z1 = -rel.x * sinY;
+  let y2 = rel.y * cosX - z1 * sinX;
+  let z2 = rel.y * sinX + z1 * cosX;
+  let worldPos = vec3<f32>(q.u6.x + x1, q.u6.y + y2, q.u6.z + z2);
+
+  // 3. Apply virtual camera & hardware perspective projection (exact 1/w perspective-correct varyings)
+  let dCam = worldPos.xy - q.u0.zw;
+  let cosC = q.u1.y;
+  let sinC = q.u1.z;
+  let rotCam = vec2<f32>(dCam.x * cosC - dCam.y * sinC, dCam.x * sinC + dCam.y * cosC) * q.u1.x;
+
+  let persp = max(200.0, q.u1.w);
+  let viewDepth = max(40.0, persp - worldPos.z);
+  let clipW = viewDepth / persp;
+  let clipX = rotCam.x / max(q.u0.x * 0.5, 1.0);
+  let clipY = -rotCam.y / max(q.u0.y * 0.5, 1.0);
+
+  var out: VsOut;
+  out.pos = vec4<f32>(clipX, clipY, 0.0, clipW);
+  out.uv = uv;
+  out.localPos = localPos;
+  out.worldZ = worldPos.z;
+  return out;
+}
+
+fn ignQ(px: vec2<f32>, frame: f32) -> f32 {
+  let p = px + vec2<f32>(frame * 5.588238, frame * 2.138923);
+  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+fn srgbScalarToLinearQ(x: f32) -> f32 {
+  let c = clamp(x, 0.0, 1.0);
+  return select(c / 12.92, pow((c + 0.055) / 1.055, 2.4), c > 0.04045);
+}
+
+fn srgbToLinearQ(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  let lo = x / 12.92;
+  let hi = pow((x + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+  return select(lo, hi, x > vec3<f32>(0.04045));
+}
+
+fn sampleQuadTap(
+  uv: vec2<f32>,
+  lod: f32,
+  preLinear: bool,
+  toLinear: bool,
+  emissiveGain: f32,
+  layerOpacity: f32
+) -> vec4<f32> {
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+  }
+  if (preLinear) {
+    return textureSampleLevel(quadTex, samp, uv, lod);
+  }
+  let s = textureSampleLevel(quadTex, samp, uv, 0.0);
+  let a = s.a;
+  if (a <= 1e-4) {
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+  }
+  if (toLinear) {
+    let straight = clamp(s.rgb / a, vec3<f32>(0.0), vec3<f32>(1.0));
+    let rawA = clamp(a * layerOpacity, 0.0, 1.0);
+    let l = dot(straight, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let aEff = mix(1.0 - srgbScalarToLinearQ(1.0 - rawA), srgbScalarToLinearQ(rawA), l);
+    let lin = srgbToLinearQ(straight) * emissiveGain;
+    return vec4<f32>(lin * aEff, aEff);
+  }
+  return vec4<f32>(s.rgb * emissiveGain * layerOpacity, a * layerOpacity);
+}
+
+@fragment
+fn fs_quad(inp: VsOut) -> @location(0) vec4<f32> {
+  let focusDist = q.u7.x;
+  let aperture = q.u7.y;
+  let layerBlurPx = q.u7.z;
+  let frameIndex = q.u7.w;
+  let quadSize = max(q.u2.zw, vec2<f32>(1.0));
+  let texSize = max(q.u13.xy, vec2<f32>(1.0));
+  let maxMip = q.u13.z;
+  let toLinear = q.u10.z > 0.5;
+  let preLinear = q.u10.w > 0.5;
+  let emissiveGain = q.u10.y;
+  let layerOpacity = q.u6.w;
+
+  // 1. Exact per-pixel focal-plane Circle-of-Confusion from perspective-interpolated worldZ
+  let cocDepth = abs(inp.worldZ - focusDist) * aperture * 0.015;
+
+  // 2. Spatial directional optical blurMask ramp within left/right/top/bottom pixel margins
+  var maskFactor = 0.0;
+  let cMin = q.u8.xy;
+  let cMax = q.u8.zw;
+  let bm = q.u9;
+  if (bm.x > 0.5) { maskFactor = max(maskFactor, 1.0 - smoothstep(0.0, bm.x, inp.localPos.x - cMin.x)); }
+  if (bm.y > 0.5) { maskFactor = max(maskFactor, 1.0 - smoothstep(0.0, bm.y, cMax.x - inp.localPos.x)); }
+  if (bm.z > 0.5) { maskFactor = max(maskFactor, 1.0 - smoothstep(0.0, bm.z, inp.localPos.y - cMin.y)); }
+  if (bm.w > 0.5) { maskFactor = max(maskFactor, 1.0 - smoothstep(0.0, bm.w, cMax.y - inp.localPos.y)); }
+  let maskBlurPx = maskFactor * q.u10.x;
+
+  let totalBlurPx = clamp(cocDepth + maskBlurPx + layerBlurPx, 0.0, 44.0);
+
+  // Convert scene-space blur radius into layer-local UV axes so bokeh stays circular under scaleX != scaleY
+  let invAbsScale = vec2<f32>(1.0 / max(abs(q.u3.z), 0.05), 1.0 / max(abs(q.u3.w), 0.05));
+  let radUv = (vec2<f32>(totalBlurPx) * invAbsScale) / quadSize;
+  let radTexel = radUv * texSize;
+
+  // 3. Per-pixel local velocity vector around the exact 2D transform pivot (supports scaleX/scaleY/rotate)
+  let velPivot = q.u12.yz;
+  let relP = inp.localPos - velPivot;
+  let vLocalPx = q.u11.xy + relP * q.u11.zw + vec2<f32>(-relP.y, relP.x) * q.u12.x;
+  var velUv = vLocalPx / quadSize;
+  let velMag = length(velUv);
+  if (velMag > 0.48) {
+    velUv = velUv * (0.48 / velMag);
+  }
+
+  let noise = ignQ(inp.pos.xy, frameIndex);
+  var outPremul = vec4<f32>(0.0);
+
+  if (velMag < 0.0004 && totalBlurPx < 0.25) {
+    outPremul = sampleQuadTap(inp.uv, 0.0, preLinear, toLinear, emissiveGain, layerOpacity);
+  } else if (velMag >= 0.0004) {
+    // Mipmap-prefiltered adaptive 17/25/33-tap directional velocity blur with smooth zero-taper shutter
+    // and decoupled symmetric R2 2D bokeh offset when DoF/blur is also active
+    let velTexLen = length(velUv * texSize);
+    let halfN = select(select(8, 12, velTexLen > 18.0), 16, velTexLen > 45.0);
+    let totalTaps = f32(halfN * 2 + 1);
+    let velStepTex = (velTexLen * 1.04) / max(f32(halfN * 2), 1.0);
+    let bokehStepTex = select(
+      0.0,
+      sqrt(3.14159265 * max(radTexel.x * radTexel.y, 1.0) / totalTaps),
+      totalBlurPx >= 0.35
+    );
+    let tapLod = clamp(log2(max(max(velStepTex * 1.05, bokehStepTex * 0.9), 1.0)), 0.0, maxMip);
+    let noise2 = fract(noise * 1.61803399 + 0.38196601);
+
+    var acc = vec4<f32>(0.0);
+    var wSum = 0.0;
+    for (var i: i32 = -halfN; i <= halfN; i = i + 1) {
+      let f = (f32(i) + (noise - 0.5)) / f32(halfN);
+      let af = abs(f);
+      if (af >= 1.0) {
+        continue;
+      }
+      let w = exp(-3.5 * f * f) * (1.0 - smoothstep(0.68, 1.0, af));
+      var tapUv = inp.uv - velUv * f * 0.52;
+      if (totalBlurPx >= 0.35) {
+        // Decoupled R2 quasi-random 2D disc offset (uniform & centered at every velocity index i)
+        let k = f32(i + halfN);
+        let u1 = fract(0.5 + k * 0.7548776662 + noise);
+        let u2 = fract(0.5 + k * 0.5698402910 + noise2);
+        let rN = sqrt(u1);
+        let th = u2 * 6.283185307;
+        tapUv = tapUv + vec2<f32>(cos(th), sin(th)) * radUv * rN;
+      }
+      acc = acc + sampleQuadTap(tapUv, tapLod, preLinear, toLinear, emissiveGain, layerOpacity) * w;
+      wSum = wSum + w;
+    }
+    outPremul = acc / max(wSum, 1e-5);
+  } else {
+    // Mipmap-prefiltered 20\u201332-tap Vogel-spiral circular optical bokeh in linear HDR
+    let taps = select(20, 32, totalBlurPx > 3.5);
+    let invTaps = 1.0 / f32(taps);
+    let tapSpacingTex = sqrt(3.14159265 * max(radTexel.x * radTexel.y, 1.0) * invTaps);
+    let tapLod = clamp(log2(max(tapSpacingTex * 0.9, 1.0)), 0.0, maxMip);
+
+    let centerW = mix(1.0, 0.0, smoothstep(0.5, 3.0, totalBlurPx));
+    var acc = vec4<f32>(0.0);
+    var wSum = 0.0;
+    if (centerW > 0.001) {
+      let centerTap = sampleQuadTap(inp.uv, min(tapLod, 0.5), preLinear, toLinear, emissiveGain, layerOpacity);
+      acc = centerTap * centerW;
+      wSum = centerW;
+    }
+
+    let baseAng = noise * 6.283185307;
+    for (var k: i32 = 0; k < taps; k = k + 1) {
+      let fk = f32(k);
+      let rN = sqrt((fk + 0.5) * invTaps);
+      let th = fk * 2.39996323 + baseAng;
+      let tapUv = inp.uv + vec2<f32>(cos(th), sin(th)) * (radUv * rN);
+      let tap = sampleQuadTap(tapUv, tapLod, preLinear, toLinear, emissiveGain, layerOpacity);
+      let lum = min(2.5, dot(max(tap.rgb, vec3<f32>(0.0)), vec3<f32>(0.2126, 0.7152, 0.0722)));
+      let w = 1.0 + lum * 0.25;
+      acc = acc + tap * w;
+      wSum = wSum + w;
+    }
+    outPremul = acc / max(wSum, 1e-5);
+  }
+
+  let passMode = q.u12.w;
+  if (passMode > 1.5) {
+    // Pass 2 of continuous HDR screen blend: additive HDR excess strictly above 1.0
+    let excess = max(outPremul.rgb - vec3<f32>(1.0), vec3<f32>(0.0));
+    if (max(excess.r, max(excess.g, excess.b)) <= 0.0005) {
+      discard;
+    }
+    return vec4<f32>(excess, 0.0);
+  }
+  if (passMode > 0.5) {
+    // Pass 1 of continuous HDR screen blend: clamped SDR [0..1]
+    let clampedRgb = clamp(outPremul.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    if (max(clampedRgb.r, max(clampedRgb.g, clampedRgb.b)) <= 0.0005 && outPremul.a <= 0.001) {
+      discard;
+    }
+    return vec4<f32>(clampedRgb, clamp(outPremul.a, 0.0, 1.0));
+  }
+
+  if (outPremul.a <= 0.001 && max(outPremul.rgb.r, max(outPremul.rgb.g, outPremul.rgb.b)) <= 0.0005) {
+    discard;
+  }
+  return outPremul;
+}
+`
+);
+var FONT_STACKS_MEASURE = {
+  sans: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif',
+  rounded: 'ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif',
+  mono: 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace'
+};
+var sharedMeasureCtx;
+function getMeasureCtx() {
+  if (sharedMeasureCtx !== void 0)
+    return sharedMeasureCtx;
+  if (typeof document === "undefined") {
+    sharedMeasureCtx = null;
+    return null;
+  }
+  const c = document.createElement("canvas");
+  c.width = 4;
+  c.height = 4;
+  sharedMeasureCtx = c.getContext("2d");
+  return sharedMeasureCtx;
+}
+function buildMeasureFont(size, weight = 600, family = "sans", sceneFontFamily) {
+  if (family === "sans") {
+    if (sceneFontFamily) {
+      return `${weight} ${size}px ${sceneFontFamily}, ${FONT_STACKS_MEASURE.sans}`;
+    }
+    return `${weight} ${size}px ${FONT_STACKS_MEASURE.sans}`;
+  }
+  if (family === "mono" || family === "rounded") {
+    return `${weight} ${size}px ${FONT_STACKS_MEASURE[family]}`;
+  }
+  if (family === "pixel") {
+    return `${weight} ${size}px ${FONT_STACKS_MEASURE.mono}`;
+  }
+  return `${weight} ${size}px ${family}`;
+}
+function measureTextLineWidth(text, fontSize, fontWeight = 600, fontFamily = "sans", letterSpacing = 0, sceneFontFamily) {
+  if (!text)
+    return 0;
+  if (fontFamily === "pixel") {
+    return measurePixelBitmapText(text, fontSize, letterSpacing) + Math.max(2, fontSize / 7);
+  }
+  const ctx = getMeasureCtx();
+  if (ctx && typeof ctx.measureText === "function") {
+    ctx.font = buildMeasureFont(fontSize, fontWeight, fontFamily, sceneFontFamily);
+    if (Math.abs(letterSpacing) < 0.05) {
+      return ctx.measureText(text).width;
+    }
+    const chars = [...text];
+    let w = 0;
+    for (const ch of chars)
+      w += ctx.measureText(ch).width;
+    return w + letterSpacing * Math.max(0, chars.length - 1);
+  }
+  return text.length * (fontSize * 0.66 + Math.abs(letterSpacing));
+}
+function computeLayer2DPivot(layer, t, sx, sy, rotDeg) {
+  const ax = layer.anchorX ?? 0;
+  const ay = layer.anchorY ?? 0;
+  if ((ax !== 0 || ay !== 0) && (rotDeg !== 0 || sx !== 1 || sy !== 1)) {
+    const lw = "width" in layer ? evalAnimatable(layer.width, t, 0) : evalAnimatable(layer.clipRect?.width, t, 0);
+    const lh = "height" in layer ? evalAnimatable(layer.height, t, 0) : evalAnimatable(layer.clipRect?.height, t, 0);
+    return [lw * ax, lh * ay];
+  }
+  return [0, 0];
+}
+function needsGpuLayerPass(layer, t, cam) {
+  if (layer.fixed || layer.type === "gpuParticles")
+    return false;
+  if (layer.blendMode === "overlay" || layer.blendMode === "soft-light")
+    return false;
+  if (Math.abs(evalAnimatable(layer.z, t, 0)) > 0.01)
+    return true;
+  if (Math.abs(evalAnimatable(layer.rotateX, t, 0)) > 0.01)
+    return true;
+  if (Math.abs(evalAnimatable(layer.rotateY, t, 0)) > 0.01)
+    return true;
+  if (evalAnimatable(layer.emissive, t, 0) > 0.01)
+    return true;
+  if ((layer.motionBlur ?? 0) > 0.01)
+    return true;
+  if (layer.blurMask) {
+    const bm = layer.blurMask;
+    if ((bm.left ?? 0) > 0.5 || (bm.right ?? 0) > 0.5 || (bm.top ?? 0) > 0.5 || (bm.bottom ?? 0) > 0.5) {
+      return true;
+    }
+  }
+  if ((cam.aperture ?? 0) > 1e-3)
+    return true;
+  return false;
+}
+function measureLayerLocalBounds(layer, t, sceneW, sceneH, sceneFontFamily) {
+  if (layer.clipRect) {
+    return {
+      x: evalAnimatable(layer.clipRect.x, t, 0),
+      y: evalAnimatable(layer.clipRect.y, t, 0),
+      w: Math.max(8, evalAnimatable(layer.clipRect.width, t, sceneW)),
+      h: Math.max(8, evalAnimatable(layer.clipRect.height, t, sceneH))
+    };
+  }
+  switch (layer.type) {
+    case "card":
+    case "rect":
+    case "gradient":
+      return {
+        x: 0,
+        y: 0,
+        w: Math.max(8, evalAnimatable(layer.width, t, 200)),
+        h: Math.max(8, evalAnimatable(layer.height, t, 120))
+      };
+    case "html":
+    case "code":
+    case "wipe":
+    case "sparkline":
+    case "barChart":
+      return { x: 0, y: 0, w: Math.max(8, layer.width), h: Math.max(8, layer.height) };
+    case "media":
+      return {
+        x: 0,
+        y: 0,
+        w: Math.max(8, layer.width),
+        h: Math.max(8, layer.height + (layer.chromeTitle ? 34 : 0))
+      };
+    case "circle": {
+      const r = Math.max(2, evalAnimatable(layer.radius, t, 16));
+      const glow = Math.max(0, evalAnimatable(layer.glow, t, 0));
+      const ext = r * (1 + (layer.softEdge ?? 0) * 0.6) + glow * 2.25 + (layer.strokeWidth ?? 0) + 6;
+      return { x: -ext, y: -ext, w: ext * 2, h: ext * 2 };
+    }
+    case "progressRing": {
+      const ext = layer.radius + layer.thickness + 8;
+      return { x: -ext, y: -ext, w: ext * 2, h: ext * 2 };
+    }
+    case "field": {
+      if (layer.layout === "sphere" || layer.layout === "ring") {
+        const r = Math.max(12, evalAnimatable(layer.radius, t, 140)) * 1.45 + (layer.glow ?? 0);
+        return { x: -r, y: -r, w: r * 2, h: r * 2 };
+      }
+      const w = Math.max(32, evalAnimatable(layer.width, t, 800)) + (layer.itemWidth ?? 16) * 4 + (layer.glow ?? 0) * 2;
+      const h = Math.max(32, evalAnimatable(layer.height, t, 180)) * 1.5 + (layer.glow ?? 0) * 2;
+      return { x: -w * 0.5, y: -h * 0.5, w, h };
+    }
+    case "text": {
+      const fullText = layer.spans && layer.spans.length > 0 ? layer.spans.map((s) => s.text).join("") : layer.text;
+      const lines = fullText.split("\n");
+      const fs = Math.max(8, layer.fontSize);
+      const lh = (layer.lineHeight ?? 1.24) * fs;
+      const ls = layer.letterSpacing ?? 0;
+      const weight = layer.fontWeight ?? 600;
+      const family = layer.fontFamily ?? "sans";
+      let measuredMaxW = 0;
+      if (layer.spans && layer.spans.length > 0) {
+        let curLineW = 0;
+        for (const sp of layer.spans) {
+          const spParts = sp.text.split("\n");
+          for (let pi = 0; pi < spParts.length; pi++) {
+            curLineW += measureTextLineWidth(spParts[pi], fs, sp.fontWeight ?? weight, family, ls, sceneFontFamily);
+            if (pi < spParts.length - 1) {
+              if (curLineW > measuredMaxW)
+                measuredMaxW = curLineW;
+              curLineW = 0;
+            }
+          }
+        }
+        if (curLineW > measuredMaxW)
+          measuredMaxW = curLineW;
+      } else {
+        for (const ln of lines) {
+          const w = measureTextLineWidth(ln, fs, weight, family, ls, sceneFontFamily);
+          if (w > measuredMaxW)
+            measuredMaxW = w;
+        }
+      }
+      const glowPad = layer.glow ? Math.max(0, layer.glow) * 2.2 : 0;
+      const staggerExtraY = layer.stagger && layer.stagger !== "none" ? Math.abs(layer.staggerOffsetY ?? fs * 0.42) : 0;
+      const rawW = layer.maxWidth ? Math.max(layer.maxWidth + fs * 0.5, Math.min(measuredMaxW + fs * 0.4, layer.maxWidth + fs * 0.8)) : Math.max(fs * 1.5, measuredMaxW + fs * 0.8);
+      const estLines = layer.maxWidth ? Math.max(lines.length, Math.ceil(measuredMaxW / Math.max(fs, layer.maxWidth)) + lines.length) : lines.length;
+      const rawH = estLines * lh + fs * 0.9 + staggerExtraY;
+      const align = layer.align ?? "left";
+      const baseline = layer.baseline ?? "top";
+      const baseX = align === "center" ? -rawW * 0.5 : align === "right" ? -rawW : -fs * 0.25;
+      const baseY = baseline === "middle" ? -rawH * 0.5 : baseline === "alphabetic" ? -fs * 1.15 : -fs * 0.25;
+      return {
+        x: baseX - glowPad,
+        y: baseY - glowPad,
+        w: rawW + glowPad * 2,
+        h: rawH + glowPad * 2
+      };
+    }
+    case "counter": {
+      const fs = Math.max(8, layer.fontSize);
+      const val = evalAnimatable(layer.value, t, 0);
+      const decimals = layer.decimals ?? 0;
+      const formatted = val.toLocaleString("en-US", {
+        minimumFractionDigits: decimals,
+        maximumFractionDigits: decimals
+      });
+      const text = `${layer.prefix ?? ""}${formatted}${layer.suffix ?? ""}`;
+      const ls = layer.letterSpacing ?? -fs * 0.03;
+      const measuredW = measureTextLineWidth(text, fs, layer.fontWeight ?? 700, layer.fontFamily ?? "sans", ls, sceneFontFamily);
+      const estW = Math.max(fs * 2.5, measuredW + fs * 0.9);
+      const estH = fs * 1.6;
+      const align = layer.align ?? "left";
+      const x = align === "center" ? -estW * 0.5 : align === "right" ? -estW : -fs * 0.2;
+      return { x, y: -fs * 0.2, w: estW, h: estH };
+    }
+    case "badge": {
+      const fs = layer.fontSize ?? 13;
+      const px = layer.paddingX ?? 12;
+      const py = layer.paddingY ?? 6;
+      const dotSpace = layer.dotColor ? 14 : 0;
+      const tw = measureTextLineWidth(layer.text, fs, layer.fontWeight ?? 600, "sans", 0, sceneFontFamily);
+      const w = px * 2 + tw + dotSpace + 10;
+      const h = fs + py * 2 + 8;
+      return { x: -4, y: -4, w, h };
+    }
+    case "callout": {
+      const chars = Math.max(layer.text.length, layer.subtext?.length ?? 0);
+      return { x: -16, y: -16, w: Math.max(140, chars * 10 + 64), h: layer.subtext ? 92 : 68 };
+    }
+    case "keycap":
+      return { x: -8, y: -8, w: Math.max(64, layer.keys.length * 64 + 24), h: 56 };
+    case "path": {
+      if (layer.points && layer.points.length > 0) {
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const [px, py] of layer.points) {
+          if (px < minX)
+            minX = px;
+          if (py < minY)
+            minY = py;
+          if (px > maxX)
+            maxX = px;
+          if (py > maxY)
+            maxY = py;
+        }
+        const pad = (layer.strokeWidth ?? 3) * 2 + (layer.arrowSize ?? 10) + (layer.pulseRadius ?? 6) * 2 + 8;
+        return {
+          x: minX - pad,
+          y: minY - pad,
+          w: Math.max(16, maxX - minX + pad * 2),
+          h: Math.max(16, maxY - minY + pad * 2)
+        };
+      }
+      return { x: 0, y: 0, w: sceneW, h: sceneH };
+    }
+    case "group":
+    case "stack": {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      const isStack = layer.type === "stack";
+      const dir = isStack ? layer.direction ?? "column" : "column";
+      const gap = isStack ? layer.gap ?? 16 : 0;
+      const pad = isStack ? layer.padding ?? 0 : 0;
+      let stackOff = pad;
+      for (const ch of layer.children) {
+        const cb = measureLayerLocalBounds(ch, t, sceneW, sceneH, sceneFontFamily);
+        const childShadowPad = "shadow" in ch && ch.shadow ? Math.max(0, ch.shadow.blur) * 1.6 + Math.abs(ch.shadow.offsetY ?? 0) : 0;
+        const childBlurPad = Math.max(0, evalAnimatable(ch.blur, t, 0)) * 2.5;
+        const childPad = Math.max(childShadowPad, childBlurPad);
+        const bx0 = cb.x - childPad;
+        const by0 = cb.y - childPad;
+        const bx1 = cb.x + cb.w + childPad;
+        const by1 = cb.y + cb.h + childPad;
+        const cx = evalAnimatable(ch.x, t, 0) + (isStack && dir === "row" ? stackOff : isStack ? pad : 0);
+        const cy = evalAnimatable(ch.y, t, 0) + (isStack && dir === "column" ? stackOff : isStack ? pad : 0);
+        const cs = evalAnimatable(ch.scale, t, 1);
+        const csx = ch.scaleX !== void 0 ? evalAnimatable(ch.scaleX, t, 1) : cs;
+        const csy = ch.scaleY !== void 0 ? evalAnimatable(ch.scaleY, t, 1) : cs;
+        const cRotDeg = evalAnimatable(ch.rotate, t, 0);
+        const cRotRad = cRotDeg * Math.PI / 180;
+        const cosC = Math.cos(cRotRad);
+        const sinC = Math.sin(cRotRad);
+        const [cPivX, cPivY] = computeLayer2DPivot(ch, t, csx, csy, cRotDeg);
+        const corners = [
+          [bx0, by0],
+          [bx1, by0],
+          [bx1, by1],
+          [bx0, by1]
+        ];
+        for (const [px, py] of corners) {
+          const sxp = (px - cPivX) * csx;
+          const syp = (py - cPivY) * csy;
+          const wx = cx + cPivX + (sxp * cosC - syp * sinC);
+          const wy = cy + cPivY + (sxp * sinC + syp * cosC);
+          if (wx < minX)
+            minX = wx;
+          if (wy < minY)
+            minY = wy;
+          if (wx > maxX)
+            maxX = wx;
+          if (wy > maxY)
+            maxY = wy;
+        }
+        if (isStack) {
+          stackOff += (dir === "row" ? cb.w : cb.h) + gap;
+        }
+      }
+      if (Number.isFinite(minX) && Number.isFinite(minY)) {
+        return {
+          x: minX,
+          y: minY,
+          w: Math.max(16, maxX - minX),
+          h: Math.max(16, maxY - minY)
+        };
+      }
+      return { x: 0, y: 0, w: sceneW, h: sceneH };
+    }
+    default: {
+      const lx = evalAnimatable(layer.x, t, 0);
+      const ly = evalAnimatable(layer.y, t, 0);
+      return { x: -lx, y: -ly, w: sceneW, h: sceneH };
+    }
+  }
+}
+var GpuLayerEngine = class {
+  device;
+  quadShaderModule;
+  convertShaderModule;
+  downShaderModule;
+  quadBindGroupLayout;
+  quadPipelineLayout;
+  convertBindGroupLayout;
+  convertPipelineLayout;
+  downBindGroupLayout;
+  downPipelineLayout;
+  sampler;
+  quadPipelines = /* @__PURE__ */ new Map();
+  convertPipelines = /* @__PURE__ */ new Map();
+  downPipelines = /* @__PURE__ */ new Map();
+  slots = [];
+  constructor(device) {
+    this.device = device;
+    this.quadShaderModule = device.createShaderModule({ code: QUAD_WGSL });
+    this.convertShaderModule = device.createShaderModule({ code: MIP_CONVERT_WGSL });
+    this.downShaderModule = device.createShaderModule({ code: MIP_DOWN_WGSL });
+    this.quadBindGroupLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 2, sampler: { type: "filtering" } },
+        { binding: 1, visibility: 2, texture: { sampleType: "float" } },
+        { binding: 2, visibility: 1 | 2, buffer: { type: "uniform", minBindingSize: UNIFORM_BYTES2 } }
+      ]
+    });
+    this.quadPipelineLayout = device.createPipelineLayout({
+      bindGroupLayouts: [this.quadBindGroupLayout]
+    });
+    this.convertBindGroupLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 2, sampler: { type: "filtering" } },
+        { binding: 1, visibility: 2, texture: { sampleType: "float" } },
+        { binding: 2, visibility: 2, buffer: { type: "uniform", minBindingSize: CONVERT_UNIFORM_BYTES } }
+      ]
+    });
+    this.convertPipelineLayout = device.createPipelineLayout({
+      bindGroupLayouts: [this.convertBindGroupLayout]
+    });
+    this.downBindGroupLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: 2, sampler: { type: "filtering" } },
+        { binding: 1, visibility: 2, texture: { sampleType: "float" } }
+      ]
+    });
+    this.downPipelineLayout = device.createPipelineLayout({
+      bindGroupLayouts: [this.downBindGroupLayout]
+    });
+    this.sampler = device.createSampler({
+      magFilter: "linear",
+      minFilter: "linear",
+      mipmapFilter: "linear",
+      addressModeU: "clamp-to-edge",
+      addressModeV: "clamp-to-edge"
+    });
+  }
+  getQuadPipeline(targetFormat, effMode) {
+    const key = `${targetFormat}:${effMode}`;
+    let pipe = this.quadPipelines.get(key);
+    if (!pipe) {
+      let blend;
+      if (effMode === "lighter") {
+        blend = {
+          color: { srcFactor: "one", dstFactor: "one", operation: "add" },
+          alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
+        };
+      } else if (effMode === "screen") {
+        blend = {
+          color: { srcFactor: "one", dstFactor: "one-minus-src", operation: "add" },
+          alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
+        };
+      } else if (effMode === "multiply") {
+        blend = {
+          color: { srcFactor: "dst", dstFactor: "one-minus-src-alpha", operation: "add" },
+          alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
+        };
+      } else {
+        blend = {
+          color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+          alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
+        };
+      }
+      pipe = this.device.createRenderPipeline({
+        layout: this.quadPipelineLayout,
+        vertex: { module: this.quadShaderModule, entryPoint: "vs_quad" },
+        fragment: {
+          module: this.quadShaderModule,
+          entryPoint: "fs_quad",
+          targets: [{ format: targetFormat, blend }]
+        },
+        primitive: { topology: "triangle-list" }
+      });
+      this.quadPipelines.set(key, pipe);
+    }
+    return pipe;
+  }
+  getConvertPipeline(format) {
+    let pipe = this.convertPipelines.get(format);
+    if (!pipe) {
+      pipe = this.device.createRenderPipeline({
+        layout: this.convertPipelineLayout,
+        vertex: { module: this.convertShaderModule, entryPoint: "vs_full" },
+        fragment: {
+          module: this.convertShaderModule,
+          entryPoint: "fs_mip_convert",
+          targets: [{ format }]
+        },
+        primitive: { topology: "triangle-list" }
+      });
+      this.convertPipelines.set(format, pipe);
+    }
+    return pipe;
+  }
+  getDownPipeline(format) {
+    let pipe = this.downPipelines.get(format);
+    if (!pipe) {
+      pipe = this.device.createRenderPipeline({
+        layout: this.downPipelineLayout,
+        vertex: { module: this.downShaderModule, entryPoint: "vs_full" },
+        fragment: {
+          module: this.downShaderModule,
+          entryPoint: "fs_mip_down",
+          targets: [{ format }]
+        },
+        primitive: { topology: "triangle-list" }
+      });
+      this.downPipelines.set(format, pipe);
+    }
+    return pipe;
+  }
+  destroySlotMips(slot) {
+    if (slot.mipTex) {
+      try {
+        slot.mipTex.destroy();
+      } catch {
+      }
+    }
+    slot.mipTex = null;
+    slot.mipFormat = null;
+    slot.mipCount = 1;
+    slot.mipFullView = null;
+    slot.mipLevelViews = [];
+    slot.convertBindGroup = null;
+    slot.downBindGroups = [];
+    slot.mipBindGroup = null;
+    slot.mipBindGroupExcess = null;
+  }
+  ensureSlot(slotIdx, texW, texH) {
+    while (this.slots.length <= slotIdx) {
+      this.slots.push(null);
+    }
+    let slot = this.slots[slotIdx];
+    if (slot && slot.texW === texW && slot.texH === texH) {
+      return slot;
+    }
+    const canvas = slot?.canvas ?? document.createElement("canvas");
+    canvas.width = texW;
+    canvas.height = texH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx)
+      return null;
+    if (slot) {
+      this.destroySlotMips(slot);
+      try {
+        slot.uploadTex?.destroy();
+      } catch {
+      }
+    }
+    const uniformBuffer = slot?.uniformBuffer ?? this.device.createBuffer({
+      size: UNIFORM_BYTES2,
+      usage: 64 | 8
+    });
+    const uniformBufferExcess = slot?.uniformBufferExcess ?? this.device.createBuffer({
+      size: UNIFORM_BYTES2,
+      usage: 64 | 8
+    });
+    const convertUniformBuffer = slot?.convertUniformBuffer ?? this.device.createBuffer({
+      size: CONVERT_UNIFORM_BYTES,
+      usage: 64 | 8
+    });
+    const uploadTex = this.device.createTexture({
+      size: [texW, texH, 1],
+      format: "rgba8unorm",
+      usage: 4 | 2 | 16
+    });
+    const uploadView = uploadTex.createView();
+    const rawBindGroup = this.device.createBindGroup({
+      layout: this.quadBindGroupLayout,
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: uploadView },
+        { binding: 2, resource: { buffer: uniformBuffer } }
+      ]
+    });
+    const rawBindGroupExcess = this.device.createBindGroup({
+      layout: this.quadBindGroupLayout,
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: uploadView },
+        { binding: 2, resource: { buffer: uniformBufferExcess } }
+      ]
+    });
+    slot = {
+      canvas,
+      ctx,
+      uploadTex,
+      uploadView,
+      uniformBuffer,
+      uniformBufferExcess,
+      rawBindGroup,
+      rawBindGroupExcess,
+      texW,
+      texH,
+      mipTex: null,
+      mipFormat: null,
+      mipCount: 1,
+      mipFullView: null,
+      mipLevelViews: [],
+      convertUniformBuffer,
+      convertBindGroup: null,
+      downBindGroups: [],
+      mipBindGroup: null,
+      mipBindGroupExcess: null
+    };
+    this.slots[slotIdx] = slot;
+    return slot;
+  }
+  ensureSlotMips(slot, format) {
+    const desiredMips = Math.min(MAX_MIP_LEVELS, Math.max(1, Math.floor(Math.log2(Math.max(slot.texW, slot.texH))) + 1));
+    if (desiredMips <= 1)
+      return 1;
+    if (slot.mipTex && slot.mipFormat === format && slot.mipCount === desiredMips) {
+      return desiredMips;
+    }
+    this.destroySlotMips(slot);
+    const mipTex = this.device.createTexture({
+      size: [slot.texW, slot.texH, 1],
+      format,
+      mipLevelCount: desiredMips,
+      usage: 4 | 16
+    });
+    const mipFullView = mipTex.createView({ baseMipLevel: 0, mipLevelCount: desiredMips });
+    const mipLevelViews = [];
+    for (let m = 0; m < desiredMips; m++) {
+      mipLevelViews.push(mipTex.createView({ baseMipLevel: m, mipLevelCount: 1 }));
+    }
+    const convertBindGroup = this.device.createBindGroup({
+      layout: this.convertBindGroupLayout,
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: slot.uploadView },
+        { binding: 2, resource: { buffer: slot.convertUniformBuffer } }
+      ]
+    });
+    const downBindGroups = [];
+    for (let m = 1; m < desiredMips; m++) {
+      downBindGroups.push(this.device.createBindGroup({
+        layout: this.downBindGroupLayout,
+        entries: [
+          { binding: 0, resource: this.sampler },
+          { binding: 1, resource: mipLevelViews[m - 1] }
+        ]
+      }));
+    }
+    const mipBindGroup = this.device.createBindGroup({
+      layout: this.quadBindGroupLayout,
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: mipFullView },
+        { binding: 2, resource: { buffer: slot.uniformBuffer } }
+      ]
+    });
+    const mipBindGroupExcess = this.device.createBindGroup({
+      layout: this.quadBindGroupLayout,
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: mipFullView },
+        { binding: 2, resource: { buffer: slot.uniformBufferExcess } }
+      ]
+    });
+    slot.mipTex = mipTex;
+    slot.mipFormat = format;
+    slot.mipCount = desiredMips;
+    slot.mipFullView = mipFullView;
+    slot.mipLevelViews = mipLevelViews;
+    slot.convertBindGroup = convertBindGroup;
+    slot.downBindGroups = downBindGroups;
+    slot.mipBindGroup = mipBindGroup;
+    slot.mipBindGroupExcess = mipBindGroupExcess;
+    return desiredMips;
+  }
+  /**
+   * Rasterizes a single world layer into pooled offscreen slot `slotIdx`, uploads its RGBA8
+   * staging texture, and writes its 3D/optical uniforms before command buffer submission.
+   */
+  prepareQuad(slotIdx, scene, layer, tSec, cam, stageScale, frameIndex, hdrLinear, rasterizeLocal) {
+    const opacity = clamp(evalAnimatable(layer.opacity, tSec, 1), 0, 1);
+    if (opacity <= 2e-3)
+      return null;
+    const bounds = measureLayerLocalBounds(layer, tSec, scene.width, scene.height, scene.fontFamily);
+    const lx = evalAnimatable(layer.x, tSec, 0);
+    const ly = evalAnimatable(layer.y, tSec, 0);
+    const lz = evalAnimatable(layer.z, tSec, 0);
+    const s = evalAnimatable(layer.scale, tSec, 1);
+    const sx = layer.scaleX !== void 0 ? evalAnimatable(layer.scaleX, tSec, 1) : s;
+    const sy = layer.scaleY !== void 0 ? evalAnimatable(layer.scaleY, tSec, 1) : s;
+    const rotDeg = evalAnimatable(layer.rotate, tSec, 0);
+    const rotRad = rotDeg * Math.PI / 180;
+    const cosRz = Math.cos(rotRad);
+    const sinRz = Math.sin(rotRad);
+    const rxDeg = evalAnimatable(layer.rotateX, tSec, 0);
+    const ryDeg = evalAnimatable(layer.rotateY, tSec, 0);
+    const rxRad = rxDeg * Math.PI / 180;
+    const ryRad = ryDeg * Math.PI / 180;
+    const persp = Math.max(200, layer.perspective ?? 1200);
+    const [pivot2dX, pivot2dY] = computeLayer2DPivot(layer, tSec, sx, sy, rotDeg);
+    const tiltAx = layer.anchorX ?? 0.5;
+    const tiltAy = layer.anchorY ?? 0.5;
+    const localTiltX = bounds.x + bounds.w * tiltAx;
+    const localTiltY = bounds.y + bounds.h * tiltAy;
+    const tsx = (localTiltX - pivot2dX) * sx;
+    const tsy = (localTiltY - pivot2dY) * sy;
+    const worldTiltCenterX = lx + pivot2dX + (tsx * cosRz - tsy * sinRz);
+    const worldTiltCenterY = ly + pivot2dY + (tsx * sinRz + tsy * cosRz);
+    const cosX = Math.cos(rxRad);
+    const sinX = Math.sin(rxRad);
+    const cosY = Math.cos(ryRad);
+    const sinY = Math.sin(ryRad);
+    const testCorners = [
+      [bounds.x, bounds.y],
+      [bounds.x + bounds.w, bounds.y],
+      [bounds.x + bounds.w, bounds.y + bounds.h],
+      [bounds.x, bounds.y + bounds.h]
+    ];
+    let maxViewDepth = -Infinity;
+    for (const [cx, cy] of testCorners) {
+      const scx = (cx - pivot2dX) * sx;
+      const scy = (cy - pivot2dY) * sy;
+      const w2x = lx + pivot2dX + (scx * cosRz - scy * sinRz);
+      const w2y = ly + pivot2dY + (scx * sinRz + scy * cosRz);
+      const rx = w2x - worldTiltCenterX;
+      const ry = w2y - worldTiltCenterY;
+      const z1 = -rx * sinY;
+      const z2 = ry * sinX + z1 * cosX;
+      const vd = persp - (lz + z2);
+      if (vd > maxViewDepth)
+        maxViewDepth = vd;
+    }
+    if (maxViewDepth <= 40)
+      return null;
+    const emissive = clamp(evalAnimatable(layer.emissive, tSec, 0), 0, 8);
+    const emissiveGain = hdrLinear ? 1 + emissive : 1;
+    const layerBlurPx = Math.max(0, evalAnimatable(layer.blur, tSec, 0));
+    const bm = layer.blurMask;
+    const bmLeft = Math.max(0, bm?.left ?? 0);
+    const bmRight = Math.max(0, bm?.right ?? 0);
+    const bmTop = Math.max(0, bm?.top ?? 0);
+    const bmBottom = Math.max(0, bm?.bottom ?? 0);
+    const bmBlur = bmLeft > 0.5 || bmRight > 0.5 || bmTop > 0.5 || bmBottom > 0.5 ? Math.max(0, bm?.blur ?? 10) : 0;
+    let velLocalDx = 0;
+    let velLocalDy = 0;
+    let velScaleDeltaX = 0;
+    let velScaleDeltaY = 0;
+    let velRotDelta = 0;
+    if (layer.motionBlur && layer.motionBlur > 0.01) {
+      const from = layer.from ?? 0;
+      const to = layer.to ?? scene.duration;
+      const dt = 1 / 240;
+      const t0 = Math.max(from, tSec - dt);
+      const t1 = Math.min(to, tSec + dt);
+      const span = Math.max(1e-5, t1 - t0);
+      const shutterSec = clamp(layer.motionBlur, 0, 1.5) / 30;
+      const wx = (evalAnimatable(layer.x, t1, 0) - evalAnimatable(layer.x, t0, 0)) / span * shutterSec;
+      const wy = (evalAnimatable(layer.y, t1, 0) - evalAnimatable(layer.y, t0, 0)) / span * shutterSec;
+      const invSx = Math.abs(sx) > 0.05 ? 1 / sx : 1;
+      const invSy = Math.abs(sy) > 0.05 ? 1 / sy : 1;
+      velLocalDx = (wx * cosRz + wy * sinRz) * invSx;
+      velLocalDy = (-wx * sinRz + wy * cosRz) * invSy;
+      const s0 = evalAnimatable(layer.scale, t0, 1);
+      const s1 = evalAnimatable(layer.scale, t1, 1);
+      const sx0 = layer.scaleX !== void 0 ? evalAnimatable(layer.scaleX, t0, 1) : s0;
+      const sx1 = layer.scaleX !== void 0 ? evalAnimatable(layer.scaleX, t1, 1) : s1;
+      const sy0 = layer.scaleY !== void 0 ? evalAnimatable(layer.scaleY, t0, 1) : s0;
+      const sy1 = layer.scaleY !== void 0 ? evalAnimatable(layer.scaleY, t1, 1) : s1;
+      velScaleDeltaX = (sx1 - sx0) / span / Math.max(0.05, Math.abs(sx)) * shutterSec;
+      velScaleDeltaY = (sy1 - sy0) / span / Math.max(0.05, Math.abs(sy)) * shutterSec;
+      const r0 = evalAnimatable(layer.rotate, t0, 0);
+      const r1 = evalAnimatable(layer.rotate, t1, 0);
+      velRotDelta = (r1 - r0) * Math.PI / 180 / span * shutterSec;
+    }
+    const shadowBlur = "shadow" in layer && layer.shadow ? Math.max(0, layer.shadow.blur) * 1.8 + Math.abs(layer.shadow.offsetY ?? 0) : 0;
+    const maxTiltZ = (Math.abs(sinY) * bounds.w * Math.abs(sx) + Math.abs(sinX) * bounds.h * Math.abs(sy)) * 0.5;
+    const maxCoc = (Math.abs(lz - cam.focusDistance) + maxTiltZ) * cam.aperture * 0.015;
+    const maxSceneBlur = maxCoc + bmBlur + layerBlurPx;
+    const invAbsSx = 1 / Math.max(0.05, Math.abs(sx));
+    const invAbsSy = 1 / Math.max(0.05, Math.abs(sy));
+    const opticalPadX = Math.min(256, Math.max(24, shadowBlur, maxSceneBlur * 1.6 * invAbsSx + 16));
+    const opticalPadY = Math.min(256, Math.max(24, shadowBlur, maxSceneBlur * 1.6 * invAbsSy + 16));
+    const padX = Math.ceil(clamp(opticalPadX + Math.abs(velLocalDx) * 0.62, 24, 512));
+    const padY = Math.ceil(clamp(opticalPadY + Math.abs(velLocalDy) * 0.62, 24, 512));
+    const quadMinX = bounds.x - padX;
+    const quadMinY = bounds.y - padY;
+    const rawQuadW = Math.max(16, bounds.w + padX * 2);
+    const rawQuadH = Math.max(16, bounds.h + padY * 2);
+    const effScale = clamp(stageScale * Math.max(1, cam.zoom * Math.max(Math.abs(sx), Math.abs(sy))), stageScale, 4);
+    const rasterScale = Math.min(effScale, MAX_QUAD_TEX_DIM / rawQuadW, MAX_QUAD_TEX_DIM / rawQuadH);
+    const texW = Math.max(4, Math.min(MAX_QUAD_TEX_DIM, Math.ceil(rawQuadW * rasterScale)));
+    const texH = Math.max(4, Math.min(MAX_QUAD_TEX_DIM, Math.ceil(rawQuadH * rasterScale)));
+    const quadW = texW / rasterScale;
+    const quadH = texH / rasterScale;
+    const slot = this.ensureSlot(slotIdx, texW, texH);
+    if (!slot)
+      return null;
+    rasterizeLocal(slot.ctx, quadMinX, quadMinY, rasterScale);
+    this.device.queue.copyExternalImageToTexture({ source: slot.canvas }, { texture: slot.uploadTex, premultipliedAlpha: true }, [texW, texH]);
+    const maxVelTex = (Math.hypot(velLocalDx, velLocalDy) + (Math.abs(velScaleDeltaX) + Math.abs(velScaleDeltaY) + Math.abs(velRotDelta)) * Math.max(bounds.w, bounds.h) * 0.5) * rasterScale;
+    const mipFormat = hdrLinear ? "rgba16float" : "rgba8unorm";
+    const wantMips = (maxSceneBlur > 1.5 || maxVelTex > 2) && Math.max(texW, texH) >= 8;
+    const mipCount = wantMips ? this.ensureSlotMips(slot, mipFormat) : 1;
+    const useMips = wantMips && mipCount > 1;
+    if (useMips) {
+      const cu = new Float32Array([emissiveGain, opacity, hdrLinear ? 1 : 0, 0]);
+      this.device.queue.writeBuffer(slot.convertUniformBuffer, 0, cu);
+    }
+    const rawBlendMode = layer.blendMode ?? "source-over";
+    const useDualScreenPass = rawBlendMode === "screen" && hdrLinear;
+    const camRotRad = cam.rotate * Math.PI / 180;
+    const u = new Float32Array(UNIFORM_FLOATS3);
+    u[0] = scene.width;
+    u[1] = scene.height;
+    u[2] = cam.x;
+    u[3] = cam.y;
+    u[4] = cam.zoom;
+    u[5] = Math.cos(camRotRad);
+    u[6] = Math.sin(camRotRad);
+    u[7] = persp;
+    u[8] = quadMinX;
+    u[9] = quadMinY;
+    u[10] = quadW;
+    u[11] = quadH;
+    u[12] = lx;
+    u[13] = ly;
+    u[14] = sx;
+    u[15] = sy;
+    u[16] = cosRz;
+    u[17] = sinRz;
+    u[18] = pivot2dX;
+    u[19] = pivot2dY;
+    u[20] = cosX;
+    u[21] = sinX;
+    u[22] = cosY;
+    u[23] = sinY;
+    u[24] = worldTiltCenterX;
+    u[25] = worldTiltCenterY;
+    u[26] = lz;
+    u[27] = opacity;
+    u[28] = cam.focusDistance ?? 0;
+    u[29] = clamp(cam.aperture ?? 0, 0, 1.5);
+    u[30] = layerBlurPx;
+    u[31] = frameIndex;
+    u[32] = bounds.x;
+    u[33] = bounds.y;
+    u[34] = bounds.x + bounds.w;
+    u[35] = bounds.y + bounds.h;
+    u[36] = bmLeft;
+    u[37] = bmRight;
+    u[38] = bmTop;
+    u[39] = bmBottom;
+    u[40] = bmBlur;
+    u[41] = emissiveGain;
+    u[42] = hdrLinear ? 1 : 0;
+    u[43] = useMips ? 1 : 0;
+    u[44] = velLocalDx;
+    u[45] = velLocalDy;
+    u[46] = velScaleDeltaX;
+    u[47] = velScaleDeltaY;
+    u[48] = velRotDelta;
+    u[49] = pivot2dX;
+    u[50] = pivot2dY;
+    u[51] = useDualScreenPass ? 1 : 0;
+    u[52] = texW;
+    u[53] = texH;
+    u[54] = useMips ? mipCount - 1 : 0;
+    u[55] = 0;
+    this.device.queue.writeBuffer(slot.uniformBuffer, 0, u);
+    if (useDualScreenPass && emissive > 1e-3) {
+      const uExcess = new Float32Array(u);
+      uExcess[51] = 2;
+      this.device.queue.writeBuffer(slot.uniformBufferExcess, 0, uExcess);
+    }
+    return {
+      slotIdx,
+      blendMode: rawBlendMode,
+      emissive,
+      hdrLinear,
+      useMips,
+      mipFormat
+    };
+  }
+  encodeQuad(encoder, targetView, targetFormat, prepared) {
+    const slot = this.slots[prepared.slotIdx];
+    if (!slot)
+      return;
+    if (prepared.useMips && slot.mipTex && slot.convertBindGroup && slot.mipLevelViews.length > 1) {
+      const convPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: slot.mipLevelViews[0],
+            loadOp: "clear",
+            storeOp: "store",
+            clearValue: { r: 0, g: 0, b: 0, a: 0 }
+          }
+        ]
+      });
+      convPass.setPipeline(this.getConvertPipeline(prepared.mipFormat));
+      convPass.setBindGroup(0, slot.convertBindGroup);
+      convPass.draw(3, 1, 0, 0);
+      convPass.end();
+      const downPipe = this.getDownPipeline(prepared.mipFormat);
+      for (let m = 1; m < slot.mipCount; m++) {
+        const downPass = encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view: slot.mipLevelViews[m],
+              loadOp: "clear",
+              storeOp: "store",
+              clearValue: { r: 0, g: 0, b: 0, a: 0 }
+            }
+          ]
+        });
+        downPass.setPipeline(downPipe);
+        downPass.setBindGroup(0, slot.downBindGroups[m - 1]);
+        downPass.draw(3, 1, 0, 0);
+        downPass.end();
+      }
+    }
+    const activeBindGroup = prepared.useMips && slot.mipBindGroup ? slot.mipBindGroup : slot.rawBindGroup;
+    const activeExcessBindGroup = prepared.useMips && slot.mipBindGroupExcess ? slot.mipBindGroupExcess : slot.rawBindGroupExcess;
+    if (prepared.blendMode === "screen" && prepared.hdrLinear) {
+      const pass1 = encoder.beginRenderPass({
+        colorAttachments: [{ view: targetView, loadOp: "load", storeOp: "store" }]
+      });
+      pass1.setPipeline(this.getQuadPipeline(targetFormat, "screen"));
+      pass1.setBindGroup(0, activeBindGroup);
+      pass1.draw(6, 1, 0, 0);
+      pass1.end();
+      if (prepared.emissive > 1e-3) {
+        const pass2 = encoder.beginRenderPass({
+          colorAttachments: [{ view: targetView, loadOp: "load", storeOp: "store" }]
+        });
+        pass2.setPipeline(this.getQuadPipeline(targetFormat, "lighter"));
+        pass2.setBindGroup(0, activeExcessBindGroup);
+        pass2.draw(6, 1, 0, 0);
+        pass2.end();
+      }
+      return;
+    }
+    const effMode = prepared.blendMode === "lighter" || prepared.blendMode === "screen" || prepared.blendMode === "multiply" ? prepared.blendMode : "source-over";
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [{ view: targetView, loadOp: "load", storeOp: "store" }]
+    });
+    pass.setPipeline(this.getQuadPipeline(targetFormat, effMode));
+    pass.setBindGroup(0, activeBindGroup);
+    pass.draw(6, 1, 0, 0);
+    pass.end();
+  }
+  dispose() {
+    for (const s of this.slots) {
+      if (!s)
+        continue;
+      this.destroySlotMips(s);
+      try {
+        s.uploadTex?.destroy();
+        s.uniformBuffer?.destroy();
+        s.uniformBufferExcess?.destroy();
+        s.convertUniformBuffer?.destroy();
+      } catch {
+      }
+    }
+    this.slots.length = 0;
+    this.quadPipelines.clear();
+    this.convertPipelines.clear();
+    this.downPipelines.clear();
+  }
+};
+
+// dist/primitives.js
+function smoothstep4(edge0, edge1, x) {
+  const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+var bokehScratchCanvas = null;
+var bokehScratchCtx = null;
+function drawBlurredBatch(ctx, halfW, halfH, blurPx, drawFn) {
+  const supportsFilter = typeof ctx.filter === "string";
+  const prevFilter = supportsFilter ? ctx.filter : "none";
+  if (blurPx <= 0.25 || !supportsFilter) {
+    drawFn(ctx);
+    return;
+  }
+  const pad = Math.ceil(blurPx * 3 + 12);
+  const w = Math.min(2048, Math.max(32, Math.ceil(halfW * 2 + pad * 2)));
+  const h = Math.min(1024, Math.max(32, Math.ceil(halfH * 2 + pad * 2)));
+  if (typeof document !== "undefined") {
+    if (!bokehScratchCanvas) {
+      bokehScratchCanvas = document.createElement("canvas");
+      bokehScratchCanvas.width = w;
+      bokehScratchCanvas.height = h;
+      bokehScratchCtx = bokehScratchCanvas.getContext("2d");
+    } else if (bokehScratchCanvas.width < w || bokehScratchCanvas.height < h) {
+      bokehScratchCanvas.width = Math.max(bokehScratchCanvas.width, w);
+      bokehScratchCanvas.height = Math.max(bokehScratchCanvas.height, h);
+      bokehScratchCtx = bokehScratchCanvas.getContext("2d");
+    }
+  }
+  if (bokehScratchCanvas && bokehScratchCtx) {
+    const sctx = bokehScratchCtx;
+    const ox = w * 0.5;
+    const oy = h * 0.5;
+    sctx.save();
+    sctx.setTransform(1, 0, 0, 1, 0, 0);
+    sctx.clearRect(0, 0, w, h);
+    sctx.translate(ox, oy);
+    drawFn(sctx);
+    sctx.restore();
+    ctx.save();
+    ctx.filter = prevFilter && prevFilter !== "none" ? `${prevFilter} blur(${blurPx.toFixed(2)}px)` : `blur(${blurPx.toFixed(2)}px)`;
+    ctx.drawImage(bokehScratchCanvas, 0, 0, w, h, -ox, -oy, w, h);
+    ctx.restore();
+  } else {
+    drawFn(ctx);
+  }
+}
+function parseColorRgba(str) {
+  const s = str.trim();
+  const mRgba = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(s);
+  if (mRgba) {
+    return [Number(mRgba[1]), Number(mRgba[2]), Number(mRgba[3]), mRgba[4] !== void 0 ? Number(mRgba[4]) : 1];
+  }
+  const clean = s.replace(/^#/, "");
+  if (clean.length === 3) {
+    return [
+      parseInt(clean[0] + clean[0], 16),
+      parseInt(clean[1] + clean[1], 16),
+      parseInt(clean[2] + clean[2], 16),
+      1
+    ];
+  }
+  if (clean.length >= 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    const a = clean.length === 8 ? parseInt(clean.slice(6, 8), 16) / 255 : 1;
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return [r, g, b, Number.isFinite(a) ? a : 1];
+    }
+  }
+  return [255, 255, 255, 1];
+}
+function parseHexRgb(hex) {
+  const [r, g, b] = parseColorRgba(hex);
+  return [r, g, b];
+}
+function rgbaStr(r, g, b, a) {
+  return `rgba(${Math.round(clamp(r, 0, 255))},${Math.round(clamp(g, 0, 255))},${Math.round(clamp(b, 0, 255))},${clamp(a, 0, 1).toFixed(4)})`;
+}
+function sampleColorStops(colors, u) {
+  if (!colors || colors.length === 0)
+    return [255, 255, 255];
+  if (colors.length === 1)
+    return parseHexRgb(colors[0]);
+  const t = clamp(u, 0, 1) * (colors.length - 1);
+  const i0 = Math.floor(t);
+  const i1 = Math.min(colors.length - 1, i0 + 1);
+  const frac = t - i0;
+  const c0 = parseHexRgb(colors[i0]);
+  const c1 = parseHexRgb(colors[i1]);
+  return [lerp(c0[0], c1[0], frac), lerp(c0[1], c1[1], frac), lerp(c0[2], c1[2], frac)];
+}
+function hash1(n) {
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+  return x - Math.floor(x);
+}
+function sampleEnvelope2(layer, t) {
+  const env = layer.envelope;
+  if (!env || env.length === 0)
+    return null;
+  const fps = layer.envelopeFps ?? 20;
+  const t0 = layer.envelopeStart ?? (layer.from ?? 0);
+  const idx = (t - t0) * fps;
+  if (idx <= 0)
+    return clamp(env[0], 0, 2);
+  if (idx >= env.length - 1)
+    return clamp(env[env.length - 1], 0, 2);
+  const i0 = Math.floor(idx);
+  const i1 = Math.min(env.length - 1, i0 + 1);
+  const frac = idx - i0;
+  const sm = frac * frac * (3 - 2 * frac);
+  return clamp(lerp(env[i0], env[i1], sm), 0, 2);
+}
+function sampleBand2(layer, t, normPos) {
+  const bands = layer.bands;
+  if (!bands || bands.length === 0)
+    return null;
+  const fps = layer.envelopeFps ?? 20;
+  const t0 = layer.envelopeStart ?? (layer.from ?? 0);
+  const fIdx = clamp((t - t0) * fps, 0, bands.length - 1);
+  const f0 = Math.floor(fIdx);
+  const f1 = Math.min(bands.length - 1, f0 + 1);
+  const ft = fIdx - f0;
+  const sm = ft * ft * (3 - 2 * ft);
+  const row0 = bands[f0];
+  const row1 = bands[f1];
+  if (!row0 || row0.length === 0)
+    return null;
+  const bPos = clamp(normPos, 0, 1) * (row0.length - 1);
+  const b0 = Math.floor(bPos);
+  const b1 = Math.min(row0.length - 1, b0 + 1);
+  const bt = bPos - b0;
+  const v0 = lerp(row0[b0] ?? 0, row0[b1] ?? 0, bt);
+  const v1 = lerp(row1?.[b0] ?? v0, row1?.[b1] ?? v0, bt);
+  return clamp(lerp(v0, v1, sm), 0, 2);
+}
+var meshCanvas = null;
+var meshCtx = null;
+function drawColorGridMesh(ctx, gridA, gridB, mix, w, h) {
+  const rows = gridA.length;
+  const cols = rows > 0 ? gridA[0].length : 0;
+  if (rows < 2 || cols < 2)
+    return;
+  if (typeof document === "undefined" || !ctx.drawImage) {
+    const g = ctx.createLinearGradient(0, 0, w, h);
+    g.addColorStop(0, gridA[0][0]);
+    g.addColorStop(1, gridA[rows - 1][cols - 1]);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+    return;
+  }
+  const gw = Math.max(40, Math.min(144, cols * 3));
+  const gh = Math.max(22, Math.min(81, rows * 3));
+  if (!meshCanvas || meshCanvas.width !== gw || meshCanvas.height !== gh) {
+    meshCanvas = document.createElement("canvas");
+    meshCanvas.width = gw;
+    meshCanvas.height = gh;
+    meshCtx = meshCanvas.getContext("2d");
+  }
+  if (!meshCtx)
+    return;
+  const parsedA = gridA.map((row) => row.map(parseHexRgb));
+  const parsedB = gridB && gridB.length === rows ? gridB.map((row) => row.map(parseHexRgb)) : null;
+  const m = clamp(mix, 0, 1);
+  const img = meshCtx.createImageData(gw, gh);
+  const data = img.data;
+  for (let y = 0; y < gh; y++) {
+    const gy = y / (gh - 1) * (rows - 1);
+    const r0 = Math.floor(gy);
+    const r1 = Math.min(rows - 1, r0 + 1);
+    const vf = gy - r0;
+    const vs = vf * vf * (3 - 2 * vf);
+    for (let x = 0; x < gw; x++) {
+      const gx = x / (gw - 1) * (cols - 1);
+      const c0 = Math.floor(gx);
+      const c1 = Math.min(cols - 1, c0 + 1);
+      const uf = gx - c0;
+      const us = uf * uf * (3 - 2 * uf);
+      const sample = (g, ch) => {
+        const top = lerp(g[r0][c0][ch], g[r0][c1][ch], us);
+        const bot = lerp(g[r1][c0][ch], g[r1][c1][ch], us);
+        return lerp(top, bot, vs);
+      };
+      let r = sample(parsedA, 0);
+      let gVal = sample(parsedA, 1);
+      let b = sample(parsedA, 2);
+      if (parsedB && m > 1e-3) {
+        r = lerp(r, sample(parsedB, 0), m);
+        gVal = lerp(gVal, sample(parsedB, 1), m);
+        b = lerp(b, sample(parsedB, 2), m);
+      }
+      const idx = (y * gw + x) * 4;
+      data[idx] = Math.round(clamp(r, 0, 255));
+      data[idx + 1] = Math.round(clamp(gVal, 0, 255));
+      data[idx + 2] = Math.round(clamp(b, 0, 255));
+      data[idx + 3] = 255;
+    }
+  }
+  meshCtx.putImageData(img, 0, 0);
+  const prevSmooth = ctx.imageSmoothingEnabled;
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(meshCanvas, 0, 0, w, h);
+  ctx.imageSmoothingEnabled = prevSmooth;
+}
+function drawBilinearMesh(ctx, corners, w, h) {
+  drawColorGridMesh(ctx, [[corners[0], corners[1]], [corners[2], corners[3]]], void 0, 0, w, h);
+}
+function harmonicWave(u, timeSec, freq, speed, phase, seed) {
+  const s = seed * 0.37;
+  const t = timeSec * speed + phase;
+  const w1 = Math.sin(u * Math.PI * 2 * freq + t * 2.4 + s);
+  const w2 = Math.sin(u * Math.PI * 2 * (freq * 1.65) - t * 3.3 + s * 1.4);
+  const w3 = Math.cos(u * Math.PI * 2 * (freq * 0.85) + t * 1.7 - s * 0.8);
+  const raw = (0.55 * w1 + 0.28 * w2 + 0.17 * w3) * 0.5 + 0.5;
+  return clamp(raw, 0, 1);
+}
+function drawGradient(ctx, layer, t) {
+  const w = Math.max(0, evalAnimatable(layer.width, t, 1280));
+  const h = Math.max(0, evalAnimatable(layer.height, t, 720));
+  if (w <= 0 || h <= 0)
+    return;
+  const r = layer.radius ?? 0;
+  const kind = layer.kind ?? (layer.blobs && layer.blobs.length > 0 ? "mesh" : "linear");
+  if (layer.glow && layer.glow > 0.2) {
+    ctx.save();
+    ctx.shadowBlur = layer.glow;
+    ctx.shadowColor = layer.glowColor ?? layer.borderColors?.[0] ?? layer.baseColor ?? "#60A5FA";
+    ctx.fillStyle = layer.baseColor ?? "rgba(0,0,0,0.9)";
+    ctx.beginPath();
+    if (r > 0)
+      ctx.roundRect(0, 0, w, h, r);
+    else
+      ctx.rect(0, 0, w, h);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.save();
+  ctx.beginPath();
+  if (r > 0)
+    ctx.roundRect(0, 0, w, h, r);
+  else
+    ctx.rect(0, 0, w, h);
+  ctx.clip();
+  if (layer.baseColor) {
+    ctx.fillStyle = layer.baseColor;
+    ctx.fillRect(0, 0, w, h);
+  }
+  if (layer.meshKeyframes && layer.meshKeyframes.length > 0) {
+    const kfs = layer.meshKeyframes;
+    if (kfs.length === 1 || t <= kfs[0].t) {
+      drawColorGridMesh(ctx, kfs[0].grid, void 0, 0, w, h);
+    } else if (t >= kfs[kfs.length - 1].t) {
+      drawColorGridMesh(ctx, kfs[kfs.length - 1].grid, void 0, 0, w, h);
+    } else {
+      let lo = 0;
+      let hi = kfs.length - 1;
+      while (lo + 1 < hi) {
+        const mid = lo + hi >> 1;
+        if (kfs[mid].t <= t)
+          lo = mid;
+        else
+          hi = mid;
+      }
+      const k0 = kfs[lo];
+      const k1 = kfs[hi];
+      if (k1.step) {
+        drawColorGridMesh(ctx, k0.grid, void 0, 0, w, h);
+      } else {
+        const span = Math.max(1e-5, k1.t - k0.t);
+        const u = clamp((t - k0.t) / span, 0, 1);
+        drawColorGridMesh(ctx, k0.grid, k1.grid, u, w, h);
+      }
+    }
+  } else if (layer.meshGrid && layer.meshGrid.length >= 2) {
+    const mix = evalAnimatable(layer.meshMix, t, 0);
+    drawColorGridMesh(ctx, layer.meshGrid, layer.meshGridTo, mix, w, h);
+  } else if (layer.corners && layer.corners.length === 4) {
+    drawBilinearMesh(ctx, layer.corners, w, h);
+  } else if (kind === "linear" && layer.stops && layer.stops.length > 0) {
+    const angleDeg = evalAnimatable(layer.angle, t, 135);
+    const rad = (angleDeg - 90) * Math.PI / 180;
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const halfDiag = Math.hypot(w, h) * 0.5;
+    const dx = Math.cos(rad) * halfDiag;
+    const dy = Math.sin(rad) * halfDiag;
+    const g = ctx.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy);
+    for (const st of layer.stops) {
+      g.addColorStop(clamp(st.offset, 0, 1), st.color);
+    }
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  } else if (kind === "radial" && layer.stops && layer.stops.length > 0) {
+    const cx = evalAnimatable(layer.cx, t, w * 0.5);
+    const cy = evalAnimatable(layer.cy, t, h * 0.5);
+    const r0 = Math.max(0, evalAnimatable(layer.innerRadius, t, 0));
+    const r1 = Math.max(1, evalAnimatable(layer.outerRadius, t, Math.max(w, h) * 0.6));
+    const g = ctx.createRadialGradient(cx, cy, r0, cx, cy, r1);
+    for (const st of layer.stops) {
+      g.addColorStop(clamp(st.offset, 0, 1), st.color);
+    }
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  }
+  if (layer.blobs && layer.blobs.length > 0) {
+    const lFrom = layer.from ?? 0;
+    const lTo = layer.to ?? Number.POSITIVE_INFINITY;
+    const localT = t - lFrom;
+    const defaultBlend = layer.blobBlend ?? "screen";
+    const isCurl = layer.auroraStyle === "curl";
+    const curlAmt = isCurl ? clamp(layer.auroraNoise ?? 0.25, 0, 1) : 0;
+    const curlSpd = layer.auroraSpeed ?? 0.35;
+    const streakAmt = clamp(layer.lightLeakStreak ?? 0, 0, 1);
+    const layerEmissive = clamp(evalAnimatable(layer.emissive, t, 0), 0, 8);
+    const prevComp = ctx.globalCompositeOperation;
+    for (let i = 0; i < layer.blobs.length; i++) {
+      const b = layer.blobs[i];
+      const bFrom = b.from ?? lFrom;
+      const bTo = b.to ?? lTo;
+      if (t < bFrom || t > bTo)
+        continue;
+      const blobEmissive = clamp(evalAnimatable(b.emissive, t, 0), 0, 4);
+      const bop = clamp(evalAnimatable(b.opacity, t, 0.85) * (1 + blobEmissive * 0.25 + layerEmissive * 0.15), 0, 1.5);
+      if (bop <= 2e-3)
+        continue;
+      const sp = b.speed ?? 0.6;
+      const ph = b.phase ?? i * 1.9;
+      const curlDx = curlAmt > 1e-3 ? Math.sin(localT * curlSpd * 1.4 + ph * 1.3) * w * 0.045 * curlAmt : 0;
+      const curlDy = curlAmt > 1e-3 ? Math.cos(localT * curlSpd * 1.15 - ph) * h * 0.045 * curlAmt : 0;
+      const bx = evalAnimatable(b.x, t, w * 0.5) + (b.driftX ? Math.sin(localT * sp + ph) * b.driftX : 0) + curlDx;
+      const by = evalAnimatable(b.y, t, h * 0.5) + (b.driftY ? Math.cos(localT * sp * 0.85 + ph) * b.driftY : 0) + curlDy;
+      const baseR = Math.max(1, evalAnimatable(b.radius, t, Math.max(w, h) * 0.45));
+      const rx = Math.max(1, evalAnimatable(b.radiusX, t, baseR) * (1 + streakAmt * 0.45));
+      const ry = Math.max(1, evalAnimatable(b.radiusY, t, baseR) * (1 - streakAmt * 0.25));
+      const angRad = evalAnimatable(b.angle, t, 0) * Math.PI / 180;
+      const falloff = clamp(b.falloff ?? 2, 0.6, 6);
+      const maxExtent = 1.8;
+      const [cr, cg, cb] = parseHexRgb(b.color);
+      ctx.save();
+      ctx.globalCompositeOperation = b.blend ?? defaultBlend;
+      ctx.translate(bx, by);
+      if (Math.abs(angRad) > 1e-4)
+        ctx.rotate(angRad);
+      ctx.scale(rx, ry);
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, maxExtent);
+      const stops = [0, 0.16, 0.34, 0.54, 0.74, 0.9, 1];
+      for (const s of stops) {
+        const d = s * maxExtent;
+        const atten = s >= 1 ? 0 : Math.exp(-2.5 * Math.pow(Math.max(d, 1e-4), falloff));
+        g.addColorStop(s, rgbaStr(cr, cg, cb, clamp(bop * atten, 0, 1)));
+      }
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(0, 0, maxExtent, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.globalCompositeOperation = prevComp;
+  }
+  ctx.restore();
+  if (layer.borderWidth && layer.borderWidth > 0 && layer.borderColors && layer.borderColors.length > 0) {
+    ctx.save();
+    const angleDeg = evalAnimatable(layer.borderAngle, t, 90);
+    const rad = (angleDeg - 90) * Math.PI / 180;
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const halfDiag = Math.hypot(w, h) * 0.5;
+    const g = ctx.createLinearGradient(cx - Math.cos(rad) * halfDiag, cy - Math.sin(rad) * halfDiag, cx + Math.cos(rad) * halfDiag, cy + Math.sin(rad) * halfDiag);
+    const cols = layer.borderColors;
+    for (let i = 0; i < cols.length; i++) {
+      g.addColorStop(cols.length > 1 ? i / (cols.length - 1) : 0, cols[i]);
+    }
+    ctx.strokeStyle = g;
+    ctx.lineWidth = layer.borderWidth;
+    const inset = layer.borderWidth * 0.5;
+    ctx.beginPath();
+    if (r > 0)
+      ctx.roundRect(inset, inset, Math.max(0, w - layer.borderWidth), Math.max(0, h - layer.borderWidth), Math.max(0, r - inset));
+    else
+      ctx.rect(inset, inset, Math.max(0, w - layer.borderWidth), Math.max(0, h - layer.borderWidth));
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+function drawFieldShape(ctx, shape, x, y, w, h, cornerRadius) {
+  if (shape === "circle") {
+    const rad = Math.max(0.5, Math.min(w, h) * 0.5);
+    ctx.beginPath();
+    ctx.arc(x, y, rad, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (shape === "ring") {
+    const rad = Math.max(1, Math.min(w, h) * 0.5);
+    ctx.beginPath();
+    ctx.arc(x, y, rad, 0, Math.PI * 2);
+    ctx.lineWidth = Math.max(1.2, rad * 0.25);
+    ctx.stroke();
+  } else if (shape === "diamond") {
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(x, y - hh);
+    ctx.lineTo(x + hw, y);
+    ctx.lineTo(x, y + hh);
+    ctx.lineTo(x - hw, y);
+    ctx.closePath();
+    ctx.fill();
+  } else if (shape === "square") {
+    const sz = Math.min(w, h);
+    ctx.beginPath();
+    ctx.roundRect(x - sz * 0.5, y - sz * 0.5, sz, sz, cornerRadius ?? 0);
+    ctx.fill();
+  } else {
+    const cr = shape === "pill" ? Math.min(w, h) * 0.5 : cornerRadius ?? 2;
+    ctx.beginPath();
+    ctx.roundRect(x - w * 0.5, y - h * 0.5, w, h, cr);
+    ctx.fill();
+  }
+}
+function drawField(ctx, layer, t) {
+  const localT = t - (layer.from ?? 0);
+  const layout = layer.layout;
+  const shape = layer.shape ?? (layout === "line" ? "pill" : "circle");
+  const colors = layer.colors && layer.colors.length > 0 ? layer.colors : ["#22C55E", "#A3E635", "#FACC15"];
+  const colorAxis = layer.colorAxis ?? (layout === "sphere" ? "x" : "index");
+  const envAmp = sampleEnvelope2(layer, t);
+  const baseAmp = Math.max(0, evalAnimatable(layer.amplitude, t, 0.8));
+  const amp = envAmp !== null ? baseAmp * (0.14 + 0.96 * envAmp) : baseAmp;
+  const freq = layer.frequency ?? (layout === "sphere" ? 2 : 1.35);
+  const speed = layer.speed ?? 1.4;
+  const phase = layer.phase ?? 0;
+  const seed = layer.seed ?? 17;
+  const symmetry = layer.symmetry ?? (layout === "line" ? "center" : "none");
+  const glow = layer.glow ?? 0;
+  ctx.save();
+  if (layout === "scatter") {
+    const count = Math.max(4, Math.round(layer.count ?? 48));
+    const width = Math.max(20, evalAnimatable(layer.width, t, 1280));
+    const height = Math.max(20, evalAnimatable(layer.height, t, 720));
+    const itemW2 = layer.itemWidth ?? 2.6;
+    for (let i = 0; i < count; i++) {
+      const h1 = hash1(i * 1.13 + seed);
+      const h2 = hash1(i * 2.71 + seed + 31);
+      const h3 = hash1(i * 4.19 + seed + 73);
+      const driftX = Math.sin(localT * speed * (0.25 + h3 * 0.35) + h1 * 12) * 18;
+      const driftY = Math.cos(localT * speed * (0.2 + h2 * 0.3) + h2 * 10) * 14 - localT * speed * 4;
+      const px = ((h1 * width + driftX) % width + width) % width - width * 0.5;
+      const py = ((h2 * height + driftY) % height + height) % height - height * 0.5;
+      const twinkle = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(localT * speed * (1.5 + h3 * 2.5) + h1 * 20));
+      const sz = itemW2 * (0.55 + h3 * 0.95);
+      const [cr, cg, cb] = sampleColorStops(colors, h3);
+      ctx.fillStyle = rgbaStr(cr, cg, cb, twinkle * clamp(amp, 0.2, 1));
+      ctx.beginPath();
+      ctx.arc(px, py, sz * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    return;
+  }
+  if (layout === "line") {
+    const count = Math.max(1, Math.round(layer.count ?? 33));
+    const width = Math.max(10, evalAnimatable(layer.width, t, 1180));
+    const height = Math.max(8, evalAnimatable(layer.height, t, 145));
+    const step = count > 1 ? width / (count - 1) : 0;
+    const itemW2 = layer.itemWidth ?? Math.max(6, step * 0.52);
+    const minS = layer.minScale ?? 0.14;
+    const maxS = layer.maxScale ?? 1;
+    const innerGlow = clamp(layer.innerGlow ?? 0, 0, 1);
+    const rimHighlight = clamp(layer.rimHighlight ?? 0, 0, 1);
+    const edgeBlur = Math.max(0, evalAnimatable(layer.edgeBlur, t, 0));
+    const bars = [];
+    for (let i = 0; i < count; i++) {
+      const u = count > 1 ? i / (count - 1) : 0.5;
+      const distCenter = Math.abs(u - 0.5) * 2;
+      const bell = symmetry === "center" ? Math.exp(-distCenter * distCenter * 2.4) : 1;
+      const sampleU = symmetry === "mirror" ? distCenter : u;
+      let level;
+      if (layer.bands && layer.bands.length > 0) {
+        const binCount = layer.bands[0]?.length ?? 0;
+        const mirrorBands = layer.bandsSymmetric ?? binCount <= 12;
+        if (!mirrorBands) {
+          const bVal = sampleBand2(layer, t, u) ?? 0;
+          level = clamp(minS + (maxS - minS) * bVal * baseAmp, minS, 1.35);
+        } else {
+          const bandPos = symmetry === "center" ? distCenter : u;
+          const bVal = sampleBand2(layer, t - distCenter * 0.04, bandPos) ?? 0.4;
+          const ripple = 0.85 + 0.15 * harmonicWave(sampleU, localT, freq, speed, phase, seed);
+          const levelWave = clamp(bVal * ripple * 1.15, 0, 1.35);
+          level = clamp(minS + (maxS - minS) * levelWave * baseAmp * (0.18 + 0.82 * bell), minS, 1.32);
+        }
+      } else if (layer.envelope && layer.envelope.length > 0) {
+        const delayedT = t - distCenter * 0.12;
+        const eLocal = sampleEnvelope2(layer, delayedT) ?? 0.5;
+        const eSlow = sampleEnvelope2(layer, t - 0.06) ?? eLocal;
+        const lobe = 0.58 + 0.42 * Math.abs(Math.sin(u * Math.PI * 2.6 + localT * speed * 1.45 + seed));
+        const ripple = 0.78 + 0.22 * harmonicWave(sampleU, localT, freq, speed, phase, seed);
+        const levelWave = clamp((0.68 * eLocal + 0.32 * eSlow) * lobe * ripple * 1.18, 0, 1.3);
+        level = clamp(minS + (maxS - minS) * levelWave * baseAmp * (0.18 + 0.82 * bell), minS, 1.32);
+      } else {
+        const levelWave = harmonicWave(sampleU, localT, freq, speed, phase, seed);
+        level = clamp(minS + (maxS - minS) * levelWave * amp * (0.18 + 0.82 * bell), minS, 1.32);
+      }
+      const barH = Math.max(itemW2 * 1.15, height * level);
+      const px = -width * 0.5 + i * step;
+      const cU = colorAxis === "amplitude" ? clamp(level, 0, 1) : u;
+      const [cr, cg, cb] = sampleColorStops(colors, cU);
+      const isDirectBands = Boolean(layer.bands && layer.bands.length > 0 && !(layer.bandsSymmetric ?? (layer.bands[0]?.length ?? 0) <= 12));
+      const alpha = symmetry === "center" ? isDirectBands ? clamp(0.44 + 0.56 * Math.pow(1 - distCenter * 0.6, 1.1), 0.38, 1) : clamp(0.14 + 0.86 * Math.pow(1 - distCenter * 0.82, 1.25), 0.12, 1) : 1;
+      const tier = edgeBlur > 0.35 ? distCenter > 0.82 ? 3 : distCenter > 0.64 ? 2 : distCenter > 0.46 ? 1 : 0 : 0;
+      bars.push({ px, barH, cr, cg, cb, alpha, tier });
+    }
+    const tierBlurPx = [0, edgeBlur * 0.22, edgeBlur * 0.48, edgeBlur * 0.82];
+    const tierOrder = edgeBlur > 0.35 ? [3, 2, 1, 0] : [0];
+    const halfW = Math.min(920, width * 0.5 + itemW2 * 2 + glow);
+    const halfH = Math.min(480, height * 0.75 + glow);
+    for (const tierIdx of tierOrder) {
+      const blurPx = tierBlurPx[tierIdx];
+      let hasAny = false;
+      for (let i = 0; i < bars.length; i++) {
+        if (bars[i].tier === tierIdx && Math.abs(bars[i].px) <= 860) {
+          hasAny = true;
+          break;
+        }
+      }
+      if (!hasAny)
+        continue;
+      const bokeh = tierIdx === 3 ? 1 : tierIdx === 2 ? 0.65 : tierIdx === 1 ? 0.3 : 0;
+      const drawTier = (target) => {
+        for (let i = 0; i < bars.length; i++) {
+          const b = bars[i];
+          if (b.tier !== tierIdx || Math.abs(b.px) > 860)
+            continue;
+          if (glow > 0.2 || bokeh > 0) {
+            const haloSpread = glow * 0.42 + bokeh * edgeBlur * 0.55;
+            target.fillStyle = rgbaStr(b.cr, b.cg, b.cb, b.alpha * (0.16 + bokeh * 0.08));
+            drawFieldShape(target, shape, b.px, 0, itemW2 + haloSpread * 1.55, b.barH + haloSpread * 1.15, layer.cornerRadius);
+            target.fillStyle = rgbaStr(b.cr, b.cg, b.cb, b.alpha * (0.28 + bokeh * 0.08));
+            drawFieldShape(target, shape, b.px, 0, itemW2 + haloSpread * 0.65, b.barH + haloSpread * 0.5, layer.cornerRadius);
+          }
+          const coreAlpha = bokeh > 0.8 ? b.alpha * 0.68 : bokeh > 0.4 ? b.alpha * 0.84 : b.alpha;
+          const fill = rgbaStr(b.cr, b.cg, b.cb, coreAlpha);
+          target.fillStyle = fill;
+          target.strokeStyle = fill;
+          drawFieldShape(target, shape, b.px, 0, itemW2 * (1 + bokeh * 0.1), b.barH, layer.cornerRadius);
+          if (rimHighlight > 0.05 && bokeh < 0.75) {
+            const rr = lerp(b.cr, 255, 0.72);
+            const rg = lerp(b.cg, 255, 0.76);
+            const rb = lerp(b.cb, 255, 0.62);
+            const rimAlpha = rimHighlight * coreAlpha * (bokeh > 0.2 ? 0.52 : 0.92);
+            const rw = itemW2 * (1 + bokeh * 0.1) - 1.4;
+            const rh = Math.max(rw, b.barH - 1.4);
+            const cr = shape === "pill" ? Math.min(rw, rh) * 0.5 : layer.cornerRadius ?? 2;
+            target.strokeStyle = rgbaStr(rr, rg, rb, rimAlpha);
+            target.lineWidth = 1.8;
+            target.beginPath();
+            target.roundRect(b.px - rw * 0.5, -rh * 0.5, rw, rh, cr);
+            target.stroke();
+          }
+          if (innerGlow > 0.05) {
+            const ir = lerp(b.cr, 255, 0.76);
+            const ig = lerp(b.cg, 255, 0.8);
+            const ib = lerp(b.cb, 255, 0.66);
+            const innerFade = bokeh > 0.8 ? 0.48 : bokeh > 0.4 ? 0.72 : 0.94;
+            target.fillStyle = rgbaStr(ir, ig, ib, innerGlow * coreAlpha * innerFade);
+            drawFieldShape(target, shape, b.px, 0, itemW2 * 0.56, Math.max(itemW2 * 0.56, b.barH - itemW2 * 0.36), layer.cornerRadius);
+          }
+        }
+      };
+      drawBlurredBatch(ctx, halfW, halfH, blurPx, drawTier);
+    }
+    ctx.restore();
+    return;
+  }
+  if (layout === "grid") {
+    const count = Math.max(1, Math.round(layer.count ?? 64));
+    const cols = Math.max(1, Math.round(layer.cols ?? Math.ceil(Math.sqrt(count))));
+    const rows = Math.max(1, Math.ceil(count / cols));
+    const width = Math.max(10, evalAnimatable(layer.width, t, 480));
+    const height = Math.max(10, evalAnimatable(layer.height, t, 280));
+    const itemW2 = layer.itemWidth ?? 6;
+    const itemH = layer.itemHeight ?? itemW2;
+    const minS = layer.minScale ?? 0.35;
+    const maxS = layer.maxScale ?? 1.25;
+    if (glow > 0.2)
+      ctx.shadowBlur = glow;
+    for (let idx = 0; idx < count; idx++) {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const ux = cols > 1 ? col / (cols - 1) : 0.5;
+      const uy = rows > 1 ? row / (rows - 1) : 0.5;
+      const px = (ux - 0.5) * width;
+      const py = (uy - 0.5) * height;
+      const wv = harmonicWave(ux * 0.7 + uy * 0.5, localT, freq, speed, phase, seed);
+      const sc = lerp(minS, maxS, wv * amp);
+      const cU = colorAxis === "y" ? uy : colorAxis === "amplitude" ? wv : ux;
+      const [cr, cg, cb] = sampleColorStops(colors, cU);
+      const fill = rgbaStr(cr, cg, cb, clamp(0.35 + 0.65 * wv, 0.2, 1));
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = fill;
+      if (glow > 0.2)
+        ctx.shadowColor = fill;
+      drawFieldShape(ctx, shape, px, py, itemW2 * sc, itemH * sc, layer.cornerRadius);
+    }
+    ctx.restore();
+    return;
+  }
+  if (layout === "ring") {
+    const count = Math.max(3, Math.round(layer.count ?? 48));
+    const radius2 = Math.max(8, evalAnimatable(layer.radius, t, 120));
+    const itemW2 = layer.itemWidth ?? 6;
+    const itemH = layer.itemHeight ?? 24;
+    const rotZ2 = evalAnimatable(layer.rotZ, t, 0) * Math.PI / 180;
+    const minS = layer.minScale ?? 0.25;
+    const maxS = layer.maxScale ?? 1.35;
+    const displace2 = layer.displace ?? 0.16;
+    if (glow > 0.2)
+      ctx.shadowBlur = glow;
+    for (let i = 0; i < count; i++) {
+      const u = i / count;
+      const theta = u * Math.PI * 2 + rotZ2;
+      const wv = harmonicWave(u, localT, freq, speed, phase, seed);
+      const rr = radius2 * (1 + (wv - 0.5) * 2 * displace2 * amp);
+      const sc = lerp(minS, maxS, wv * amp);
+      const px = Math.cos(theta) * rr;
+      const py = Math.sin(theta) * rr;
+      const cU = colorAxis === "amplitude" ? wv : u;
+      const [cr, cg, cb] = sampleColorStops(colors, cU);
+      const fill = rgbaStr(cr, cg, cb, 0.92);
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(theta + Math.PI * 0.5);
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = fill;
+      if (glow > 0.2)
+        ctx.shadowColor = fill;
+      drawFieldShape(ctx, shape, 0, 0, itemW2, itemH * sc, layer.cornerRadius);
+      ctx.restore();
+    }
+    ctx.restore();
+    return;
+  }
+  const radius = Math.max(10, evalAnimatable(layer.radius, t, 120));
+  const rotX = evalAnimatable(layer.rotX, t, 14) * Math.PI / 180;
+  const rotY = evalAnimatable(layer.rotY, t, localT * 34) * Math.PI / 180;
+  const rotZ = evalAnimatable(layer.rotZ, t, 0) * Math.PI / 180;
+  const persp = Math.max(120, layer.perspective ?? 460);
+  const depthFade = clamp(layer.depthFade ?? 0.88, 0, 1);
+  const displace = layer.displace ?? 0.12;
+  const sphereStyle = layer.sphereStyle ?? "dots";
+  const cavityLevel = clamp(layer.cavity ?? 0.42, 0, 0.85);
+  const itemW = layer.itemWidth ?? Math.max(2.6, radius * (sphereStyle === "ribbon" ? 0.056 : 0.04));
+  const meridian = layer.meridianGrid ?? true;
+  const cosX = Math.cos(rotX);
+  const sinX = Math.sin(rotX);
+  const cosY = Math.cos(rotY);
+  const sinY = Math.sin(rotY);
+  const cosZ = Math.cos(rotZ);
+  const sinZ = Math.sin(rotZ);
+  if (sphereStyle === "ribbon") {
+    const hasBands = Boolean(layer.bands && layer.bands.length > 0);
+    const bandRowLen = hasBands ? layer.bands[0]?.length ?? 0 : 0;
+    const gridSide = hasBands ? Math.round(Math.sqrt(bandRowLen)) : 0;
+    const is2dFieldBands = hasBands && gridSide >= 6 && gridSide * gridSide === bandRowLen;
+    const isDualEdgeBands = !is2dFieldBands && hasBands && bandRowLen >= 40 && bandRowLen % 2 === 0;
+    const dualK = isDualEdgeBands ? bandRowLen / 2 : 0;
+    const depthBokeh = clamp(layer.depthBokeh ?? 0.8, 0, 1.5);
+    const audioBoost = clamp(amp, 0.14, 1.35);
+    if (glow > 10) {
+      const [grTop, ggTop, gbTop] = sampleColorStops(colors, 0.72);
+      const [grBot, ggBot, gbBot] = sampleColorStops(colors, 0.12);
+      const haloR = radius * (1.22 + clamp((glow - 10) / 48, 0, 0.32));
+      const hAlpha = clamp((glow - 10) / 28 * (0.14 + 0.14 * depthBokeh) * clamp(amp, 0.45, 1.15), 0.02, 0.32);
+      const halo = ctx.createRadialGradient(0, -radius * 0.06, radius * 0.42, 0, radius * 0.04, haloR);
+      halo.addColorStop(0, rgbaStr(grTop, ggTop, gbTop, hAlpha * 0.78));
+      halo.addColorStop(0.55, rgbaStr(grBot, ggBot, gbBot, hAlpha * 0.42));
+      halo.addColorStop(1, rgbaStr(grBot, ggBot, gbBot, 0));
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, radius * 0.04, haloR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const colCount = Math.max(20, Math.min(25, Math.round(Math.sqrt((layer.count ?? 720) * 0.72))));
+    const frontSteps = 22;
+    const backSteps = 15;
+    const baseDotR = Math.max(1.45, Math.min(radius * 0.032, itemW * 0.52));
+    const dynDisp = clamp(displace || 0.085, 0.04, 0.11);
+    const sampleSliceBand = (colU, offset, count) => {
+      const bands = layer.bands;
+      const fps = layer.envelopeFps ?? 20;
+      const t0 = layer.envelopeStart ?? (layer.from ?? 0);
+      const fIdx = clamp((t - t0) * fps, 0, bands.length - 1);
+      const f0 = Math.floor(fIdx);
+      const f1 = Math.min(bands.length - 1, f0 + 1);
+      const ft = fIdx - f0;
+      const sm = ft * ft * (3 - 2 * ft);
+      const bPos = clamp(colU, 0, 1) * (count - 1);
+      const b0 = Math.floor(bPos);
+      const b1 = Math.min(count - 1, b0 + 1);
+      const bt = bPos - b0;
+      const v0 = lerp(bands[f0][offset + b0] ?? 0, bands[f0][offset + b1] ?? 0, bt);
+      const v1 = lerp(bands[f1][offset + b0] ?? v0, bands[f1][offset + b1] ?? v0, bt);
+      return clamp(lerp(v0, v1, sm), 0, 1);
+    };
+    const backPrims = [];
+    const frontPrims = [];
+    const colPhase = rotY / (Math.PI * 2) * 1.1;
+    const tiltY = Math.sin(rotY * 0.65) * 0.03;
+    const cY = Math.cos(tiltY);
+    const sY = Math.sin(tiltY);
+    for (let s = 0; s < colCount; s++) {
+      const rawU = (s / colCount + colPhase) % 1;
+      const sliceU = rawU < 0 ? rawU + 1 : rawU;
+      const tCol = sliceU * 2 - 1;
+      const wrapFade = 1 - smoothstep4(0.92, 1, Math.abs(tCol));
+      if (wrapFade <= 0.01)
+        continue;
+      const ux = Math.sin(tCol * Math.PI * 0.465);
+      const ySpan = Math.sqrt(Math.max(0.016, 1 - ux * ux));
+      const edgeTaper = Math.pow(ySpan, 0.55);
+      let merEnergy = 0.54;
+      if (isDualEdgeBands) {
+        const tNorm = sampleSliceBand(sliceU, 0, dualK);
+        const bNorm = sampleSliceBand(sliceU, dualK, dualK);
+        merEnergy = clamp(bNorm - tNorm, 0.16, 1.05);
+      } else if (hasBands && !is2dFieldBands) {
+        const mirror = layer.bandsSymmetric ?? bandRowLen <= 12;
+        const bandU = mirror ? Math.abs(ux) : sliceU;
+        merEnergy = clamp((sampleBand2(layer, t, bandU) ?? 0.5) * 0.96 + 0.14, 0.14, 1.28);
+      } else {
+        const h1 = Math.sin(ux * 3.2 + localT * speed * 2.15 + phase + seed * 0.17);
+        const h2 = Math.cos(ux * 5.4 - localT * speed * 1.45 + seed * 0.29);
+        merEnergy = clamp(0.52 + (0.34 * h1 + 0.2 * h2) * audioBoost, 0.14, 1.18);
+      }
+      const pillWave = 0.5 + 0.48 * Math.sin(ux * 2.55 - localT * speed * 1.35 + phase * 1.15 + seed * 0.13) + (merEnergy - 0.5) * 0.65;
+      const isPillCol = pillWave > 0.64;
+      const frontCutY = -0.21 + 0.17 * Math.sin(ux * 2.8 + localT * speed * 1.7 + phase) + 0.09 * Math.cos(ux * 4.6 - localT * speed * 1.25 + seed * 0.37) + 0.11 * ux * Math.cos(localT * speed * 0.48 + 0.4) + (merEnergy - 0.5) * 0.12;
+      const lowerBowlStart = clamp(frontCutY + 0.42 + cavityLevel * 0.56, 0.3, 0.76);
+      const sideLimb = smoothstep4(0.75, 0.96, Math.abs(ux));
+      for (const side of [-1, 1]) {
+        const isBack = side < 0;
+        const steps = isBack ? backSteps : frontSteps;
+        const nodes = [];
+        for (let p = 0; p < steps; p++) {
+          const latU = steps > 1 ? p / (steps - 1) : 0.5;
+          const v = latU * 2 - 1;
+          const uy = Math.sin(v * Math.PI * 0.485) * ySpan;
+          const uzAbs = Math.sqrt(Math.max(0, 1 - ux * ux - uy * uy));
+          const uz = side * uzAbs;
+          const w1 = Math.sin(ux * 2.7 + uy * 1.25 + localT * speed * 1.85 + phase);
+          const w2 = Math.cos(ux * 4.1 - uy * 1.75 - localT * speed * 1.4 + seed * 0.23);
+          const w3 = Math.sin((ux * 1.8 - uy * 1.5 + uz * 1.2) * 1.45 + localT * speed * 2);
+          const topSculpt = uy < 0 ? -uy * (0.045 * Math.sin(ux * 3.1 + localT * speed * 1.7 + phase) + 0.025 * Math.cos(ux * 5.2 - localT * speed * 1.3)) : 0;
+          const organic = 0.52 * w1 + 0.3 * w2 + 0.18 * w3;
+          const r = radius * (1 + (organic * dynDisp * edgeTaper + topSculpt) * (0.48 + 0.62 * merEnergy));
+          const x0 = ux * r * 1.06;
+          const y0 = uy * r * 0.96;
+          const z0 = uz * r;
+          const x1 = x0 * cY + z0 * sY;
+          const z1 = -x0 * sY + z0 * cY;
+          const y2 = y0 * cosX - z1 * sinX;
+          const z2 = y0 * sinX + z1 * cosX;
+          const x3 = x1 * cosZ - y2 * sinZ;
+          const y3 = x1 * sinZ + y2 * cosZ;
+          const proj = persp / (persp - z2);
+          const sx = x3 * proj;
+          const sy = y3 * proj;
+          const zNorm = clamp(z2 / (radius * 1.08), -1, 1);
+          const depth01 = (zNorm + 1) * 0.5;
+          const ny = clamp(y3 / (radius * 1.02), -1, 1);
+          const upperBand = 1 - smoothstep4(frontCutY - 0.05, frontCutY + 0.07, ny);
+          const lowerBowl = smoothstep4(lowerBowlStart - 0.12, lowerBowlStart + 0.26, ny);
+          const rimArc = sideLimb * (1 - smoothstep4(0.68, 0.94, ny)) * smoothstep4(-0.72, -0.35, ny);
+          let alpha = 0;
+          let crest = 0;
+          if (!isBack) {
+            const cavityMask = cavityLevel > 0.04 ? Math.max(upperBand, rimArc * 0.96) : 1;
+            crest = upperBand * smoothstep4(-0.08, 0.32, zNorm);
+            const archAlpha = upperBand * (0.9 + 0.1 * merEnergy) * (0.78 + 0.22 * depth01);
+            const rimAlpha = rimArc * (0.8 + 0.18 * merEnergy);
+            alpha = clamp(Math.max(archAlpha, rimAlpha) * lerp(1, cavityMask, clamp(cavityLevel * 2.5, 0, 1)) * wrapFade, 0, 0.99);
+          } else {
+            const bowlAlpha = lowerBowl * (0.24 + 0.34 * sideLimb + 0.12 * merEnergy) * (1 - smoothstep4(0.92, 1.04, ny));
+            const backSideAlpha = sideLimb * smoothstep4(-0.1, 0.72, ny) * 0.32;
+            alpha = clamp(Math.max(bowlAlpha, backSideAlpha) * wrapFade, 0, 0.52);
+          }
+          const dotR = baseDotR * proj * lerp(0.72, 1.18, depth01) * (0.86 + 0.22 * crest + 0.12 * merEnergy);
+          const colorU = colorAxis === "y" ? clamp(0.88 - (ny + 0.85) * 0.48, 0, 1) : colorAxis === "depth" ? clamp(depth01 * 0.65 + crest * 0.35, 0, 1) : colorAxis === "amplitude" ? clamp(merEnergy * 0.62 + crest * 0.38, 0, 1) : clamp(sliceU * 0.75 + (1 - (ny + 1) * 0.5) * 0.25, 0, 1);
+          nodes.push({ sx, sy, z: z2, alpha, r: dotR, crest, colorU, ny, sideLimb });
+        }
+        for (let i = 0; i < nodes.length; i++) {
+          const a = nodes[i];
+          if (a.alpha <= 0.04)
+            continue;
+          const b = i + 1 < nodes.length ? nodes[i + 1] : null;
+          const segAlpha = b ? Math.min(a.alpha, b.alpha) : 0;
+          if (isBack) {
+            if (b && segAlpha > 0.05) {
+              backPrims.push({
+                z: (a.z + b.z) * 0.5,
+                kind: "bokehSeg",
+                x0: a.sx,
+                y0: a.sy,
+                x1: b.sx,
+                y1: b.sy,
+                w: (a.r + b.r) * (0.95 + depthBokeh * 0.55),
+                alpha: clamp(segAlpha * (0.72 + 0.18 * a.sideLimb), 0.04, 0.68),
+                colorU: (a.colorU + b.colorU) * 0.5,
+                spec: 0.04
+              });
+            }
+          } else if (a.sideLimb > 0.42 && b && segAlpha > 0.14) {
+            frontPrims.push({
+              z: (a.z + b.z) * 0.5,
+              kind: "rimSeg",
+              x0: a.sx,
+              y0: a.sy,
+              x1: b.sx,
+              y1: b.sy,
+              w: (a.r + b.r) * (0.96 + 0.35 * a.sideLimb),
+              alpha: clamp(segAlpha * 0.94, 0.1, 0.96),
+              colorU: (a.colorU + b.colorU) * 0.5,
+              spec: 0.14
+            });
+          } else if (isPillCol && b && segAlpha > 0.35 && a.crest > 0.4 && b.crest > 0.32) {
+            frontPrims.push({
+              z: (a.z + b.z) * 0.5,
+              kind: "seg",
+              x0: a.sx,
+              y0: a.sy,
+              x1: b.sx,
+              y1: b.sy,
+              w: (a.r + b.r) * 0.94,
+              alpha: clamp(segAlpha * 1.02, 0, 0.98),
+              colorU: (a.colorU + b.colorU) * 0.5,
+              spec: 0.16 * a.crest
+            });
+          } else {
+            frontPrims.push({
+              z: a.z,
+              kind: "dot",
+              x0: a.sx,
+              y0: a.sy,
+              x1: a.sx,
+              y1: a.sy,
+              w: a.r * 1.06,
+              alpha: a.alpha,
+              colorU: a.colorU,
+              spec: 0.16 * a.crest
+            });
+          }
+        }
+      }
+    }
+    const bloomAmt = clamp((glow - 10) / 22 * (0.35 + 0.65 * depthBokeh), 0, 0.95);
+    const orbHalfSpan = radius * 1.45;
+    if (backPrims.length > 0) {
+      backPrims.sort((a, b) => a.z - b.z);
+      const backBlurPx = depthBokeh > 0.25 ? clamp(depthBokeh * 3, 0.7, 4.4) : 0;
+      drawBlurredBatch(ctx, orbHalfSpan, orbHalfSpan, backBlurPx, (target) => {
+        target.lineCap = "round";
+        for (let i = 0; i < backPrims.length; i++) {
+          const pr = backPrims[i];
+          const [cr, cg, cb] = sampleColorStops(colors, pr.colorU);
+          if (depthBokeh > 0.3) {
+            target.strokeStyle = rgbaStr(cr, cg, cb, pr.alpha * 0.35);
+            target.lineWidth = Math.max(2.2, pr.w * 1.65);
+            target.beginPath();
+            target.moveTo(pr.x0, pr.y0);
+            target.lineTo(pr.x1, pr.y1);
+            target.stroke();
+          }
+          target.strokeStyle = rgbaStr(cr, cg, cb, pr.alpha * 0.85);
+          target.lineWidth = Math.max(1.2, pr.w * 0.88);
+          target.beginPath();
+          target.moveTo(pr.x0, pr.y0);
+          target.lineTo(pr.x1, pr.y1);
+          target.stroke();
+        }
+      });
+    }
+    if (cavityLevel > 0.04) {
+      const coreAlpha = clamp(cavityLevel * 1.48, 0.35, 0.86);
+      const core = ctx.createRadialGradient(0, radius * 0.14, radius * 0.06, 0, radius * 0.1, radius * 0.76);
+      core.addColorStop(0, `rgba(0,0,0,${coreAlpha.toFixed(3)})`);
+      core.addColorStop(0.68, `rgba(0,0,0,${(coreAlpha * 0.65).toFixed(3)})`);
+      core.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = core;
+      ctx.beginPath();
+      ctx.arc(0, radius * 0.1, radius * 0.76, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    frontPrims.sort((a, b) => a.z - b.z);
+    if (bloomAmt > 0.12 && frontPrims.length > 0) {
+      const bloomBlurPx = clamp(2 + depthBokeh * 3, 1.8, 5.4);
+      drawBlurredBatch(ctx, orbHalfSpan, orbHalfSpan, bloomBlurPx, (target) => {
+        target.lineCap = "round";
+        for (let i = 0; i < frontPrims.length; i++) {
+          const pr = frontPrims[i];
+          if (pr.alpha < 0.22)
+            continue;
+          const [cr, cg, cb] = sampleColorStops(colors, pr.colorU);
+          const aBloom = clamp(pr.alpha * (pr.kind === "rimSeg" ? 0.42 : 0.24) * bloomAmt, 0, 0.55);
+          if (pr.kind === "dot") {
+            target.fillStyle = rgbaStr(cr, cg, cb, aBloom);
+            target.beginPath();
+            target.arc(pr.x0, pr.y0, Math.max(2, pr.w * 1.7), 0, Math.PI * 2);
+            target.fill();
+          } else {
+            target.strokeStyle = rgbaStr(cr, cg, cb, aBloom);
+            target.lineWidth = Math.max(2.6, pr.w * 1.85);
+            target.beginPath();
+            target.moveTo(pr.x0, pr.y0);
+            target.lineTo(pr.x1, pr.y1);
+            target.stroke();
+          }
+        }
+      });
+    }
+    ctx.lineCap = "round";
+    for (let i = 0; i < frontPrims.length; i++) {
+      const pr = frontPrims[i];
+      const [cr, cg, cb] = sampleColorStops(colors, pr.colorU);
+      const rCol = lerp(cr, 255, pr.spec);
+      const gCol = lerp(cg, 255, pr.spec);
+      const bCol = lerp(cb, 255, pr.spec);
+      if (pr.kind === "dot") {
+        ctx.fillStyle = rgbaStr(rCol, gCol, bCol, pr.alpha);
+        ctx.beginPath();
+        ctx.arc(pr.x0, pr.y0, Math.max(1, pr.w), 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.strokeStyle = rgbaStr(rCol, gCol, bCol, pr.alpha);
+        ctx.lineWidth = Math.max(1.3, pr.w);
+        ctx.beginPath();
+        ctx.moveTo(pr.x0, pr.y0);
+        ctx.lineTo(pr.x1, pr.y1);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+    return;
+  }
+  const dots = [];
+  {
+    const pushPoint = (ux, uy, uz, lonU, latU) => {
+      const waveA = Math.sin(lonU * Math.PI * 2 * Math.max(1, Math.round(freq)) + localT * speed * 2.2 + phase);
+      const waveB = Math.cos(latU * Math.PI * 2 - localT * speed * 1.8 + seed);
+      const energy = clamp((waveA * 0.55 + waveB * 0.45) * 0.5 + 0.5, 0, 1);
+      const disp = 1 + (energy - 0.5) * 2 * displace * amp;
+      const x = ux * radius * disp;
+      const y = uy * radius * disp;
+      const z = uz * radius * disp;
+      const x1 = x * cosY + z * sinY;
+      const z1 = -x * sinY + z * cosY;
+      const y2 = y * cosX - z1 * sinX;
+      const z2 = y * sinX + z1 * cosX;
+      const x3 = x1 * cosZ - y2 * sinZ;
+      const y3 = x1 * sinZ + y2 * cosZ;
+      const proj = persp / (persp - z2);
+      const depthNorm = clamp((z2 / (radius * 1.1) + 1) * 0.5, 0, 1);
+      const frontFactor = Math.pow(depthNorm, 1.5);
+      const rimFactor = Math.pow(1 - Math.abs(z2 / (radius * 1.05)), 2) * 0.55;
+      const upperMask = clamp(0.75 - uy * 0.72 + (energy - 0.5) * 0.35, 0.06, 1);
+      const alpha = clamp(Math.max(lerp(1 - depthFade, 1, frontFactor) * Math.pow(upperMask, 1.25), rimFactor * (0.45 + 0.55 * upperMask)), 0.04, 1);
+      const sz = itemW * proj * lerp(0.5, 1.22, depthNorm) * (0.78 + 0.34 * energy);
+      const colorU = colorAxis === "y" ? clamp((uy + 1) * 0.5, 0, 1) : colorAxis === "depth" ? depthNorm : colorAxis === "amplitude" ? energy : clamp((x3 / (radius * 1.1) + 1) * 0.5, 0, 1);
+      dots.push({ sx: x3 * proj, sy: y3 * proj, z: z2, rx: sz, ry: sz, alpha, colorU });
+    };
+    if (meridian) {
+      const total = Math.max(48, Math.round(layer.count ?? 420));
+      const meridians = Math.max(12, Math.round(Math.sqrt(total * 1.35)));
+      const parallels = Math.max(8, Math.round(total / meridians));
+      for (let m = 0; m < meridians; m++) {
+        const lonU = m / meridians;
+        const lon = lonU * Math.PI * 2;
+        for (let p = 1; p < parallels; p++) {
+          const latU = p / parallels;
+          const lat = (latU - 0.5) * Math.PI * 0.92;
+          const cosLat = Math.cos(lat);
+          pushPoint(cosLat * Math.cos(lon), Math.sin(lat), cosLat * Math.sin(lon), lonU, latU);
+        }
+      }
+    } else {
+      const total = Math.max(32, Math.round(layer.count ?? 360));
+      const golden = Math.PI * (3 - Math.sqrt(5));
+      for (let i = 0; i < total; i++) {
+        const latU = (i + 0.5) / total;
+        const uy = 1 - 2 * latU;
+        const rRing = Math.sqrt(Math.max(0, 1 - uy * uy));
+        const lon = golden * i;
+        pushPoint(Math.cos(lon) * rRing, uy, Math.sin(lon) * rRing, (lon % (Math.PI * 2) + Math.PI * 2) / (Math.PI * 2), latU);
+      }
+    }
+  }
+  dots.sort((a, b) => a.z - b.z);
+  for (let i = 0; i < dots.length; i++) {
+    const d = dots[i];
+    const [cr, cg, cb] = sampleColorStops(colors, d.colorU);
+    const fill = rgbaStr(cr, cg, cb, d.alpha);
+    ctx.fillStyle = fill;
+    ctx.strokeStyle = fill;
+    drawFieldShape(ctx, shape, d.sx, d.sy, d.rx, d.ry, layer.cornerRadius);
+  }
+  ctx.restore();
+}
+function drawEdgeFade(ctx, rect, fade) {
+  const [cr, cg, cb] = parseHexRgb(fade.color ?? "#000000");
+  const solid = rgbaStr(cr, cg, cb, 1);
+  const clear = rgbaStr(cr, cg, cb, 0);
+  ctx.save();
+  if (fade.top && fade.top > 0) {
+    const g = ctx.createLinearGradient(0, rect.y, 0, rect.y + fade.top);
+    g.addColorStop(0, solid);
+    g.addColorStop(1, clear);
+    ctx.fillStyle = g;
+    ctx.fillRect(rect.x, rect.y, rect.width, fade.top);
+  }
+  if (fade.bottom && fade.bottom > 0) {
+    const y0 = rect.y + rect.height - fade.bottom;
+    const g = ctx.createLinearGradient(0, y0, 0, rect.y + rect.height);
+    g.addColorStop(0, clear);
+    g.addColorStop(1, solid);
+    ctx.fillStyle = g;
+    ctx.fillRect(rect.x, y0, rect.width, fade.bottom);
+  }
+  if (fade.left && fade.left > 0) {
+    const g = ctx.createLinearGradient(rect.x, 0, rect.x + fade.left, 0);
+    g.addColorStop(0, solid);
+    g.addColorStop(1, clear);
+    ctx.fillStyle = g;
+    ctx.fillRect(rect.x, rect.y, fade.left, rect.height);
+  }
+  if (fade.right && fade.right > 0) {
+    const x0 = rect.x + rect.width - fade.right;
+    const g = ctx.createLinearGradient(x0, 0, rect.x + rect.width, 0);
+    g.addColorStop(0, clear);
+    g.addColorStop(1, solid);
+    ctx.fillStyle = g;
+    ctx.fillRect(x0, rect.y, fade.right, rect.height);
+  }
+  ctx.restore();
+}
+function applyEdgeFadeMask(ctx, w, h, fade) {
+  ctx.save();
+  ctx.globalCompositeOperation = "destination-in";
+  if (fade.top && fade.top > 0 || fade.bottom && fade.bottom > 0) {
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    const tStop = clamp((fade.top ?? 0) / Math.max(1, h), 0, 0.49);
+    const bStop = clamp(1 - (fade.bottom ?? 0) / Math.max(1, h), 0.51, 1);
+    g.addColorStop(0, fade.top && fade.top > 0 ? "rgba(0,0,0,0)" : "rgba(0,0,0,1)");
+    if (tStop > 0)
+      g.addColorStop(tStop, "rgba(0,0,0,1)");
+    if (bStop < 1)
+      g.addColorStop(bStop, "rgba(0,0,0,1)");
+    g.addColorStop(1, fade.bottom && fade.bottom > 0 ? "rgba(0,0,0,0)" : "rgba(0,0,0,1)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  }
+  if (fade.left && fade.left > 0 || fade.right && fade.right > 0) {
+    const g = ctx.createLinearGradient(0, 0, w, 0);
+    const lStop = clamp((fade.left ?? 0) / Math.max(1, w), 0, 0.49);
+    const rStop = clamp(1 - (fade.right ?? 0) / Math.max(1, w), 0.51, 1);
+    g.addColorStop(0, fade.left && fade.left > 0 ? "rgba(0,0,0,0)" : "rgba(0,0,0,1)");
+    if (lStop > 0)
+      g.addColorStop(lStop, "rgba(0,0,0,1)");
+    if (rStop < 1)
+      g.addColorStop(rStop, "rgba(0,0,0,1)");
+    g.addColorStop(1, fade.right && fade.right > 0 ? "rgba(0,0,0,0)" : "rgba(0,0,0,1)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  }
+  ctx.restore();
+}
+function drawRichText(ctx, layer, t, helpers) {
+  const family = layer.fontFamily ?? "sans";
+  const baseWeight = layer.fontWeight ?? 600;
+  const ls = layer.letterSpacing ?? 0;
+  const align = layer.align ?? "left";
+  const baseline = layer.baseline ?? "top";
+  const lineH = (layer.lineHeight ?? 1.24) * layer.fontSize;
+  const maxWidth = layer.maxWidth;
+  const spans = layer.spans && layer.spans.length > 0 ? layer.spans : [{ text: layer.text, color: layer.color, fontWeight: baseWeight }];
+  const totalChars = spans.reduce((acc, s) => acc + s.text.length, 0);
+  const visChars = layer.visibleChars !== void 0 ? Math.max(0, Math.min(totalChars, Math.floor(evalAnimatable(layer.visibleChars, t, totalChars)))) : totalChars;
+  const hasHighlight = layer.highlightProgress !== void 0;
+  const highlightProg = hasHighlight ? clamp(evalAnimatable(layer.highlightProgress, t, 0), 0, 1) : 1;
+  const dimRgba = parseColorRgba(layer.dimColor ?? "rgba(255,255,255,0.28)");
+  const softness = Math.max(0.5, layer.highlightSoftness ?? 3.5);
+  const highlightBlur = Math.max(0, layer.highlightBlur ?? 0);
+  const linesOfTokens = [[]];
+  let charCursor = 0;
+  for (const sp of spans) {
+    if (charCursor >= visChars)
+      break;
+    const remaining = visChars - charCursor;
+    const slice = sp.text.slice(0, remaining);
+    const parts = slice.split("\n");
+    for (let pi = 0; pi < parts.length; pi++) {
+      if (pi > 0) {
+        linesOfTokens.push([]);
+        charCursor += 1;
+      }
+      const chunk = parts[pi];
+      if (!chunk)
+        continue;
+      const tokens = chunk.split(/(\s+)/).filter((tok) => tok.length > 0);
+      for (const tok of tokens) {
+        linesOfTokens[linesOfTokens.length - 1].push({
+          text: tok,
+          color: sp.color ?? layer.color,
+          weight: sp.fontWeight ?? baseWeight,
+          isSpace: /^\s+$/.test(tok),
+          startChar: charCursor,
+          endChar: charCursor + tok.length
+        });
+        charCursor += tok.length;
+      }
+    }
+  }
+  const wrappedLines = [];
+  for (const line of linesOfTokens) {
+    if (!maxWidth || maxWidth <= 0 || line.length === 0) {
+      wrappedLines.push(line);
+      continue;
+    }
+    let current = [];
+    let currentW = 0;
+    for (const tok of line) {
+      ctx.font = helpers.fontString(layer.fontSize, tok.weight, family);
+      const tw = helpers.measureTrackedText(ctx, tok.text, ls);
+      if (current.length > 0 && !tok.isSpace && currentW + tw > maxWidth) {
+        while (current.length > 0 && current[current.length - 1].isSpace)
+          current.pop();
+        wrappedLines.push(current);
+        current = [tok];
+        currentW = tw;
+      } else {
+        if (current.length === 0 && tok.isSpace)
+          continue;
+        current.push(tok);
+        currentW += tw;
+      }
+    }
+    wrappedLines.push(current);
+  }
+  ctx.textBaseline = baseline;
+  if (layer.glow && layer.glow > 0.2) {
+    ctx.shadowBlur = layer.glow;
+    ctx.shadowColor = layer.glowColor ?? layer.color;
+  }
+  const totalHighlightChars = Math.max(1, totalChars);
+  const highlightCutoff = highlightProg * (totalHighlightChars + softness);
+  const laidOut = [];
+  let lastCursorX = 0;
+  let lastLineY = 0;
+  for (let li = 0; li < wrappedLines.length; li++) {
+    const toks = wrappedLines[li];
+    const y = li * lineH;
+    lastLineY = y;
+    let lineW = 0;
+    const widths = [];
+    for (const tok of toks) {
+      ctx.font = helpers.fontString(layer.fontSize, tok.weight, family);
+      const w = helpers.measureTrackedText(ctx, tok.text, ls);
+      widths.push(w);
+      lineW += w;
+    }
+    let cx = align === "center" ? -lineW * 0.5 : align === "right" ? -lineW : 0;
+    for (let ti = 0; ti < toks.length; ti++) {
+      const tok = toks[ti];
+      const mid = (tok.startChar + tok.endChar) * 0.5;
+      const lit = hasHighlight ? clamp((highlightCutoff - mid) / softness, 0, 1) : 1;
+      laidOut.push({ tok, x: cx, y, lit });
+      cx += widths[ti];
+    }
+    lastCursorX = cx;
+  }
+  for (const item of laidOut) {
+    if (item.tok.isSpace)
+      continue;
+    ctx.font = helpers.fontString(layer.fontSize, item.tok.weight, family);
+    if (hasHighlight) {
+      const bright = parseColorRgba(item.tok.color);
+      const r = lerp(dimRgba[0], bright[0], item.lit);
+      const g = lerp(dimRgba[1], bright[1], item.lit);
+      const b = lerp(dimRgba[2], bright[2], item.lit);
+      const a = lerp(dimRgba[3], bright[3], item.lit);
+      if (highlightBlur > 0.2 && item.lit < 0.45) {
+        const off = highlightBlur * 0.55;
+        ctx.fillStyle = rgbaStr(r, g, b, a * 0.38);
+        helpers.drawTrackedText(ctx, item.tok.text, item.x - off, item.y, ls, "left");
+        helpers.drawTrackedText(ctx, item.tok.text, item.x + off, item.y, ls, "left");
+        ctx.fillStyle = rgbaStr(r, g, b, a * 0.65);
+        helpers.drawTrackedText(ctx, item.tok.text, item.x, item.y, ls, "left");
+      } else {
+        ctx.fillStyle = rgbaStr(r, g, b, a);
+        helpers.drawTrackedText(ctx, item.tok.text, item.x, item.y, ls, "left");
+      }
+    } else {
+      ctx.fillStyle = item.tok.color;
+      helpers.drawTrackedText(ctx, item.tok.text, item.x, item.y, ls, "left");
+    }
+  }
+  if (layer.caret) {
+    const blinkOn = Math.floor(t * 2.1) % 2 === 0 || layer.visibleChars !== void 0 && visChars < totalChars;
+    if (blinkOn) {
+      const caretY = baseline === "middle" ? lastLineY - layer.fontSize * 0.5 : baseline === "alphabetic" ? lastLineY - layer.fontSize * 0.82 : lastLineY + layer.fontSize * 0.05;
+      ctx.save();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = layer.caretColor ?? layer.color;
+      ctx.fillRect(lastCursorX + 2, caretY, Math.max(1.8, layer.fontSize * 0.08), layer.fontSize * 1.02);
+      ctx.restore();
+    }
+  }
+}
+
 // dist/renderer2d.js
 var FONT_STACKS2 = {
   sans: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif',
@@ -6761,9 +11712,25 @@ function drawLayeredRoundedShadow(ctx, w, h, r, shadow) {
   ctx.fill();
   ctx.restore();
 }
+var activeSceneFontFamily = null;
+var edgeFadeScratchCanvas = null;
+var edgeFadeScratchCtx = null;
+var motionBlurScratchCanvas = null;
+var motionBlurScratchCtx = null;
 function fontString(size, weight = 500, family = "sans") {
-  const key = family === "pixel" ? "mono" : family;
-  return `${weight} ${size}px ${FONT_STACKS2[key]}`;
+  if (family === "sans") {
+    if (activeSceneFontFamily) {
+      return `${weight} ${size}px ${activeSceneFontFamily}, ${FONT_STACKS2.sans}`;
+    }
+    return `${weight} ${size}px ${FONT_STACKS2.sans}`;
+  }
+  if (family === "mono" || family === "rounded") {
+    return `${weight} ${size}px ${FONT_STACKS2[family]}`;
+  }
+  if (family === "pixel") {
+    return `${weight} ${size}px ${FONT_STACKS2.mono}`;
+  }
+  return `${weight} ${size}px ${family}`;
 }
 function drawTrackedText(ctx, text, x, y, letterSpacing = 0, align = "left") {
   if (!letterSpacing || Math.abs(letterSpacing) < 0.05) {
@@ -6852,21 +11819,104 @@ function drawCardOrRect(ctx, layer, t) {
     ctx.stroke();
   }
 }
+function parseHexRgbFast(color) {
+  const s = color.trim();
+  const m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i.exec(s);
+  if (m)
+    return [Number(m[1]), Number(m[2]), Number(m[3])];
+  const hex = s.replace(/^#/, "");
+  if (hex.length === 3) {
+    return [parseInt(hex[0] + hex[0], 16), parseInt(hex[1] + hex[1], 16), parseInt(hex[2] + hex[2], 16)];
+  }
+  if (hex.length >= 6) {
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b))
+      return [r, g, b];
+  }
+  return [255, 255, 255];
+}
 function drawCircle(ctx, layer, t) {
   const r = Math.max(0, evalAnimatable(layer.radius, t, 16));
-  ctx.beginPath();
-  ctx.arc(0, 0, r, 0, Math.PI * 2);
-  if (layer.fill) {
-    ctx.fillStyle = layer.fill;
+  if (r <= 0.05)
+    return;
+  const glowR = Math.max(0, evalAnimatable(layer.glow, t, 0));
+  if (glowR > 0.5) {
+    const haloOuter = r + glowR * 2.2;
+    const glowOp = clamp(evalAnimatable(layer.glowOpacity, t, 0.78), 0, 1.5);
+    const baseCol = layer.glowColor ?? layer.fillGradient?.[0] ?? layer.fill ?? "#FFFFFF";
+    const [gr, gg, gb] = parseHexRgbFast(baseCol);
+    const halo = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, haloOuter);
+    const stops = [0, 0.22, 0.42, 0.62, 0.82, 1];
+    for (const s of stops) {
+      const a = Math.exp(-3.1 * s * s) * clamp(glowOp, 0, 1);
+      halo.addColorStop(s, `rgba(${gr},${gg},${gb},${a.toFixed(4)})`);
+    }
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(0, 0, haloOuter, 0, Math.PI * 2);
     ctx.fill();
   }
+  const soft = clamp(layer.softEdge ?? 0, 0, 1);
+  if (layer.fillGradient && layer.fillGradient.length >= 2) {
+    if (soft > 0.02) {
+      const [r0, g0, b0] = parseHexRgbFast(layer.fillGradient[0]);
+      const [r1, g1, b1] = parseHexRgbFast(layer.fillGradient[1]);
+      const outerR = r * (1 + soft * 0.55);
+      const gTop = ctx.createRadialGradient(0, -r * 0.26, r * 0.05, 0, -r * 0.14, outerR);
+      gTop.addColorStop(0, `rgba(${r0},${g0},${b0},0.96)`);
+      gTop.addColorStop(lerp(0.75, 0.38, soft), `rgba(${r0},${g0},${b0},0.72)`);
+      gTop.addColorStop(1, `rgba(${r0},${g0},${b0},0)`);
+      ctx.fillStyle = gTop;
+      ctx.beginPath();
+      ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+      ctx.fill();
+      const gBot = ctx.createRadialGradient(0, r * 0.28, r * 0.05, 0, r * 0.18, outerR * 0.96);
+      gBot.addColorStop(0, `rgba(${r1},${g1},${b1},0.98)`);
+      gBot.addColorStop(lerp(0.72, 0.36, soft), `rgba(${r1},${g1},${b1},0.76)`);
+      gBot.addColorStop(1, `rgba(${r1},${g1},${b1},0)`);
+      ctx.fillStyle = gBot;
+      ctx.beginPath();
+      ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const lg = ctx.createLinearGradient(0, -r, 0, r);
+      lg.addColorStop(0, layer.fillGradient[0]);
+      lg.addColorStop(1, layer.fillGradient[1]);
+      ctx.fillStyle = lg;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (layer.fill) {
+    if (soft > 0.02) {
+      const [fr, fg, fb] = parseHexRgbFast(layer.fill);
+      const outerR = r * (1 + soft * 0.55);
+      const rg = ctx.createRadialGradient(0, 0, r * 0.08, 0, 0, outerR);
+      rg.addColorStop(0, `rgba(${fr},${fg},${fb},0.98)`);
+      rg.addColorStop(lerp(0.78, 0.42, soft), `rgba(${fr},${fg},${fb},0.8)`);
+      rg.addColorStop(1, `rgba(${fr},${fg},${fb},0)`);
+      ctx.fillStyle = rg;
+      ctx.beginPath();
+      ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fillStyle = layer.fill;
+      ctx.fill();
+    }
+  }
   if (layer.stroke) {
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.strokeStyle = layer.stroke;
     ctx.lineWidth = layer.strokeWidth ?? 1.5;
     ctx.stroke();
   }
 }
-function drawText(ctx, layer, t) {
+function drawText(ctx, layer, t, skipBlur = false) {
   const localT = t - (layer.from ?? 0);
   const family = layer.fontFamily ?? "sans";
   const weight = layer.fontWeight ?? 600;
@@ -6874,13 +11924,20 @@ function drawText(ctx, layer, t) {
   const align = layer.align ?? "left";
   const baseline = layer.baseline ?? "top";
   const lineH = (layer.lineHeight ?? 1.18) * layer.fontSize;
-  const blur = evalAnimatable(layer.blur, t, 0);
+  const blur = skipBlur ? 0 : evalAnimatable(layer.blur, t, 0);
   const strike = evalAnimatable(layer.strikethrough, t, 0);
   ctx.font = fontString(layer.fontSize, weight, family);
   ctx.fillStyle = layer.color;
   ctx.textBaseline = baseline;
   if (blur > 0.15) {
     ctx.filter = `blur(${blur.toFixed(2)}px)`;
+  }
+  const useRich = family !== "pixel" && (layer.stagger ?? "none") === "none" && (Boolean(layer.spans?.length) || layer.visibleChars !== void 0 || layer.highlightProgress !== void 0 || Boolean(layer.caret) || Boolean(layer.glow) || Boolean(layer.maxWidth));
+  if (useRich) {
+    drawRichText(ctx, layer, t, { fontString, measureTrackedText, drawTrackedText });
+    ctx.shadowBlur = 0;
+    ctx.filter = "none";
+    return;
   }
   const rawLines = layer.text.split("\n");
   const stagger = layer.stagger ?? "none";
@@ -7412,12 +12469,21 @@ function traceMacPointer(ctx) {
   ctx.quadraticCurveTo(0.8, -0.3, 0.8, 1);
   ctx.closePath();
 }
+function traceModernDartPointer(ctx) {
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(12.2, 19.6);
+  ctx.quadraticCurveTo(2.4, 15.8, -6.2, 21.6);
+  ctx.closePath();
+}
 function drawCursor(ctx, layer, t) {
   const cur = evalCursor(layer.waypoints, t);
-  const size = layer.size ?? 28;
+  const size = Math.max(4, evalAnimatable(layer.size, t, 28));
   const speed = Math.hypot(cur.vx, cur.vy);
   const accent = layer.rippleColor ?? "#D3336A";
-  if (cur.clickAge !== null) {
+  const showRipple = layer.showRipple ?? true;
+  const isModern = layer.style === "modern";
+  if (showRipple && cur.clickAge !== null) {
     const p = clamp(cur.clickAge / 0.6, 0, 1);
     const e = applyEasing(p, "easeOutExpo");
     ctx.save();
@@ -7451,10 +12517,11 @@ function drawCursor(ctx, layer, t) {
   }
   const lift = cur.pressed ? 0.35 : clamp(1 + speed * 45e-5, 1, 1.45);
   const scale = size / 23 * (cur.pressed ? 0.86 : 1 + (lift - 1) * 0.08);
-  const tilt = clamp(cur.vx * 14e-5, -0.14, 0.14);
+  const baseAngleRad = evalAnimatable(layer.pointerAngle, t, 0) * Math.PI / 180;
+  const tilt = baseAngleRad + clamp(cur.vx * 14e-5, -0.14, 0.14);
   const bodyFill = layer.stroke ?? "#111113";
   const haloStroke = layer.fill ?? "#FFFFFF";
-  if (cur.clickAge !== null && cur.clickAge < 0.38) {
+  if (showRipple && cur.clickAge !== null && cur.clickAge < 0.38) {
     const sp = clamp(cur.clickAge / 0.38, 0, 1);
     const se = applyEasing(sp, "easeOutExpo");
     ctx.save();
@@ -7473,7 +12540,7 @@ function drawCursor(ctx, layer, t) {
     }
     ctx.restore();
   }
-  if (speed > 240) {
+  if (!isModern && speed > 240) {
     const ux = cur.vx / speed;
     const uy = cur.vy / speed;
     const trailDist = Math.min(20, speed * 0.013);
@@ -7496,6 +12563,28 @@ function drawCursor(ctx, layer, t) {
   ctx.translate(cur.x, cur.y);
   ctx.rotate(tilt);
   ctx.scale(scale, scale);
+  if (isModern) {
+    const fillCol = layer.fill ?? "#FFFFFF";
+    const rimCol = layer.stroke ?? "#3B82F6";
+    applyShadow(ctx, {
+      color: rimCol,
+      blur: Math.round(3.5 * lift),
+      offsetX: 0,
+      offsetY: Math.round(1 * lift)
+    });
+    traceModernDartPointer(ctx);
+    ctx.strokeStyle = rimCol;
+    ctx.lineWidth = 4;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.stroke();
+    clearShadow(ctx);
+    traceModernDartPointer(ctx);
+    ctx.fillStyle = fillCol;
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
   applyShadow(ctx, {
     color: `rgba(15, 23, 42, ${cur.pressed ? 0.28 : 0.34})`,
     blur: Math.round(12 * lift),
@@ -8115,33 +13204,122 @@ function drawStack(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = fal
     offset += (dir === "row" ? ext.w : ext.h) + gap;
   }
 }
-function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false) {
-  if (skipGpuParticles && layer.type === "gpuParticles")
-    return;
-  const from = layer.from ?? 0;
-  const to = layer.to ?? Number.POSITIVE_INFINITY;
-  if (t < from || t > to)
-    return;
-  const opacity = clamp(evalAnimatable(layer.opacity, t, 1), 0, 1);
-  if (opacity <= 2e-3)
-    return;
-  const x = evalAnimatable(layer.x, t, 0);
-  const y = evalAnimatable(layer.y, t, 0);
-  const s = evalAnimatable(layer.scale, t, 1);
-  const sx = layer.scaleX !== void 0 ? evalAnimatable(layer.scaleX, t, 1) : s;
-  const sy = layer.scaleY !== void 0 ? evalAnimatable(layer.scaleY, t, 1) : s;
-  const rot = evalAnimatable(layer.rotate, t, 0);
-  ctx.save();
-  ctx.globalAlpha = opacity;
-  ctx.translate(x, y);
-  if (rot !== 0)
-    ctx.rotate(rot * Math.PI / 180);
-  if (sx !== 1 || sy !== 1)
-    ctx.scale(sx, sy);
+var blurMaskScratchCanvas = null;
+var blurMaskScratchCtx = null;
+var sharpMaskScratchCanvas = null;
+var sharpMaskScratchCtx = null;
+var alphaMaskScratchCanvas = null;
+var alphaMaskScratchCtx = null;
+function ensureScratchCanvas(canvas, ctx, w, h) {
+  if (!canvas) {
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    return { canvas: c, ctx: c.getContext("2d") };
+  }
+  if (canvas.width < w || canvas.height < h) {
+    canvas.width = Math.max(canvas.width, w);
+    canvas.height = Math.max(canvas.height, h);
+    return { canvas, ctx: canvas.getContext("2d") };
+  }
+  return { canvas, ctx };
+}
+function drawLayerContentBody(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false, skipTextBlur = false) {
+  switch (layer.type) {
+    case "grid":
+      drawGrid(targetCtx, layer, sceneW, sceneH);
+      break;
+    case "card":
+    case "rect":
+      drawCardOrRect(targetCtx, layer, t);
+      break;
+    case "circle":
+      drawCircle(targetCtx, layer, t);
+      break;
+    case "gradient":
+      drawGradient(targetCtx, layer, t);
+      break;
+    case "field":
+      drawField(targetCtx, layer, t);
+      break;
+    case "text":
+      drawText(targetCtx, layer, t, skipTextBlur);
+      break;
+    case "counter":
+      drawCounter(targetCtx, layer, t);
+      break;
+    case "badge":
+      drawBadge(targetCtx, layer);
+      break;
+    case "path":
+      drawPath(targetCtx, layer, t);
+      break;
+    case "sparkline":
+      drawSparkline(targetCtx, layer, t);
+      break;
+    case "barChart":
+      drawBarChart(targetCtx, layer, t);
+      break;
+    case "progressRing":
+      drawProgressRing(targetCtx, layer, t);
+      break;
+    case "code":
+      drawCode(targetCtx, layer, t);
+      break;
+    case "cursor":
+      drawCursor(targetCtx, layer, t);
+      break;
+    case "callout":
+      drawCallout(targetCtx, layer);
+      break;
+    case "keycap":
+      drawKeycap(targetCtx, layer, t);
+      break;
+    case "media":
+      drawMedia(targetCtx, layer, t, assets);
+      break;
+    case "wipe":
+      drawWipe(targetCtx, layer, t, assets);
+      break;
+    case "html":
+      drawHtml(targetCtx, layer, assets);
+      break;
+    case "particles":
+      drawParticles(targetCtx, layer, t);
+      break;
+    case "gpuParticles":
+      renderGpuParticlesFallback2D(targetCtx, layer, t, sceneW, sceneH, assets);
+      break;
+    case "light":
+      drawLight(targetCtx, layer, t);
+      break;
+    case "group":
+      drawGroup(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
+      break;
+    case "stack":
+      drawStack(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
+      break;
+  }
+}
+function applyLayerClipAndFade(ctx, layer, t, sceneW, sceneH, drawBody) {
+  const evalClip = layer.clipRect ? {
+    x: evalAnimatable(layer.clipRect.x, t, 0),
+    y: evalAnimatable(layer.clipRect.y, t, 0),
+    width: Math.max(0, evalAnimatable(layer.clipRect.width, t, 0)),
+    height: Math.max(0, evalAnimatable(layer.clipRect.height, t, 0)),
+    radius: Math.max(0, evalAnimatable(layer.clipRect.radius, t, 0))
+  } : null;
+  if (evalClip) {
+    ctx.beginPath();
+    if (evalClip.radius > 0)
+      ctx.roundRect(evalClip.x, evalClip.y, evalClip.width, evalClip.height, evalClip.radius);
+    else
+      ctx.rect(evalClip.x, evalClip.y, evalClip.width, evalClip.height);
+    ctx.clip();
+  }
   if (layer.reveal !== void 0) {
     const rev = clamp(evalAnimatable(layer.reveal, t, 1), 0, 1);
     if (rev <= 1e-3) {
-      ctx.restore();
       return;
     }
     if (rev < 0.999) {
@@ -8160,76 +13338,279 @@ function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles
       ctx.clip();
     }
   }
-  switch (layer.type) {
-    case "grid":
-      drawGrid(ctx, layer, sceneW, sceneH);
-      break;
-    case "card":
-    case "rect":
-      drawCardOrRect(ctx, layer, t);
-      break;
-    case "circle":
-      drawCircle(ctx, layer, t);
-      break;
-    case "text":
-      drawText(ctx, layer, t);
-      break;
-    case "counter":
-      drawCounter(ctx, layer, t);
-      break;
-    case "badge":
-      drawBadge(ctx, layer);
-      break;
-    case "path":
-      drawPath(ctx, layer, t);
-      break;
-    case "sparkline":
-      drawSparkline(ctx, layer, t);
-      break;
-    case "barChart":
-      drawBarChart(ctx, layer, t);
-      break;
-    case "progressRing":
-      drawProgressRing(ctx, layer, t);
-      break;
-    case "code":
-      drawCode(ctx, layer, t);
-      break;
-    case "cursor":
-      drawCursor(ctx, layer, t);
-      break;
-    case "callout":
-      drawCallout(ctx, layer);
-      break;
-    case "keycap":
-      drawKeycap(ctx, layer, t);
-      break;
-    case "media":
-      drawMedia(ctx, layer, t, assets);
-      break;
-    case "wipe":
-      drawWipe(ctx, layer, t, assets);
-      break;
-    case "html":
-      drawHtml(ctx, layer, assets);
-      break;
-    case "particles":
-      drawParticles(ctx, layer, t);
-      break;
-    case "gpuParticles":
-      renderGpuParticlesFallback2D(ctx, layer, t, sceneW, sceneH, assets);
-      break;
-    case "light":
-      drawLight(ctx, layer, t);
-      break;
-    case "group":
-      drawGroup(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
-      break;
-    case "stack":
-      drawStack(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
-      break;
+  const useAlphaMaskFade = Boolean(layer.edgeFade) && (layer.edgeFade.mode === "mask" || !layer.edgeFade.color || layer.edgeFade.color === "transparent") && typeof document !== "undefined";
+  const fadeRect = layer.edgeFade ? evalClip ? { x: evalClip.x, y: evalClip.y, width: evalClip.width, height: evalClip.height } : {
+    x: 0,
+    y: 0,
+    width: "width" in layer && typeof layer.width === "number" ? layer.width : sceneW,
+    height: "height" in layer && typeof layer.height === "number" ? layer.height : sceneH
+  } : null;
+  if (useAlphaMaskFade && fadeRect && fadeRect.width > 0 && fadeRect.height > 0) {
+    const fw = Math.max(1, Math.ceil(fadeRect.width));
+    const fh = Math.max(1, Math.ceil(fadeRect.height));
+    if (!edgeFadeScratchCanvas) {
+      edgeFadeScratchCanvas = document.createElement("canvas");
+      edgeFadeScratchCanvas.width = fw;
+      edgeFadeScratchCanvas.height = fh;
+      edgeFadeScratchCtx = edgeFadeScratchCanvas.getContext("2d");
+    } else if (edgeFadeScratchCanvas.width < fw || edgeFadeScratchCanvas.height < fh) {
+      edgeFadeScratchCanvas.width = Math.max(edgeFadeScratchCanvas.width, fw);
+      edgeFadeScratchCanvas.height = Math.max(edgeFadeScratchCanvas.height, fh);
+      edgeFadeScratchCtx = edgeFadeScratchCanvas.getContext("2d");
+    }
+    if (edgeFadeScratchCtx) {
+      edgeFadeScratchCtx.save();
+      edgeFadeScratchCtx.setTransform(1, 0, 0, 1, 0, 0);
+      edgeFadeScratchCtx.globalAlpha = 1;
+      edgeFadeScratchCtx.globalCompositeOperation = "source-over";
+      edgeFadeScratchCtx.clearRect(0, 0, fw, fh);
+      edgeFadeScratchCtx.beginPath();
+      edgeFadeScratchCtx.rect(0, 0, fw, fh);
+      edgeFadeScratchCtx.clip();
+      edgeFadeScratchCtx.translate(-fadeRect.x, -fadeRect.y);
+      drawBody(edgeFadeScratchCtx);
+      edgeFadeScratchCtx.restore();
+      edgeFadeScratchCtx.save();
+      edgeFadeScratchCtx.setTransform(1, 0, 0, 1, 0, 0);
+      applyEdgeFadeMask(edgeFadeScratchCtx, fw, fh, layer.edgeFade);
+      edgeFadeScratchCtx.restore();
+      ctx.drawImage(edgeFadeScratchCanvas, 0, 0, fw, fh, fadeRect.x, fadeRect.y, fadeRect.width, fadeRect.height);
+    } else {
+      drawBody(ctx);
+    }
+  } else {
+    drawBody(ctx);
+    if (layer.edgeFade && fadeRect) {
+      drawEdgeFade(ctx, fadeRect, layer.edgeFade);
+    }
+  }
+}
+function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false, subSampled = false, skipMotionBlur = false, cameraDepth) {
+  if (skipGpuParticles && layer.type === "gpuParticles")
+    return;
+  const from = layer.from ?? 0;
+  const to = layer.to ?? Number.POSITIVE_INFINITY;
+  if (t < from || t > to)
+    return;
+  if (!subSampled && !skipMotionBlur && layer.motionBlur && layer.motionBlur > 0.01 && typeof document !== "undefined" && ctx.canvas) {
+    const halfSpan = clamp(layer.motionBlur, 0, 1.5) / 60;
+    const dtProbe = Math.min(halfSpan, 1 / 120);
+    const t0 = Math.max(from, t - dtProbe);
+    const t1 = Math.min(to, t + dtProbe);
+    const span = Math.max(1e-4, t1 - t0);
+    const vx = (evalAnimatable(layer.x, t1, 0) - evalAnimatable(layer.x, t0, 0)) / span;
+    const vy = (evalAnimatable(layer.y, t1, 0) - evalAnimatable(layer.y, t0, 0)) / span;
+    const vs = (evalAnimatable(layer.scale, t1, 1) - evalAnimatable(layer.scale, t0, 1)) / span;
+    const speedPx = (Math.hypot(vx, vy) + Math.abs(vs) * 320) * halfSpan * 2;
+    if (speedPx > 5) {
+      const cw = ctx.canvas.width;
+      const ch = ctx.canvas.height;
+      if (!motionBlurScratchCanvas || motionBlurScratchCanvas.width !== cw || motionBlurScratchCanvas.height !== ch) {
+        motionBlurScratchCanvas = document.createElement("canvas");
+        motionBlurScratchCanvas.width = cw;
+        motionBlurScratchCanvas.height = ch;
+        motionBlurScratchCtx = motionBlurScratchCanvas.getContext("2d");
+      }
+      if (motionBlurScratchCtx) {
+        const mb = motionBlurScratchCtx;
+        const taps = speedPx > 24 ? 5 : 3;
+        const weights = taps === 5 ? [0.14, 0.22, 0.28, 0.22, 0.14] : [0.25, 0.5, 0.25];
+        const halfIdx = (taps - 1) * 0.5;
+        const curMatrix = ctx.getTransform();
+        mb.save();
+        mb.setTransform(1, 0, 0, 1, 0, 0);
+        mb.globalAlpha = 1;
+        mb.globalCompositeOperation = "source-over";
+        mb.clearRect(0, 0, cw, ch);
+        mb.setTransform(curMatrix);
+        mb.globalCompositeOperation = "lighter";
+        for (let k = 0; k < taps; k++) {
+          const frac = (k - halfIdx) / halfIdx;
+          const tk = clamp(t + frac * halfSpan, from, to);
+          mb.save();
+          mb.globalAlpha = weights[k];
+          drawSingleLayer(mb, layer, tk, sceneW, sceneH, assets, skipGpuParticles, true, true, cameraDepth);
+          mb.restore();
+        }
+        mb.restore();
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(motionBlurScratchCanvas, 0, 0);
+        ctx.restore();
+        return;
+      }
+    }
+  }
+  const opacity = clamp(evalAnimatable(layer.opacity, t, 1), 0, 1);
+  if (opacity <= 2e-3)
+    return;
+  const x = evalAnimatable(layer.x, t, 0);
+  const y = evalAnimatable(layer.y, t, 0);
+  const z = evalAnimatable(layer.z, t, 0);
+  const rxDeg = evalAnimatable(layer.rotateX, t, 0);
+  const ryDeg = evalAnimatable(layer.rotateY, t, 0);
+  const persp = Math.max(200, layer.perspective ?? 1200);
+  const s = evalAnimatable(layer.scale, t, 1);
+  const sx = layer.scaleX !== void 0 ? evalAnimatable(layer.scaleX, t, 1) : s;
+  const sy = layer.scaleY !== void 0 ? evalAnimatable(layer.scaleY, t, 1) : s;
+  const rot = evalAnimatable(layer.rotate, t, 0);
+  ctx.save();
+  ctx.globalAlpha *= opacity;
+  if (layer.blendMode && layer.blendMode !== "source-over") {
+    ctx.globalCompositeOperation = layer.blendMode;
+  }
+  const ax = layer.anchorX ?? 0;
+  const ay = layer.anchorY ?? 0;
+  let pivotX = 0;
+  let pivotY = 0;
+  const lw = "width" in layer ? evalAnimatable(layer.width, t, 0) : evalAnimatable(layer.clipRect?.width, t, 0);
+  const lh = "height" in layer ? evalAnimatable(layer.height, t, 0) : evalAnimatable(layer.clipRect?.height, t, 0);
+  if ((ax !== 0 || ay !== 0) && (rot !== 0 || sx !== 1 || sy !== 1)) {
+    pivotX = lw * ax;
+    pivotY = lh * ay;
+  }
+  ctx.translate(x + pivotX, y + pivotY);
+  if (rot !== 0)
+    ctx.rotate(rot * Math.PI / 180);
+  if (sx !== 1 || sy !== 1)
+    ctx.scale(sx, sy);
+  if (pivotX !== 0 || pivotY !== 0)
+    ctx.translate(-pivotX, -pivotY);
+  if (Math.abs(z) > 0.01 || Math.abs(rxDeg) > 0.01 || Math.abs(ryDeg) > 0.01) {
+    const zScale = persp / Math.max(40, persp - z);
+    const cosY = Math.max(0.02, Math.abs(Math.cos(ryDeg * Math.PI / 180)));
+    const cosX = Math.max(0.02, Math.abs(Math.cos(rxDeg * Math.PI / 180)));
+    const tiltCx = lw * (layer.anchorX ?? 0.5);
+    const tiltCy = lh * (layer.anchorY ?? 0.5);
+    if (tiltCx !== 0 || tiltCy !== 0)
+      ctx.translate(tiltCx, tiltCy);
+    ctx.scale(zScale * cosY, zScale * cosX);
+    if (tiltCx !== 0 || tiltCy !== 0)
+      ctx.translate(-tiltCx, -tiltCy);
+  }
+  const canFastBlur = layer.type !== "text" && layer.type !== "field" && layer.type !== "group" && layer.type !== "stack";
+  const depthCoc = cameraDepth && cameraDepth.aperture > 1e-3 ? Math.abs(z - cameraDepth.focusDistance) * cameraDepth.aperture * 0.015 : 0;
+  const layerBlur = canFastBlur ? (layer.blur !== void 0 ? evalAnimatable(layer.blur, t, 0) : 0) + depthCoc : 0;
+  if (layerBlur > 0.15) {
+    ctx.filter = `blur(${layerBlur.toFixed(2)}px)`;
+  }
+  const drawBody = (targetCtx) => drawLayerContentBody(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles, false);
+  const bm = layer.blurMask;
+  const hasBlurMask = Boolean(bm) && ((bm.left ?? 0) > 0.5 || (bm.right ?? 0) > 0.5 || (bm.top ?? 0) > 0.5 || (bm.bottom ?? 0) > 0.5);
+  const canOffscreenBlurMask = hasBlurMask && lw > 2 && lh > 2 && typeof document !== "undefined" && typeof ctx.drawImage === "function" && typeof ctx.filter === "string";
+  if (canOffscreenBlurMask && bm) {
+    const bmBlur = clamp(bm.blur ?? 10, 0.5, 32);
+    const bw = Math.min(2048, Math.ceil(lw));
+    const bh = Math.min(2048, Math.ceil(lh));
+    const bBuf = ensureScratchCanvas(blurMaskScratchCanvas, blurMaskScratchCtx, bw, bh);
+    blurMaskScratchCanvas = bBuf.canvas;
+    blurMaskScratchCtx = bBuf.ctx;
+    const sBuf = ensureScratchCanvas(sharpMaskScratchCanvas, sharpMaskScratchCtx, bw, bh);
+    sharpMaskScratchCanvas = sBuf.canvas;
+    sharpMaskScratchCtx = sBuf.ctx;
+    const mBuf = ensureScratchCanvas(alphaMaskScratchCanvas, alphaMaskScratchCtx, bw, bh);
+    alphaMaskScratchCanvas = mBuf.canvas;
+    alphaMaskScratchCtx = mBuf.ctx;
+    if (blurMaskScratchCtx && sharpMaskScratchCtx && alphaMaskScratchCtx) {
+      const bctx = blurMaskScratchCtx;
+      const sctx = sharpMaskScratchCtx;
+      const mctx = alphaMaskScratchCtx;
+      mctx.save();
+      mctx.setTransform(1, 0, 0, 1, 0, 0);
+      mctx.globalAlpha = 1;
+      mctx.globalCompositeOperation = "source-over";
+      mctx.clearRect(0, 0, bw, bh);
+      mctx.fillStyle = "#000000";
+      mctx.fillRect(0, 0, bw, bh);
+      mctx.globalCompositeOperation = "destination-in";
+      const mLeft = clamp(bm.left ?? 0, 0, bw * 0.49);
+      const mRight = clamp(bm.right ?? 0, 0, bw * 0.49);
+      const mTop = clamp(bm.top ?? 0, 0, bh * 0.49);
+      const mBottom = clamp(bm.bottom ?? 0, 0, bh * 0.49);
+      if (mLeft > 0.5) {
+        const g = mctx.createLinearGradient(0, 0, mLeft, 0);
+        g.addColorStop(0, "rgba(0,0,0,0)");
+        g.addColorStop(1, "rgba(0,0,0,1)");
+        mctx.fillStyle = g;
+        mctx.fillRect(0, 0, mLeft, bh);
+      }
+      if (mRight > 0.5) {
+        const g = mctx.createLinearGradient(bw, 0, bw - mRight, 0);
+        g.addColorStop(0, "rgba(0,0,0,0)");
+        g.addColorStop(1, "rgba(0,0,0,1)");
+        mctx.fillStyle = g;
+        mctx.fillRect(bw - mRight, 0, mRight, bh);
+      }
+      if (mTop > 0.5) {
+        const g = mctx.createLinearGradient(0, 0, 0, mTop);
+        g.addColorStop(0, "rgba(0,0,0,0)");
+        g.addColorStop(1, "rgba(0,0,0,1)");
+        mctx.fillStyle = g;
+        mctx.fillRect(0, 0, bw, mTop);
+      }
+      if (mBottom > 0.5) {
+        const g = mctx.createLinearGradient(0, bh, 0, bh - mBottom);
+        g.addColorStop(0, "rgba(0,0,0,0)");
+        g.addColorStop(1, "rgba(0,0,0,1)");
+        mctx.fillStyle = g;
+        mctx.fillRect(0, bh - mBottom, bw, mBottom);
+      }
+      mctx.restore();
+      sctx.save();
+      sctx.setTransform(1, 0, 0, 1, 0, 0);
+      sctx.globalAlpha = 1;
+      sctx.globalCompositeOperation = "source-over";
+      sctx.clearRect(0, 0, bw, bh);
+      applyLayerClipAndFade(sctx, layer, t, sceneW, sceneH, drawBody);
+      sctx.globalCompositeOperation = "destination-in";
+      sctx.drawImage(alphaMaskScratchCanvas, 0, 0, bw, bh, 0, 0, bw, bh);
+      sctx.restore();
+      bctx.save();
+      bctx.setTransform(1, 0, 0, 1, 0, 0);
+      bctx.globalAlpha = 1;
+      bctx.globalCompositeOperation = "source-over";
+      bctx.clearRect(0, 0, bw, bh);
+      bctx.filter = `blur(${bmBlur.toFixed(2)}px)`;
+      applyLayerClipAndFade(bctx, layer, t, sceneW, sceneH, drawBody);
+      bctx.filter = "none";
+      bctx.globalCompositeOperation = "destination-out";
+      bctx.drawImage(alphaMaskScratchCanvas, 0, 0, bw, bh, 0, 0, bw, bh);
+      bctx.restore();
+      sctx.save();
+      sctx.setTransform(1, 0, 0, 1, 0, 0);
+      sctx.globalAlpha = 1;
+      sctx.globalCompositeOperation = "lighter";
+      sctx.drawImage(blurMaskScratchCanvas, 0, 0, bw, bh, 0, 0, bw, bh);
+      sctx.restore();
+      ctx.drawImage(sharpMaskScratchCanvas, 0, 0, bw, bh, 0, 0, lw, lh);
+    } else {
+      applyLayerClipAndFade(ctx, layer, t, sceneW, sceneH, drawBody);
+    }
+  } else {
+    applyLayerClipAndFade(ctx, layer, t, sceneW, sceneH, drawBody);
+  }
+  if (layerBlur > 0.15) {
+    ctx.filter = "none";
   }
   ctx.restore();
+}
+function renderLayerLocalToCanvas(ctx, scene, layer, tSec, assets, originX, originY, scale, skipGpuParticles = true) {
+  const t = clamp(tSec, 0, scene.duration);
+  const prevFontFamily = activeSceneFontFamily;
+  activeSceneFontFamily = scene.fontFamily ?? null;
+  ctx.save();
+  try {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.filter = "none";
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    ctx.setTransform(scale, 0, 0, scale, -originX * scale, -originY * scale);
+    applyLayerClipAndFade(ctx, layer, t, scene.width, scene.height, (targetCtx) => drawLayerContentBody(targetCtx, layer, t, scene.width, scene.height, assets, skipGpuParticles, true));
+  } finally {
+    activeSceneFontFamily = prevFontFamily;
+    ctx.restore();
+  }
 }
 function hasVisibleFixedLayers(scene, tSec) {
   const t = clamp(tSec, 0, scene.duration);
@@ -8247,50 +13628,57 @@ function renderScene2D(ctx, scene, tSec, assets, pixelScale = 1, layerFilter = "
   const t = clamp(tSec, 0, scene.duration);
   const cam = evalCamera(scene, t);
   const skipGpu = options?.skipGpuParticles ?? false;
+  const skipMb = options?.skipMotionBlur ?? false;
   const startIdx = options?.layerRange ? Math.max(0, options.layerRange[0]) : 0;
   const endIdx = options?.layerRange ? Math.min(scene.layers.length, options.layerRange[1]) : scene.layers.length;
+  const camDepth = cam.aperture > 1e-3 ? { focusDistance: cam.focusDistance, aperture: cam.aperture } : void 0;
+  const prevFontFamily = activeSceneFontFamily;
+  activeSceneFontFamily = scene.fontFamily ?? null;
   ctx.save();
   ctx.setTransform(pixelScale, 0, 0, pixelScale, 0, 0);
-  if (layerFilter === "fixed") {
-    ctx.clearRect(0, 0, scene.width, scene.height);
+  try {
+    if (layerFilter === "fixed") {
+      ctx.clearRect(0, 0, scene.width, scene.height);
+      for (let i = startIdx; i < endIdx; i++) {
+        const layer = scene.layers[i];
+        if (layer.fixed) {
+          drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu, false, skipMb);
+        }
+      }
+      return cam;
+    }
+    if (options?.clearTransparent) {
+      ctx.clearRect(0, 0, scene.width, scene.height);
+    } else {
+      ctx.fillStyle = options?.backgroundOverride ?? scene.background;
+      ctx.fillRect(0, 0, scene.width, scene.height);
+    }
+    ctx.save();
+    ctx.translate(scene.width * 0.5, scene.height * 0.5);
+    ctx.scale(cam.zoom, cam.zoom);
+    if (cam.rotate !== 0)
+      ctx.rotate(cam.rotate * Math.PI / 180);
+    ctx.translate(-cam.x, -cam.y);
     for (let i = startIdx; i < endIdx; i++) {
       const layer = scene.layers[i];
-      if (layer.fixed) {
-        drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu);
+      if (!layer.fixed) {
+        drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu, false, skipMb, camDepth);
       }
     }
     ctx.restore();
-    return cam;
-  }
-  if (options?.clearTransparent) {
-    ctx.clearRect(0, 0, scene.width, scene.height);
-  } else {
-    ctx.fillStyle = scene.background;
-    ctx.fillRect(0, 0, scene.width, scene.height);
-  }
-  ctx.save();
-  ctx.translate(scene.width * 0.5, scene.height * 0.5);
-  ctx.scale(cam.zoom, cam.zoom);
-  if (cam.rotate !== 0)
-    ctx.rotate(cam.rotate * Math.PI / 180);
-  ctx.translate(-cam.x, -cam.y);
-  for (let i = startIdx; i < endIdx; i++) {
-    const layer = scene.layers[i];
-    if (!layer.fixed) {
-      drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu);
-    }
-  }
-  ctx.restore();
-  if (layerFilter === "all") {
-    for (let i = startIdx; i < endIdx; i++) {
-      const layer = scene.layers[i];
-      if (layer.fixed) {
-        drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu);
+    if (layerFilter === "all") {
+      for (let i = startIdx; i < endIdx; i++) {
+        const layer = scene.layers[i];
+        if (layer.fixed) {
+          drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu, false, skipMb);
+        }
       }
     }
+    return cam;
+  } finally {
+    activeSceneFontFamily = prevFontFamily;
+    ctx.restore();
   }
-  ctx.restore();
-  return cam;
 }
 
 // dist/audioTimeline.js
@@ -10822,12 +16210,14 @@ var MotionCompositor = class _MotionCompositor {
   outputCanvas;
   stageCanvas;
   stageCtx;
-  fgCanvas = null;
-  fgCtx = null;
+  chunkCanvases = [];
   hudCanvas = null;
   hudCtx = null;
   outCtx;
   gpu = null;
+  gpuLighting = null;
+  gpuField = null;
+  gpuLayer = null;
   gpuParticles = null;
   pixelScale;
   frameCounter = 0;
@@ -10861,6 +16251,23 @@ var MotionCompositor = class _MotionCompositor {
   setPixelScale(scale) {
     this.pixelScale = clamp(scale, 0.5, 4);
   }
+  getPooledChunkCanvas(idx, w, h) {
+    while (this.chunkCanvases.length <= idx) {
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx)
+        return null;
+      this.chunkCanvases.push({ canvas, ctx });
+    }
+    const entry = this.chunkCanvases[idx];
+    if (entry.canvas.width !== w || entry.canvas.height !== h) {
+      entry.canvas.width = w;
+      entry.canvas.height = h;
+    }
+    return entry;
+  }
   renderFrame(scene, tSec, assets, shutterOrOpts) {
     const tClamped = clamp(tSec, 0, scene.duration);
     const outW = Math.max(2, Math.round(scene.width * this.pixelScale / 2) * 2);
@@ -10878,161 +16285,245 @@ var MotionCompositor = class _MotionCompositor {
       this.stageCanvas.width = stageW;
       this.stageCanvas.height = stageH;
     }
-    const visibleGpuParticles = [];
-    let firstGpuIdx = -1;
-    let hasTrailingWorld2D = false;
-    if (this.gpu) {
-      for (let i = 0; i < scene.layers.length; i++) {
-        const layer = scene.layers[i];
-        if (!isLayerActiveAt(layer.from, layer.to, tClamped))
-          continue;
-        if (layer.type === "gpuParticles") {
-          visibleGpuParticles.push(layer);
-          if (firstGpuIdx < 0)
-            firstGpuIdx = i;
-        } else if (firstGpuIdx >= 0 && !layer.fixed) {
-          hasTrailingWorld2D = true;
+    if (!this.gpu) {
+      const cam2 = renderScene2D(this.stageCtx, scene, tClamped, assets, effectiveStageScale, "all", {
+        backgroundOverride: activeBg
+      });
+      if (this.outCtx) {
+        if (this.outputCanvas.width !== outW || this.outputCanvas.height !== outH) {
+          this.outputCanvas.width = outW;
+          this.outputCanvas.height = outH;
+        }
+        this.outCtx.clearRect(0, 0, outW, outH);
+        this.outCtx.drawImage(this.stageCanvas, 0, 0, outW, outH);
+      }
+      return cam2;
+    }
+    const cam = evalCamera(scene, tClamped);
+    const frameIndex = opts.frameIndex ?? Math.round(tClamped * scene.fps);
+    this.frameCounter = frameIndex;
+    const stageFormat = this.gpu.getStageFormat();
+    const hdrLinear = stageFormat === "rgba16float" && shader.hdr;
+    const lightingEndIdx = countLeadingGpuLightingLayers(scene);
+    const useGpuLighting = lightingEndIdx > 0;
+    const hasHud = hasVisibleFixedLayers(scene, tClamped);
+    const [bgR, bgG, bgB] = parseHexRgb01(activeBg);
+    const rawOps = [];
+    let hasGpuWorldOps = false;
+    for (let i = lightingEndIdx; i < scene.layers.length; i++) {
+      const layer = scene.layers[i];
+      if (layer.fixed || !isLayerActiveAt(layer.from, layer.to, tClamped))
+        continue;
+      if (layer.type === "gpuParticles") {
+        rawOps.push({ kind: "gpuParticles", layer });
+        hasGpuWorldOps = true;
+      } else if (isGpuFieldLayer(layer)) {
+        rawOps.push({ kind: "gpuField", layer });
+        hasGpuWorldOps = true;
+      } else if (needsGpuLayerPass(layer, tClamped, cam)) {
+        rawOps.push({ kind: "gpuQuad", layer });
+        hasGpuWorldOps = true;
+      } else {
+        const last2 = rawOps[rawOps.length - 1];
+        if (last2 && last2.kind === "2d") {
+          last2.endIdx = i + 1;
+        } else {
+          rawOps.push({ kind: "2d", startIdx: i, endIdx: i + 1 });
         }
       }
     }
-    const hasHud = this.gpu !== null && hasVisibleFixedLayers(scene, tClamped);
-    const cam = renderScene2D(this.stageCtx, scene, tClamped, assets, effectiveStageScale, this.gpu ? "world" : "all", this.gpu ? {
-      layerRange: firstGpuIdx >= 0 ? [0, firstGpuIdx] : void 0,
-      skipGpuParticles: true
-    } : void 0);
-    if (this.gpu) {
-      let activeFgCanvas = null;
-      if (hasTrailingWorld2D && firstGpuIdx >= 0) {
-        if (!this.fgCanvas) {
-          this.fgCanvas = document.createElement("canvas");
-          this.fgCtx = this.fgCanvas.getContext("2d");
-        }
-        if (this.fgCanvas && this.fgCtx) {
-          if (this.fgCanvas.width !== stageW || this.fgCanvas.height !== stageH) {
-            this.fgCanvas.width = stageW;
-            this.fgCanvas.height = stageH;
+    let gpuOverlay;
+    if (!useGpuLighting && !hasGpuWorldOps) {
+      renderScene2D(this.stageCtx, scene, tClamped, assets, effectiveStageScale, "world", {
+        skipGpuParticles: true,
+        backgroundOverride: activeBg
+      });
+    } else {
+      const preparedOps = [];
+      let overlaySlot = 0;
+      let fieldSlot = 0;
+      let quadSlot = 0;
+      let stageHasBackdrop = useGpuLighting;
+      for (const op of rawOps) {
+        if (op.kind === "2d") {
+          const isOpaqueBase = !stageHasBackdrop && preparedOps.length === 0;
+          const chunk = this.getPooledChunkCanvas(overlaySlot, stageW, stageH);
+          if (chunk) {
+            renderScene2D(chunk.ctx, scene, tClamped, assets, effectiveStageScale, "world", {
+              layerRange: [op.startIdx, op.endIdx],
+              clearTransparent: !isOpaqueBase,
+              backgroundOverride: isOpaqueBase ? activeBg : void 0,
+              skipGpuParticles: true,
+              skipMotionBlur: false
+            });
+            this.gpu.uploadOverlayCanvas(overlaySlot, chunk.canvas, !isOpaqueBase);
+            preparedOps.push({
+              kind: "2d",
+              startIdx: op.startIdx,
+              endIdx: op.endIdx,
+              overlaySlot,
+              clearFirst: isOpaqueBase
+            });
+            if (isOpaqueBase)
+              stageHasBackdrop = true;
+            overlaySlot++;
           }
-          renderScene2D(this.fgCtx, scene, tClamped, assets, effectiveStageScale, "world", {
-            layerRange: [firstGpuIdx + 1, scene.layers.length],
-            clearTransparent: true,
-            skipGpuParticles: true
+        } else if (op.kind === "gpuField") {
+          if (!this.gpuField) {
+            this.gpuField = new GpuFieldEngine(this.gpu.getDevice());
+          }
+          preparedOps.push({ kind: "gpuField", layer: op.layer, fieldSlot });
+          stageHasBackdrop = true;
+          fieldSlot++;
+        } else if (op.kind === "gpuQuad") {
+          if (!this.gpuLayer) {
+            this.gpuLayer = new GpuLayerEngine(this.gpu.getDevice());
+          }
+          const prepared = this.gpuLayer.prepareQuad(quadSlot, scene, op.layer, tClamped, cam, effectiveStageScale, frameIndex, hdrLinear, (qCtx, ox, oy, sc) => {
+            renderLayerLocalToCanvas(qCtx, scene, op.layer, tClamped, assets, ox, oy, sc, true);
           });
-          activeFgCanvas = this.fgCanvas;
-        }
-      }
-      let activeHudCanvas = null;
-      if (hasHud) {
-        if (!this.hudCanvas) {
-          this.hudCanvas = document.createElement("canvas");
-          this.hudCtx = this.hudCanvas.getContext("2d");
-        }
-        if (this.hudCanvas && this.hudCtx) {
-          if (this.hudCanvas.width !== outW || this.hudCanvas.height !== outH) {
-            this.hudCanvas.width = outW;
-            this.hudCanvas.height = outH;
+          if (prepared) {
+            preparedOps.push({ kind: "gpuQuad", layer: op.layer, prepared });
+            stageHasBackdrop = true;
+            quadSlot++;
           }
-          renderScene2D(this.hudCtx, scene, tClamped, assets, outW / Math.max(1, scene.width), "fixed", { skipGpuParticles: true });
-          activeHudCanvas = this.hudCanvas;
+        } else if (op.kind === "gpuParticles") {
+          if (!this.gpuParticles) {
+            this.gpuParticles = new GpuParticlesEngine(this.gpu.getDevice());
+          }
+          preparedOps.push({ kind: "gpuParticles", layer: op.layer });
+          stageHasBackdrop = true;
         }
       }
-      let gpuOverlay;
-      if (visibleGpuParticles.length > 0) {
-        if (!this.gpuParticles) {
-          this.gpuParticles = new GpuParticlesEngine(this.gpu.getDevice());
-        }
-        const particleEngine = this.gpuParticles;
-        const activePointer = deterministic ? null : opts.pointer ?? null;
-        gpuOverlay = {
-          fgCanvas: activeFgCanvas,
-          encodeBeforeOptical: (encoder, srcTextureView, srcW, srcH) => {
-            for (const gpLayer of visibleGpuParticles) {
-              particleEngine.encodeLayer(encoder, {
+      if (useGpuLighting && !this.gpuLighting) {
+        this.gpuLighting = new GpuLightingEngine(this.gpu.getDevice());
+      }
+      const lightingEngine = this.gpuLighting;
+      const fieldEngine = this.gpuField;
+      const layerEngine = this.gpuLayer;
+      const particleEngine = this.gpuParticles;
+      const activePointer = deterministic ? null : opts.pointer ?? null;
+      const needInitialClear = !useGpuLighting && !(preparedOps[0]?.kind === "2d" && preparedOps[0].clearFirst);
+      gpuOverlay = {
+        encodeStage: (stage) => {
+          if (useGpuLighting && lightingEngine) {
+            lightingEngine.encodeBackdrop(stage.encoder, stage.srcView, scene, lightingEndIdx, tClamped, cam, activeBg, frameIndex, stage.stageFormat, stage.hdrLinear);
+          } else if (needInitialClear) {
+            stage.clearStage(bgR, bgG, bgB);
+          }
+          for (const op of preparedOps) {
+            if (op.kind === "2d") {
+              stage.blitOverlaySlot(op.overlaySlot, 0, op.clearFirst);
+            } else if (op.kind === "gpuField" && fieldEngine) {
+              fieldEngine.encodeLayer(op.fieldSlot, stage.encoder, stage.srcView, stage.stageFormat, stage.hdrLinear, scene, op.layer, tClamped, cam, stage.srcW, stage.srcH);
+            } else if (op.kind === "gpuQuad" && layerEngine) {
+              layerEngine.encodeQuad(stage.encoder, stage.srcView, stage.stageFormat, op.prepared);
+            } else if (op.kind === "gpuParticles" && particleEngine) {
+              particleEngine.encodeLayer(stage.encoder, {
                 scene,
-                layer: gpLayer,
+                layer: op.layer,
                 tSec: tClamped,
                 cam,
-                srcTextureView,
-                srcW,
-                srcH,
+                srcTextureView: stage.srcView,
+                srcW: stage.srcW,
+                srcH: stage.srcH,
                 assets,
                 pointer: activePointer,
-                deterministic
+                deterministic,
+                targetFormat: stage.stageFormat,
+                hdrLinear: stage.hdrLinear
               });
             }
           }
-        };
-      }
-      const shutterSec = shutter / 360 / Math.max(24, scene.fps);
-      const blurX = cam.vx * cam.zoom * shutterSec / scene.width;
-      const blurY = cam.vy * cam.zoom * shutterSec / scene.height;
-      const blurZoom = cam.vZoom / Math.max(0.1, cam.zoom) * shutterSec * 1.45;
-      const blurRot = cam.vRotate * Math.PI / 180 * shutterSec;
-      const degToRad = Math.PI / 180;
-      const inertialYawDeg = clamp(-cam.vx / Math.max(1, scene.width) * 2.6 * shader.inertialTilt, -4.5, 4.5);
-      const inertialPitchDeg = clamp(cam.vy / Math.max(1, scene.height) * 2.2 * shader.inertialTilt, -3.5, 3.5);
-      const tiltX = (cam.tiltX + inertialPitchDeg) * degToRad;
-      const tiltY = (cam.tiltY + inertialYawDeg) * degToRad;
-      const alwaysBand = shader.bokehShape === "tiltShift" || shader.bokehShape === "anamorphic";
-      const zoomDofBoost = alwaysBand ? shader.dof : clamp((cam.zoom - 1.16) * 0.75, 0, 1) * shader.dof;
-      const effectiveDof = Math.max(cam.dof, zoomDofBoost);
-      const [bgR, bgG, bgB] = parseHexRgb01(activeBg);
-      const frameIndex = opts.frameIndex ?? Math.round(tClamped * scene.fps);
-      this.frameCounter = frameIndex;
-      this.gpu.render(this.stageCanvas, {
-        blurX,
-        blurY,
-        blurZoom,
-        blurRot,
-        tiltX,
-        tiltY,
-        focusBlur: cam.focusBlur,
-        dof: effectiveDof,
-        focusX: cam.focusX,
-        focusY: cam.focusY,
-        chromatic: shader.chromatic,
-        vignette: shader.vignette,
-        clarity: shader.clarity,
-        specular: shader.specular,
-        frameIndex: this.frameCounter,
-        aspect: scene.width / Math.max(1, scene.height),
-        bgR,
-        bgG,
-        bgB,
-        bokehShape: BOKEH_SHAPE_INDEX[shader.bokehShape] ?? 0,
-        texelW: 1 / Math.max(1, outW),
-        texelH: 1 / Math.max(1, outH),
-        bloom: shader.bloom,
-        grain: shader.grain,
-        lensDistortion: shader.lensDistortion,
-        scanlines: shader.scanlines,
-        gradeMode: COLOR_GRADE_INDEX[shader.grade] ?? 0,
-        pixelSize: shader.pixelSize,
-        pixelColors: shader.pixelColors,
-        pixelDither: shader.pixelDither,
-        pixelPalette: PIXEL_PALETTE_INDEX[shader.pixelPalette] ?? 0,
-        pixelOutline: shader.pixelOutline,
-        animeInk: shader.animeInk,
-        animeBands: shader.animeBands,
-        animeHalation: shader.animeHalation,
-        animeVibrance: shader.animeVibrance,
-        godRays: shader.godRays,
-        crtMask: shader.crtMask,
-        shadowInk: shader.shadowInk,
-        halationTint: HALATION_TINT_INDEX[shader.halationTint] ?? 0
-      }, outW, outH, activeHudCanvas, gpuOverlay);
-    } else if (this.outCtx) {
-      if (this.outputCanvas.width !== outW || this.outputCanvas.height !== outH) {
-        this.outputCanvas.width = outW;
-        this.outputCanvas.height = outH;
-      }
-      this.outCtx.clearRect(0, 0, outW, outH);
-      this.outCtx.drawImage(this.stageCanvas, 0, 0, outW, outH);
+        }
+      };
     }
+    let activeHudCanvas = null;
+    if (hasHud) {
+      if (!this.hudCanvas) {
+        this.hudCanvas = document.createElement("canvas");
+        this.hudCtx = this.hudCanvas.getContext("2d");
+      }
+      if (this.hudCanvas && this.hudCtx) {
+        if (this.hudCanvas.width !== outW || this.hudCanvas.height !== outH) {
+          this.hudCanvas.width = outW;
+          this.hudCanvas.height = outH;
+        }
+        renderScene2D(this.hudCtx, scene, tClamped, assets, outW / Math.max(1, scene.width), "fixed", { skipGpuParticles: true });
+        activeHudCanvas = this.hudCanvas;
+      }
+    }
+    const shutterSec = shutter / 360 / Math.max(24, scene.fps);
+    const blurX = cam.vx * cam.zoom * shutterSec / scene.width;
+    const blurY = cam.vy * cam.zoom * shutterSec / scene.height;
+    const blurZoom = cam.vZoom / Math.max(0.1, cam.zoom) * shutterSec * 1.45;
+    const blurRot = cam.vRotate * Math.PI / 180 * shutterSec;
+    const degToRad = Math.PI / 180;
+    const inertialYawDeg = clamp(-cam.vx / Math.max(1, scene.width) * 2.6 * shader.inertialTilt, -4.5, 4.5);
+    const inertialPitchDeg = clamp(cam.vy / Math.max(1, scene.height) * 2.2 * shader.inertialTilt, -3.5, 3.5);
+    const tiltX = (cam.tiltX + inertialPitchDeg) * degToRad;
+    const tiltY = (cam.tiltY + inertialYawDeg) * degToRad;
+    const alwaysBand = shader.bokehShape === "tiltShift" || shader.bokehShape === "anamorphic";
+    const zoomDofBoost = alwaysBand ? shader.dof : clamp((cam.zoom - 1.16) * 0.75, 0, 1) * shader.dof;
+    const effectiveDof = Math.max(cam.dof, zoomDofBoost);
+    this.gpu.render(this.stageCanvas, {
+      blurX,
+      blurY,
+      blurZoom,
+      blurRot,
+      tiltX,
+      tiltY,
+      focusBlur: cam.focusBlur,
+      dof: effectiveDof,
+      focusX: cam.focusX,
+      focusY: cam.focusY,
+      chromatic: shader.chromatic,
+      vignette: shader.vignette,
+      clarity: shader.clarity,
+      specular: shader.specular,
+      frameIndex: this.frameCounter,
+      aspect: scene.width / Math.max(1, scene.height),
+      bgR,
+      bgG,
+      bgB,
+      bokehShape: BOKEH_SHAPE_INDEX[shader.bokehShape] ?? 0,
+      texelW: 1 / Math.max(1, outW),
+      texelH: 1 / Math.max(1, outH),
+      bloom: shader.bloom,
+      grain: shader.grain,
+      lensDistortion: shader.lensDistortion,
+      scanlines: shader.scanlines,
+      gradeMode: COLOR_GRADE_INDEX[shader.grade] ?? 0,
+      pixelSize: shader.pixelSize,
+      pixelColors: shader.pixelColors,
+      pixelDither: shader.pixelDither,
+      pixelPalette: PIXEL_PALETTE_INDEX[shader.pixelPalette] ?? 0,
+      pixelOutline: shader.pixelOutline,
+      animeInk: shader.animeInk,
+      animeBands: shader.animeBands,
+      animeHalation: shader.animeHalation,
+      animeVibrance: shader.animeVibrance,
+      godRays: shader.godRays,
+      crtMask: shader.crtMask,
+      shadowInk: shader.shadowInk,
+      halationTint: HALATION_TINT_INDEX[shader.halationTint] ?? 0,
+      hdr: shader.hdr ? 1 : 0,
+      toneMap: TONE_MAP_INDEX[shader.toneMap] ?? 1,
+      bloomThreshold: shader.bloomThreshold,
+      bloomRadius: shader.bloomRadius
+    }, outW, outH, activeHudCanvas, gpuOverlay);
     return cam;
   }
   dispose() {
+    this.gpuLighting?.dispose();
+    this.gpuLighting = null;
+    this.gpuField?.dispose();
+    this.gpuField = null;
+    this.gpuLayer?.dispose();
+    this.gpuLayer = null;
     this.gpuParticles?.dispose();
     this.gpuParticles = null;
+    this.chunkCanvases.length = 0;
     this.gpu?.dispose();
     this.gpu = null;
   }
@@ -45575,7 +51066,7 @@ function buildChecksHtml(merged) {
     <div class="ck-title">All checks passed</div>
     <div class="ck-list">
       <div class="ck-row"><span>TypeScript strict check</span><span class="ck-ok">\u2713 0.4s</span></div>
-      <div class="ck-row"><span>Vitest math &amp; timeline</span><span class="ck-ok">\u2713 12/12</span></div>
+      <div class="ck-row"><span>Vitest HDR &amp; timeline</span><span class="ck-ok">\u2713 51/51</span></div>
       <div class="ck-row"><span>WebGPU WGSL validation</span><span class="ck-ok">\u2713 Pass</span></div>
       <div class="ck-row"><span>Cloudflare Workers export</span><span class="ck-ok">\u2713 Ready</span></div>
     </div>
@@ -45587,32 +51078,40 @@ function createAiPrReviewScene() {
   return {
     id: "ai-pr-review",
     title: "PR Diff & Agent Review (HTML/CSS)",
-    description: "Complex GitHub-style unified code diff, inline agent comment thread, live KPI counters, and merge flow.",
+    description: "GitHub-style unified code diff with 2.5D Z-depth AI review callout, focal-plane rack-focus, HDR emissive merge confirmation, and GPU motion blur.",
     width: 1280,
     height: 720,
     fps: 60,
     duration: 11.5,
     background: "#F5F5F7",
     shutterAngle: 190,
-    shader: { preset: "cinema" },
+    shader: {
+      preset: "cinema",
+      hdr: true,
+      toneMap: "agx",
+      bloom: 0.18,
+      bloomThreshold: 0.96,
+      bloomRadius: 1.12
+    },
     camera: [
-      { t: 0, x: 640, y: 360, zoom: 1.04, tiltX: 4.5, tiltY: -7, focusBlur: 0.35 },
-      { t: 1.15, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, easing: "springGentle" },
-      { t: 2.35, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0 },
-      // Zoom into the unified WGSL diff + popping AI review comment
-      { t: 3.1, x: 410, y: 370, zoom: 1.44, easing: "springGentle" },
-      { t: 5.4, x: 410, y: 370, zoom: 1.44 },
+      { t: 0, x: 640, y: 360, zoom: 1.04, tiltX: 4.5, tiltY: -7, focusBlur: 0.35, focusDistance: 0, aperture: 0 },
+      { t: 1.15, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, focusDistance: 0, aperture: 0, easing: "springGentle" },
+      { t: 2.35, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusDistance: 0, aperture: 0 },
+      // Zoom into unified WGSL diff + rack-focus gently onto elevated 2.5D AI review comment (z=115)
+      { t: 3.1, x: 410, y: 370, zoom: 1.44, focusDistance: 115, aperture: 0.56, easing: "springGentle" },
+      { t: 5.4, x: 410, y: 370, zoom: 1.44, focusDistance: 115, aperture: 0.56 },
       // Whip-pan across to right column (GPU Bench + Approve & Merge)
-      { t: 6.15, x: 970, y: 400, zoom: 1.32, easing: "spring" },
-      { t: 8.65, x: 970, y: 400, zoom: 1.32 },
+      { t: 6.15, x: 970, y: 400, zoom: 1.32, focusDistance: 0, aperture: 0.18, easing: "spring" },
+      { t: 8.65, x: 970, y: 400, zoom: 1.32, focusDistance: 0, aperture: 0.18 },
       // Pull back to full settled merged state
-      { t: 9.4, x: 640, y: 360, zoom: 1, easing: "springGentle" },
-      { t: 11.5, x: 640, y: 360, zoom: 1 }
+      { t: 9.4, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" },
+      { t: 11.5, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0 }
     ],
     layers: [
       {
         id: "dots",
         type: "grid",
+        z: -95,
         spacing: 28,
         color: "#E2E2E8",
         variant: "dots",
@@ -45625,6 +51124,7 @@ function createAiPrReviewScene() {
         from: 0.05,
         x: 56,
         y: 30,
+        motionBlur: 0.4,
         text: "Complex HTML/CSS layouts \xB7 rendered on GPU",
         fontSize: 24,
         fontWeight: 800,
@@ -45639,6 +51139,7 @@ function createAiPrReviewScene() {
         from: 0.25,
         x: 1006,
         y: 30,
+        motionBlur: 0.35,
         text: "TOML + Inline HTML/CSS",
         fill: "#FFFFFF",
         color: "#2B1A10",
@@ -45646,7 +51147,7 @@ function createAiPrReviewScene() {
         dotColor: "#D3336A",
         fontSize: 12
       },
-      // LEFT COLUMN: Rich HTML/CSS GitHub PR & Unified Diff
+      // LEFT COLUMN: Rich HTML/CSS GitHub PR & Unified Diff (recedes gently during AI review focus)
       {
         id: "pr-left-open",
         type: "html",
@@ -45654,6 +51155,14 @@ function createAiPrReviewScene() {
         to: 7.75,
         x: 56,
         y: springTo(0.2, 114, 78, { easing: "springSnappy" }),
+        z: [
+          { t: 0.2, value: 0 },
+          { t: 3.15, value: 0 },
+          { t: 3.55, value: -38, easing: "springGentle" },
+          { t: 5.4, value: -38 },
+          { t: 6.1, value: 0, easing: "springGentle" }
+        ],
+        motionBlur: 0.45,
         width: 704,
         height: 590,
         radius: 18,
@@ -45676,7 +51185,7 @@ function createAiPrReviewScene() {
         html: buildPrHtml(true),
         shadow: { color: "rgba(15, 23, 42, 0.09)", blur: 32, offsetY: 14 }
       },
-      // Inline AI Review Comment Card springing over the diff
+      // Inline AI Review Comment Card floating in 2.5D foreground depth above the diff
       {
         id: "ai-comment",
         type: "html",
@@ -45684,6 +51193,17 @@ function createAiPrReviewScene() {
         to: 11.5,
         x: 108,
         y: springTo(3.25, 488, 466, { easing: "springSnappy" }),
+        z: [
+          { t: 3.25, value: 65 },
+          { t: 3.65, value: 115, easing: "springSnappy" },
+          { t: 5.4, value: 115 },
+          { t: 6.2, value: 24, easing: "springGentle" }
+        ],
+        rotateX: [
+          { t: 3.25, value: 6 },
+          { t: 3.65, value: 0, easing: "springSnappy" }
+        ],
+        motionBlur: 0.55,
         width: 604,
         height: 108,
         radius: 14,
@@ -45692,13 +51212,14 @@ function createAiPrReviewScene() {
         shadow: { color: "rgba(0, 0, 0, 0.28)", blur: 32, offsetY: 14 },
         opacity: springTo(3.25, 0, 1, { duration: 0.3 })
       },
-      // RIGHT COLUMN: Nested `stack` auto-layout container (dark KPI bench + checks card)
+      // RIGHT COLUMN: Nested group container (dark KPI bench + checks card)
       {
         id: "right-column-group",
         type: "group",
         from: 0.34,
         x: 780,
         y: springTo(0.34, 118, 78, { easing: "springSnappy" }),
+        motionBlur: 0.45,
         opacity: springTo(0.34, 0, 1, { duration: 0.35 }),
         children: [
           {
@@ -45773,6 +51294,25 @@ function createAiPrReviewScene() {
             shadow: { color: "rgba(15, 23, 42, 0.08)", blur: 26, offsetY: 12 }
           }
         ]
+      },
+      // Crisp HDR emissive check/merge confirmation badge glowing right on approval
+      {
+        id: "merge-confirmed-badge",
+        type: "badge",
+        from: 7.72,
+        to: 11.5,
+        x: 992,
+        y: springTo(7.72, 412, 394, { easing: "springSnappy" }),
+        z: 45,
+        emissive: 0.72,
+        motionBlur: 0.45,
+        text: "Merged \xB7 51/51 Checks",
+        fill: "#18181B",
+        color: "#FFFFFF",
+        stroke: "#7C3AED",
+        dotColor: "#22C55E",
+        fontSize: 12,
+        opacity: springTo(7.72, 0, 1, { duration: 0.25 })
       },
       // Organic macOS cursor sweeping in to click Approve & Merge
       {
@@ -45855,6 +51395,7 @@ function createAnimePvTrailerScene(assetOverrides, preset = "manhwa") {
       size: 28,
       color: "#38BDF8",
       colorEnd: "#818CF8",
+      emissive: 1.45,
       seed: 53
     }
   ];
@@ -45870,6 +51411,7 @@ function createAnimePvTrailerScene(assetOverrides, preset = "manhwa") {
       radius: 320,
       intensity: 0.48,
       color: "#FF6B35",
+      emissive: 1,
       speed: 1.5,
       seed: 55
     },
@@ -45889,56 +51431,129 @@ function createAnimePvTrailerScene(assetOverrides, preset = "manhwa") {
       size: 4.2,
       color: "#FFD23F",
       colorEnd: "#FF5A36",
+      emissive: 1.5,
       seed: 56
     }
   ];
   return {
     id: "anime-pv-trailer",
     title: "Eclipse Protocol \u2014 Anime PV Trailer",
-    description: "13.5s high-impact Anime & Manhwa PV featuring iconic 90s stark beat title cards, dynamic cuts, and live 90s Cel / Manhwa / Underworld Ink shaders.",
+    description: "13.5s high-impact Anime & Manhwa PV featuring HDR ACES Dual-Kawase bloom, Curl-FBM aura light leaks, 2.5D tilted title panels with rack-focus DoF, GPU speed wipes, and live 90s Cel / Manhwa / Underworld shaders.",
     width: 1280,
     height: 720,
     fps: 60,
     duration: 13.5,
     background: "#050508",
     shutterAngle: 185,
-    shader: { preset },
+    shader: {
+      preset,
+      hdr: true,
+      toneMap: "aces",
+      bloomThreshold: 0.8,
+      bloomRadius: 1.3
+    },
     assets,
     camera: [
-      // Beat intro (static flat stark title cards)
-      { t: 0, x: 640, y: 360, zoom: 1 },
-      { t: 1.32, x: 640, y: 360, zoom: 1 },
+      // Beat intro (2.5D stark title cards with Curl-FBM aura backdrop)
+      { t: 0, x: 640, y: 360, zoom: 1, focusDistance: 60, aperture: 0.35 },
+      { t: 1.32, x: 640, y: 360, zoom: 1, focusDistance: 60, aperture: 0.35 },
       // Act I: Explosive whip-zoom from Shadow Hunter's glowing cyan eyes -> full stance
-      { t: 1.36, x: 640, y: 215, zoom: 1.72, easing: "linear" },
-      { t: 2.15, x: 640, y: 356, zoom: 1.04, easing: "springSnappy" },
-      { t: 5.15, x: 640, y: 332, zoom: 1.15, easing: "easeInOutCubic" },
+      { t: 1.36, x: 640, y: 215, zoom: 1.72, focusDistance: 0, aperture: 0, easing: "linear" },
+      { t: 2.15, x: 640, y: 356, zoom: 1.04, focusDistance: 0, aperture: 0, easing: "springSnappy" },
+      { t: 5.15, x: 640, y: 332, zoom: 1.15, focusDistance: 0, aperture: 0, easing: "easeInOutCubic" },
       // Mid beat card
-      { t: 5.2, x: 640, y: 360, zoom: 1, easing: "linear" },
-      { t: 5.64, x: 640, y: 360, zoom: 1, easing: "linear" },
+      { t: 5.2, x: 640, y: 360, zoom: 1, focusDistance: 70, aperture: 0.38, easing: "linear" },
+      { t: 5.64, x: 640, y: 360, zoom: 1, focusDistance: 70, aperture: 0.38, easing: "linear" },
       // Act IIa: 90s Mecha towering low-angle pan up against sunset sky
-      { t: 5.68, x: 640, y: 416, zoom: 1.18, easing: "linear" },
-      { t: 7.42, x: 640, y: 322, zoom: 1.04, easing: "easeOutCubic" },
+      { t: 5.68, x: 640, y: 416, zoom: 1.18, focusDistance: 0, aperture: 0, easing: "linear" },
+      { t: 7.42, x: 640, y: 322, zoom: 1.04, focusDistance: 0, aperture: 0, easing: "easeOutCubic" },
       // Act IIb: Underworld spear lunge impact pan
-      { t: 7.46, x: 560, y: 368, zoom: 1.24, easing: "linear" },
-      { t: 8.15, x: 665, y: 350, zoom: 1.06, easing: "springSnappy" },
-      { t: 9.3, x: 700, y: 344, zoom: 1.14, easing: "easeInOutCubic" },
-      // Act III: Theatrical PV Title Lockup pull-back
-      { t: 9.36, x: 640, y: 336, zoom: 1.18, focusBlur: 0.45, easing: "linear" },
-      { t: 10.4, x: 640, y: 354, zoom: 1.04, focusBlur: 0, easing: "easeOutCubic" },
-      { t: 13.5, x: 640, y: 360, zoom: 1, focusBlur: 0, easing: "easeOutCubic" }
+      { t: 7.46, x: 560, y: 368, zoom: 1.24, focusDistance: 0, aperture: 0, easing: "linear" },
+      { t: 8.15, x: 665, y: 350, zoom: 1.06, focusDistance: 0, aperture: 0, easing: "springSnappy" },
+      { t: 9.3, x: 700, y: 344, zoom: 1.14, focusDistance: 0, aperture: 0, easing: "easeInOutCubic" },
+      // Act III: Theatrical PV Title Lockup pull-back with 2.5D focal-plane rack-focus
+      { t: 9.36, x: 640, y: 336, zoom: 1.18, focusBlur: 0.45, focusDistance: 0, aperture: 0.3, easing: "linear" },
+      { t: 10.4, x: 640, y: 354, zoom: 1.04, focusBlur: 0, focusDistance: 95, aperture: 0.62, easing: "easeOutCubic" },
+      { t: 13.5, x: 640, y: 360, zoom: 1, focusBlur: 0, focusDistance: 95, aperture: 0.52, easing: "easeOutCubic" }
     ],
     layers: [
-      // OPENING BEAT 1 (0.0s..0.68s): Iconic 90s stark white-on-black OVA title flash
+      // LEADING WEBGPU CURL-FBM + LIGHT-LEAK AURA BACKDROP (visible behind stark OVA beat cards)
+      {
+        id: "pv-curl-aura-bg",
+        type: "gradient",
+        kind: "shader",
+        width: 1280,
+        height: 720,
+        baseColor: "#050508",
+        blobBlend: "screen",
+        auroraNoise: 0.36,
+        auroraStyle: "curl",
+        auroraScale: 1.2,
+        auroraSpeed: 0.55,
+        lightLeakStreak: 0.68,
+        blobs: [
+          {
+            from: 0,
+            to: 1.4,
+            x: 260,
+            y: 340,
+            radiusX: 560,
+            radiusY: 220,
+            angle: -16,
+            color: "#EF4444",
+            opacity: 0.34,
+            emissive: 0.85,
+            driftX: 40,
+            speed: 0.9
+          },
+          {
+            from: 0,
+            to: 1.4,
+            x: 1020,
+            y: 390,
+            radiusX: 520,
+            radiusY: 240,
+            angle: 18,
+            color: "#38BDF8",
+            opacity: 0.36,
+            emissive: 1,
+            driftX: -36,
+            speed: 0.8
+          },
+          {
+            from: 5.15,
+            to: 5.7,
+            x: 640,
+            y: 360,
+            radiusX: 640,
+            radiusY: 240,
+            angle: -12,
+            color: "#EF4444",
+            opacity: 0.4,
+            emissive: 1.1,
+            speed: 1
+          }
+        ]
+      },
+      // OPENING BEAT 1 (0.0s..0.68s): Kinetic 2.5D OVA title flash with GPU motionBlur + HDR emissive
       {
         id: "beat-card-1",
         type: "group",
-        fixed: true,
         from: 0,
         to: 0.68,
-        x: 0,
+        x: [
+          { t: 0, value: -68 },
+          { t: 0.22, value: 0, easing: "easeOutExpo" }
+        ],
         y: 0,
+        z: 60,
+        rotateY: [
+          { t: 0, value: -14 },
+          { t: 0.28, value: -2, easing: "easeOutCubic" }
+        ],
+        emissive: 1.05,
+        motionBlur: 0.78,
         children: [
-          { id: "b1-bg", type: "rect", x: 0, y: 0, width: 1280, height: 720, fill: "#050508" },
           {
             id: "b1-ep",
             type: "text",
@@ -45972,21 +51587,29 @@ function createAnimePvTrailerScene(assetOverrides, preset = "manhwa") {
             y: 412,
             width: 340,
             height: 4,
-            fill: "#FFFFFF"
+            fill: "#38BDF8"
           }
         ]
       },
-      // OPENING BEAT 2 (0.68s..1.35s): Hard rhythmic cut
+      // OPENING BEAT 2 (0.68s..1.35s): Hard rhythmic cut with high-emissive kinetic punch
       {
         id: "beat-card-2",
         type: "group",
-        fixed: true,
         from: 0.68,
         to: 1.35,
         x: 0,
         y: 0,
+        z: [
+          { t: 0.68, value: 180 },
+          { t: 1.05, value: 60, easing: "easeOutExpo" }
+        ],
+        rotateY: [
+          { t: 0.68, value: 10 },
+          { t: 1.35, value: -2, easing: "easeOutCubic" }
+        ],
+        emissive: 1.25,
+        motionBlur: 0.8,
         children: [
-          { id: "b2-bg", type: "rect", x: 0, y: 0, width: 1280, height: 720, fill: "#050508" },
           {
             id: "b2-main",
             type: "text",
@@ -46019,6 +51642,47 @@ function createAnimePvTrailerScene(assetOverrides, preset = "manhwa") {
         height: 720,
         fit: "cover",
         radius: 0
+      },
+      // Atmospheric Curl-FBM + lightLeakStreak cyan/violet aura wash over Act I
+      {
+        id: "pv-aura-leak",
+        type: "gradient",
+        kind: "shader",
+        from: 1.35,
+        to: 5.2,
+        width: 1280,
+        height: 720,
+        baseColor: "#000000",
+        blendMode: "screen",
+        auroraNoise: 0.36,
+        auroraStyle: "curl",
+        auroraScale: 1.15,
+        auroraSpeed: 0.55,
+        lightLeakStreak: 0.62,
+        emissive: 0.75,
+        opacity: 0.42,
+        blobs: [
+          {
+            x: 640,
+            y: 520,
+            radiusX: 560,
+            radiusY: 220,
+            angle: -8,
+            color: "#38BDF8",
+            opacity: 0.55,
+            emissive: 0.8
+          },
+          {
+            x: 240,
+            y: 260,
+            radiusX: 420,
+            radiusY: 200,
+            angle: 22,
+            color: "#6366F1",
+            opacity: 0.42,
+            emissive: 0.6
+          }
+        ]
       },
       ...auraSparks,
       // Theatrical anime PV subtitle pill (Act I)
@@ -46062,17 +51726,25 @@ function createAnimePvTrailerScene(assetOverrides, preset = "manhwa") {
           }
         ]
       },
-      // MID BEAT CARD (5.2s..5.66s)
+      // MID BEAT CARD (5.2s..5.66s) — 2.5D kinetic wipe over Curl-FBM crimson aura
       {
         id: "beat-card-3",
         type: "group",
-        fixed: true,
         from: 5.2,
         to: 5.66,
-        x: 0,
+        x: [
+          { t: 5.2, value: 90 },
+          { t: 5.38, value: 0, easing: "easeOutExpo" }
+        ],
         y: 0,
+        z: 70,
+        rotateY: [
+          { t: 5.2, value: 12 },
+          { t: 5.45, value: 0, easing: "easeOutCubic" }
+        ],
+        emissive: 1.25,
+        motionBlur: 0.85,
         children: [
-          { id: "b3-bg", type: "rect", x: 0, y: 0, width: 1280, height: 720, fill: "#050508" },
           {
             id: "b3-main",
             type: "text",
@@ -46147,27 +51819,88 @@ function createAnimePvTrailerScene(assetOverrides, preset = "manhwa") {
         fit: "cover",
         radius: 0
       },
+      // Molten vermilion Curl-FBM + lightLeakStreak energy wash over Underworld Strike
+      {
+        id: "pv-strike-leak",
+        type: "gradient",
+        kind: "shader",
+        from: 7.46,
+        to: 9.35,
+        width: 1280,
+        height: 720,
+        baseColor: "#000000",
+        blendMode: "screen",
+        auroraNoise: 0.4,
+        auroraStyle: "curl",
+        auroraScale: 1.25,
+        auroraSpeed: 0.65,
+        lightLeakStreak: 0.7,
+        emissive: 0.95,
+        opacity: 0.36,
+        blobs: [
+          {
+            x: 820,
+            y: 340,
+            radiusX: 520,
+            radiusY: 220,
+            angle: -20,
+            color: "#FF5A36",
+            opacity: 0.56,
+            emissive: 0.9
+          },
+          {
+            x: 420,
+            y: 520,
+            radiusX: 460,
+            radiusY: 180,
+            angle: 14,
+            color: "#FFD23F",
+            opacity: 0.42,
+            emissive: 0.75
+          }
+        ]
+      },
       ...strikeSparks,
-      // Dynamic anime impact speed-line diagonal accents
+      // Dynamic HDR emissive anime impact speed-line diagonal accents with GPU velocity motionBlur
       {
         id: "speed-line-1",
         type: "path",
-        fixed: true,
         from: 7.46,
         to: 7.95,
         d: "M 1180 140 L 220 510",
         stroke: "#FFF7C4",
         strokeWidth: 5,
+        emissive: 2.4,
+        motionBlur: 0.9,
         draw: [
           { t: 7.46, value: 0 },
           { t: 7.72, value: 1, easing: "easeOutExpo" }
         ],
         opacity: [
-          { t: 7.46, value: 0.9 },
+          { t: 7.46, value: 0.95 },
           { t: 7.95, value: 0, easing: "easeOutCubic" }
         ]
       },
-      // ACT III FINALE: Dimmed Shadow Hunter Backdrop + Theatrical PV Lockup
+      {
+        id: "speed-line-2",
+        type: "path",
+        from: 7.52,
+        to: 8,
+        d: "M 1220 220 L 300 570",
+        stroke: "#38BDF8",
+        strokeWidth: 3.5,
+        emissive: 1.9,
+        motionBlur: 0.85,
+        draw: [
+          { t: 7.52, value: 0 },
+          { t: 7.78, value: 1, easing: "easeOutExpo" }
+        ],
+        opacity: [
+          { t: 7.52, value: 0.85 },
+          { t: 8, value: 0, easing: "easeOutCubic" }
+        ]
+      },
+      // ACT III FINALE: Dimmed Shadow Hunter Backdrop + 2.5D Tilted Theatrical PV Lockup
       {
         id: "plate-finale",
         type: "media",
@@ -46184,7 +51917,6 @@ function createAnimePvTrailerScene(assetOverrides, preset = "manhwa") {
       {
         id: "pv-scrim",
         type: "rect",
-        fixed: true,
         from: 9.35,
         to: 13.5,
         x: 0,
@@ -46196,11 +51928,25 @@ function createAnimePvTrailerScene(assetOverrides, preset = "manhwa") {
       {
         id: "pv-lockup",
         type: "group",
-        fixed: true,
         from: 9.55,
         to: 13.5,
         x: 640,
         y: 356,
+        z: [
+          { t: 9.55, value: 195 },
+          { t: 10.45, value: 95, easing: "easeOutCubic" }
+        ],
+        rotateX: [
+          { t: 9.55, value: 6 },
+          { t: 10.45, value: 0, easing: "easeOutCubic" }
+        ],
+        rotateY: [
+          { t: 9.55, value: -14 },
+          { t: 10.6, value: 3, easing: "easeOutCubic" },
+          { t: 13.5, value: -3, easing: "easeInOutCubic" }
+        ],
+        emissive: 0.75,
+        motionBlur: 0.55,
         opacity: [
           { t: 9.55, value: 0 },
           { t: 10.15, value: 1, easing: "easeOutCubic" },
@@ -46379,30 +52125,39 @@ function createBentoMetricsScene() {
   return {
     id: "bento-metrics",
     title: "Architecture & Live Telemetry",
-    description: "Apple Bento grid with 90\xB0 orthogonal path drawing, moving pulses, counters, and camera pan.",
+    description: "Light-mode Apple Bento grid with HDR AgX accent glow, 2.5D Z-elevation rack-focus, 90\xB0 orthogonal path pulses, and GPU motion blur.",
     width: 1280,
     height: 720,
     fps: 60,
     duration: 10,
     background: "#F5F5F7",
     shutterAngle: 180,
+    shader: {
+      preset: "studio",
+      hdr: true,
+      toneMap: "agx",
+      bloom: 0.16,
+      bloomThreshold: 0.96,
+      bloomRadius: 1.1
+    },
     camera: [
-      { t: 0, x: 640, y: 360, zoom: 1.08 },
-      { t: 1.1, x: 640, y: 360, zoom: 1, easing: "springGentle" },
-      { t: 4.9, x: 640, y: 360, zoom: 1 },
-      // Zoom into the Rust/WASM center node + live pulse
-      { t: 5.55, x: 640, y: 245, zoom: 1.56, easing: "spring" },
-      { t: 6.95, x: 640, y: 245, zoom: 1.56 },
-      // Pan down to dark telemetry anchor card
-      { t: 7.6, x: 380, y: 525, zoom: 1.38, easing: "spring" },
-      { t: 8.5, x: 380, y: 525, zoom: 1.38 },
-      // Return to full Bento overview
-      { t: 9.15, x: 640, y: 360, zoom: 1, easing: "springGentle" }
+      { t: 0, x: 640, y: 360, zoom: 1.08, focusDistance: 0, aperture: 0 },
+      { t: 1.1, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" },
+      { t: 4.9, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0 },
+      // Zoom into the WebGPU center node (z=75) + gentle focal-plane DoF
+      { t: 5.55, x: 640, y: 245, zoom: 1.56, focusDistance: 75, aperture: 0.52, easing: "spring" },
+      { t: 6.95, x: 640, y: 245, zoom: 1.56, focusDistance: 75, aperture: 0.52 },
+      // Pan down to elevated dark telemetry anchor card (z=70)
+      { t: 7.6, x: 380, y: 525, zoom: 1.38, focusDistance: 70, aperture: 0.48, easing: "spring" },
+      { t: 8.5, x: 380, y: 525, zoom: 1.38, focusDistance: 70, aperture: 0.48 },
+      // Return to crisp flat Bento overview
+      { t: 9.15, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" }
     ],
     layers: [
       {
         id: "grid-lines",
         type: "grid",
+        z: -95,
         spacing: 40,
         color: "#EBEBF0",
         variant: "lines",
@@ -46415,6 +52170,7 @@ function createBentoMetricsScene() {
         from: 0.08,
         x: 68,
         y: 44,
+        motionBlur: 0.4,
         text: "Zero-copy browser render pipeline",
         fontSize: 32,
         fontWeight: 800,
@@ -46429,6 +52185,8 @@ function createBentoMetricsScene() {
         from: 0.35,
         x: 1020,
         y: 48,
+        emissive: 0.35,
+        motionBlur: 0.4,
         text: "60 / 120 Hz Locked",
         fill: "#18181B",
         color: "#FFFFFF",
@@ -46442,6 +52200,7 @@ function createBentoMetricsScene() {
         from: 0.45,
         x: 68,
         y: springTo(0.45, 134, 108, { easing: "springSnappy" }),
+        motionBlur: 0.48,
         width: 1144,
         height: 248,
         radius: 22,
@@ -46450,7 +52209,7 @@ function createBentoMetricsScene() {
         shadow: { color: "rgba(15, 23, 42, 0.06)", blur: 26, offsetY: 10 },
         opacity: springTo(0.45, 0, 1, { duration: 0.35 })
       },
-      // Orthogonal 90° SmoothStep connectors between the 3 pipeline stages
+      // Orthogonal 90° SmoothStep connectors with HDR emissive pulses between the 3 pipeline stages
       {
         id: "edge-1",
         type: "path",
@@ -46465,6 +52224,7 @@ function createBentoMetricsScene() {
         stroke: "#27272A",
         strokeWidth: 2.5,
         arrowEnd: true,
+        emissive: 0.78,
         draw: [
           { t: 1.15, value: 0 },
           { t: 1.75, value: 1, easing: "easeOutCubic" }
@@ -46498,6 +52258,7 @@ function createBentoMetricsScene() {
         stroke: "#27272A",
         strokeWidth: 2.5,
         arrowEnd: true,
+        emissive: 0.72,
         draw: [
           { t: 1.45, value: 0 },
           { t: 2.05, value: 1, easing: "easeOutCubic" }
@@ -46524,6 +52285,7 @@ function createBentoMetricsScene() {
         from: 0.72,
         x: 112,
         y: springTo(0.72, 186, 162, { easing: "springSnappy" }),
+        motionBlur: 0.48,
         width: 276,
         height: 140,
         radius: 16,
@@ -46565,53 +52327,68 @@ function createBentoMetricsScene() {
         fontWeight: 500,
         color: "#71717A"
       },
-      // Stage 2 (Center Anchor): WebGPU Blur & Compositor
+      // Stage 2 (Center Anchor): 2.5D Elevating WebGPU HDR Compositor Card
       {
-        id: "node-2",
-        type: "card",
+        id: "node-2-group",
+        type: "group",
         from: 0.92,
         x: 482,
         y: springTo(0.92, 186, 162, { easing: "springSnappy" }),
-        width: 316,
-        height: 140,
-        radius: 16,
-        fill: "#18181B",
-        shadow: { color: "rgba(15, 23, 42, 0.2)", blur: 28, offsetY: 12 },
-        opacity: springTo(0.92, 0, 1, { duration: 0.3 })
-      },
-      {
-        id: "node-2-tag",
-        type: "badge",
-        from: 1.05,
-        x: 504,
-        y: 184,
-        text: "02 \xB7 WEBGPU WGSL",
-        fill: "#27272A",
-        color: "#FFD23F",
-        dotColor: "#FFD23F",
-        fontSize: 11
-      },
-      {
-        id: "node-2-t",
-        type: "text",
-        from: 1.1,
-        x: 504,
-        y: 222,
-        text: "Directional Motion Blur",
-        fontSize: 20,
-        fontWeight: 700,
-        color: "#FFFFFF"
-      },
-      {
-        id: "node-2-s",
-        type: "text",
-        from: 1.15,
-        x: 504,
-        y: 252,
-        text: "13-tap Gaussian velocity shader",
-        fontSize: 13,
-        fontWeight: 500,
-        color: "#A1A1AA"
+        z: [
+          { t: 4.9, value: 0 },
+          { t: 5.55, value: 75, easing: "spring" },
+          { t: 6.95, value: 75 },
+          { t: 7.55, value: 0, easing: "springGentle" }
+        ],
+        motionBlur: 0.48,
+        opacity: springTo(0.92, 0, 1, { duration: 0.3 }),
+        children: [
+          {
+            id: "node-2",
+            type: "card",
+            x: 0,
+            y: 0,
+            width: 316,
+            height: 140,
+            radius: 16,
+            fill: "#18181B",
+            shadow: { color: "rgba(15, 23, 42, 0.22)", blur: 28, offsetY: 12 }
+          },
+          {
+            id: "node-2-tag",
+            type: "badge",
+            from: 1.05,
+            x: 22,
+            y: 22,
+            text: "02 \xB7 WEBGPU WGSL",
+            fill: "#27272A",
+            color: "#FFD23F",
+            dotColor: "#FFD23F",
+            fontSize: 11
+          },
+          {
+            id: "node-2-t",
+            type: "text",
+            from: 1.1,
+            x: 22,
+            y: 60,
+            text: "HDR Optics & Motion Blur",
+            fontSize: 19.5,
+            fontWeight: 700,
+            color: "#FFFFFF"
+          },
+          {
+            id: "node-2-s",
+            type: "text",
+            from: 1.15,
+            x: 22,
+            y: 90,
+            text: "Dual-Kawase bloom \xB7 AgX \xB7 2.5D DoF",
+            fontSize: 13,
+            fontWeight: 500,
+            color: "#A1A1AA"
+          }
+        ]
       },
       // Stage 3: Hardware MP4 Output
       {
@@ -46620,6 +52397,7 @@ function createBentoMetricsScene() {
         from: 1.12,
         x: 894,
         y: springTo(1.12, 186, 162, { easing: "springSnappy" }),
+        motionBlur: 0.48,
         width: 276,
         height: 140,
         radius: 16,
@@ -46661,14 +52439,16 @@ function createBentoMetricsScene() {
         fontWeight: 500,
         color: "#71717A"
       },
-      // Floating callout appearing during zoom into Stage 2
+      // Floating 2.5D callout appearing during zoom into Stage 2
       {
         id: "zoom-callout",
         type: "callout",
         from: 5.5,
         to: 7.2,
         x: 525,
-        y: 102,
+        y: 96,
+        z: 92,
+        motionBlur: 0.45,
         text: "Zero jitter at 120 Hz",
         subtext: "Shutter velocity derived analytically from camera(t)",
         fill: "#18181B",
@@ -46683,55 +52463,78 @@ function createBentoMetricsScene() {
           { t: 7.2, value: 0, easing: "easeOutCubic" }
         ]
       },
-      // Bottom-left Dark Anchor Telemetry Card
+      // Bottom-left 2.5D Dark Anchor Telemetry Card
       {
-        id: "metric-dark",
-        type: "card",
+        id: "metric-dark-group",
+        type: "group",
         from: 1.4,
         x: 68,
         y: springTo(1.4, 416, 376, { easing: "springSnappy" }),
-        width: 562,
-        height: 288,
-        radius: 22,
-        fill: "#18181B",
-        shadow: { color: "rgba(15, 23, 42, 0.16)", blur: 32, offsetY: 14 },
-        opacity: springTo(1.4, 0, 1, { duration: 0.35 })
-      },
-      {
-        id: "metric-dark-lbl",
-        type: "text",
-        from: 1.55,
-        x: 102,
-        y: 406,
-        text: "EFFECTIVE ENCODE THROUGHPUT",
-        fontSize: 12,
-        fontWeight: 700,
-        fontFamily: "mono",
-        color: "#A1A1AA",
-        letterSpacing: 1.1
-      },
-      {
-        id: "metric-dark-num",
-        type: "counter",
-        from: 1.6,
-        x: 100,
-        y: 432,
-        value: [
-          { t: 1.65, value: 0 },
-          { t: 3.1, value: 384, easing: "easeOutExpo" }
+        z: [
+          { t: 7.05, value: 0 },
+          { t: 7.6, value: 70, easing: "spring" },
+          { t: 8.5, value: 70 },
+          { t: 9.15, value: 0, easing: "springGentle" }
         ],
-        suffix: " fps",
-        fontSize: 74,
-        fontWeight: 800,
-        color: "#FFFFFF",
-        letterSpacing: -3
+        motionBlur: 0.48,
+        opacity: springTo(1.4, 0, 1, { duration: 0.35 }),
+        children: [
+          {
+            id: "metric-dark",
+            type: "card",
+            x: 0,
+            y: 0,
+            width: 562,
+            height: 288,
+            radius: 22,
+            fill: "#18181B",
+            shadow: { color: "rgba(15, 23, 42, 0.16)", blur: 32, offsetY: 14 }
+          },
+          {
+            id: "metric-dark-lbl",
+            type: "text",
+            from: 1.55,
+            x: 34,
+            y: 30,
+            text: "EFFECTIVE ENCODE THROUGHPUT",
+            fontSize: 12,
+            fontWeight: 700,
+            fontFamily: "mono",
+            color: "#A1A1AA",
+            letterSpacing: 1.1
+          },
+          {
+            id: "metric-dark-num",
+            type: "counter",
+            from: 1.6,
+            x: 32,
+            y: 56,
+            value: [
+              { t: 1.65, value: 0 },
+              { t: 3.1, value: 384, easing: "easeOutExpo" }
+            ],
+            suffix: " fps",
+            fontSize: 74,
+            fontWeight: 800,
+            color: "#FFFFFF",
+            letterSpacing: -3
+          }
+        ]
       },
+      // Luminous HDR #FFD23F sparkline aligned in Z with the Dark Anchor Card
       {
         id: "metric-dark-spark",
         type: "sparkline",
         from: 1.9,
         x: 102,
         y: 530,
+        z: [
+          { t: 7.05, value: 0 },
+          { t: 7.6, value: 70, easing: "spring" },
+          { t: 8.5, value: 70 },
+          { t: 9.15, value: 0, easing: "springGentle" }
+        ],
+        emissive: 0.88,
         width: 494,
         height: 104,
         values: [140, 210, 290, 340, 365, 378, 392, 388, 405, 398, 412, 384],
@@ -46753,6 +52556,7 @@ function createBentoMetricsScene() {
         from: 1.52,
         x: 650,
         y: springTo(1.52, 416, 376, { easing: "springSnappy" }),
+        motionBlur: 0.48,
         width: 562,
         height: 288,
         radius: 22,
@@ -46833,25 +52637,34 @@ function createCodeToMotionScene() {
   return {
     id: "code-to-motion",
     title: "Code \u2192 Motion Sync",
-    description: "Split-screen explainer showing how 12 lines of declarative JSON drive live camera, curves, and cursor.",
+    description: "Split-screen 2.5D explainer shifting focal-plane depth from declarative code to live rendered output with HDR pulses and GPU motion blur.",
     width: 1280,
     height: 720,
     fps: 60,
     duration: 10.5,
     background: "#F5F5F7",
     shutterAngle: 180,
+    shader: {
+      preset: "studio",
+      hdr: true,
+      toneMap: "agx",
+      bloom: 0.16,
+      bloomThreshold: 0.96,
+      bloomRadius: 1.1
+    },
     camera: [
-      { t: 0, x: 640, y: 360, zoom: 1 },
-      { t: 3.35, x: 640, y: 360, zoom: 1 },
-      // Subtle focus zoom toward the right preview stage when line 5 ("camera") highlights
-      { t: 4, x: 760, y: 375, zoom: 1.18, easing: "springGentle" },
-      { t: 7.8, x: 760, y: 375, zoom: 1.18 },
-      { t: 8.5, x: 640, y: 360, zoom: 1, easing: "springGentle" }
+      { t: 0, x: 640, y: 360, zoom: 1, focusDistance: 45, aperture: 0.42 },
+      { t: 3.35, x: 640, y: 360, zoom: 1, focusDistance: 45, aperture: 0.42 },
+      // Rack-focus smoothly from left code editor (z=45 -> -45) to right live rendered preview (z=-35 -> 65)
+      { t: 4, x: 760, y: 375, zoom: 1.18, focusDistance: 65, aperture: 0.56, easing: "springGentle" },
+      { t: 7.8, x: 760, y: 375, zoom: 1.18, focusDistance: 65, aperture: 0.56 },
+      { t: 8.5, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" }
     ],
     layers: [
       {
         id: "dots",
         type: "grid",
+        z: -95,
         spacing: 28,
         color: "#E2E2E8",
         variant: "dots",
@@ -46864,6 +52677,7 @@ function createCodeToMotionScene() {
         from: 0.05,
         x: 64,
         y: 44,
+        motionBlur: 0.4,
         text: "12 lines of JSON. Studio-grade video.",
         fontSize: 30,
         fontWeight: 800,
@@ -46878,19 +52692,35 @@ function createCodeToMotionScene() {
         from: 0.3,
         x: 1034,
         y: 46,
+        motionBlur: 0.35,
         text: "Agent-First DSL",
         fill: "#FFFFFF",
         color: "#2B1A10",
         stroke: "#E4E4E7",
         dotColor: "#D3336A"
       },
-      // LEFT: Dark Code Editor Card
+      // LEFT: 2.5D Dark Code Editor Card (tack-sharp at start, recedes gently as live preview takes focus)
       {
         id: "code-editor",
         type: "code",
         from: 0.2,
         x: 64,
         y: springTo(0.2, 146, 114, { easing: "springSnappy" }),
+        z: [
+          { t: 0.2, value: 45 },
+          { t: 3.35, value: 45 },
+          { t: 4, value: -45, easing: "springGentle" },
+          { t: 7.8, value: -45 },
+          { t: 8.5, value: 0, easing: "springGentle" }
+        ],
+        rotateY: [
+          { t: 0.2, value: 3.5 },
+          { t: 3.35, value: 3.5 },
+          { t: 4, value: 5.5, easing: "springGentle" },
+          { t: 7.8, value: 5.5 },
+          { t: 8.5, value: 0, easing: "springGentle" }
+        ],
+        motionBlur: 0.48,
         width: 548,
         height: 540,
         title: "scene.json",
@@ -46911,7 +52741,7 @@ function createCodeToMotionScene() {
           { t: 7.6, value: 11, easing: "springSnappy" }
         ]
       },
-      // Orthogonal connector from code card to preview card
+      // Luminous HDR orthogonal connector from code card to preview card
       {
         id: "bridge",
         type: "path",
@@ -46923,6 +52753,7 @@ function createCodeToMotionScene() {
         stroke: "#D3336A",
         strokeWidth: 3,
         arrowEnd: true,
+        emissive: 0.85,
         draw: [
           { t: 1.9, value: 0 },
           { t: 2.4, value: 1, easing: "easeOutCubic" }
@@ -46937,78 +52768,217 @@ function createCodeToMotionScene() {
         ],
         pulseColor: "#D3336A"
       },
-      // RIGHT: Live Stage Frame
+      // RIGHT: 2.5D Live Stage Preview Group (pops into crisp focal plane at t=3.35..7.8s)
       {
-        id: "stage-shell",
-        type: "card",
+        id: "stage-preview-group",
+        type: "group",
         from: 0.35,
         x: 668,
         y: springTo(0.35, 146, 114, { easing: "springSnappy" }),
-        width: 548,
-        height: 540,
-        radius: 20,
-        fill: "#FFFFFF",
-        stroke: "#E4E4E7",
-        shadow: { color: "rgba(15, 23, 42, 0.08)", blur: 32, offsetY: 14 }
+        z: [
+          { t: 0.35, value: -35 },
+          { t: 3.35, value: -35 },
+          { t: 4, value: 65, easing: "springGentle" },
+          { t: 7.8, value: 65 },
+          { t: 8.5, value: 0, easing: "springGentle" }
+        ],
+        rotateY: [
+          { t: 0.35, value: -4 },
+          { t: 3.35, value: -4 },
+          { t: 4, value: -3.2, easing: "springGentle" },
+          { t: 7.8, value: -3.2 },
+          { t: 8.5, value: 0, easing: "springGentle" }
+        ],
+        motionBlur: 0.48,
+        children: [
+          {
+            id: "stage-shell",
+            type: "card",
+            x: 0,
+            y: 0,
+            width: 548,
+            height: 540,
+            radius: 20,
+            fill: "#FFFFFF",
+            stroke: "#E4E4E7",
+            shadow: { color: "rgba(15, 23, 42, 0.08)", blur: 32, offsetY: 14 }
+          },
+          {
+            id: "stage-hdr",
+            type: "text",
+            from: 0.55,
+            x: 32,
+            y: 28,
+            text: "LIVE OUTPUT \xB7 60 FPS",
+            fontSize: 12,
+            fontWeight: 700,
+            fontFamily: "mono",
+            color: "#71717A",
+            letterSpacing: 1
+          },
+          // Responds to line 8: { "type": "card", "fill": "#18181B" }
+          {
+            id: "demo-card",
+            type: "card",
+            from: 2.5,
+            x: 32,
+            y: springTo(2.5, 110, 70, { easing: "springSnappy" }),
+            width: 484,
+            height: 294,
+            radius: 18,
+            fill: "#18181B",
+            shadow: { color: "rgba(15, 23, 42, 0.16)", blur: 24, offsetY: 10 },
+            opacity: springTo(2.5, 0, 1, { duration: 0.3 })
+          },
+          {
+            id: "demo-card-title",
+            type: "text",
+            from: 2.65,
+            x: 62,
+            y: 98,
+            text: "Production Deployment",
+            fontSize: 22,
+            fontWeight: 700,
+            color: "#FFFFFF"
+          },
+          {
+            id: "demo-card-sub",
+            type: "text",
+            from: 2.75,
+            x: 62,
+            y: 128,
+            text: "motion.bebou.app \xB7 edge worker",
+            fontSize: 13,
+            fontWeight: 500,
+            fontFamily: "mono",
+            color: "#A1A1AA"
+          },
+          // Responds to line 9: sparkline
+          {
+            id: "demo-spark",
+            type: "sparkline",
+            from: 4.9,
+            x: 62,
+            y: 178,
+            width: 424,
+            height: 146,
+            values: [12, 18, 26, 24, 38, 49, 54, 68, 74, 89, 96, 118],
+            stroke: "#FFD23F",
+            strokeWidth: 3.5,
+            fillTop: "rgba(255, 210, 63, 0.24)",
+            fillBottom: "rgba(255, 210, 63, 0)",
+            gridLines: 3,
+            gridColor: "#27272A",
+            draw: [
+              { t: 4.95, value: 0 },
+              { t: 6.1, value: 1, easing: "easeOutCubic" }
+            ]
+          },
+          // Deploy button inside stage
+          {
+            id: "deploy-btn",
+            type: "card",
+            from: 2.7,
+            x: 32,
+            y: 398,
+            width: 190,
+            height: 50,
+            radius: 14,
+            fill: "#FFD23F",
+            scale: [
+              { t: 7.08, value: 1 },
+              { t: 7.16, value: 0.94, easing: "easeOutCubic" },
+              { t: 7.34, value: 1, easing: "springSnappy" }
+            ]
+          },
+          {
+            id: "deploy-btn-txt",
+            type: "text",
+            from: 2.7,
+            x: 127,
+            y: 414,
+            text: "Deploy",
+            fontSize: 16,
+            fontWeight: 700,
+            color: "#2B1A10",
+            align: "center"
+          },
+          // Responds to line 11: badge pops after click
+          {
+            id: "live-badge",
+            type: "badge",
+            from: 7.22,
+            x: 244,
+            y: 407,
+            text: "Live \xB7 0.9s",
+            fill: "#ECFDF5",
+            color: "#17754A",
+            stroke: "#A7F3D0",
+            dotColor: "#17754A",
+            fontSize: 14,
+            opacity: springTo(7.22, 0, 1, { duration: 0.35 }),
+            scale: springTo(7.22, 0.85, 1, { easing: "springBouncy" })
+          },
+          // Keyboard shortcut footer
+          {
+            id: "run-keys",
+            type: "keycap",
+            from: 2.8,
+            x: 32,
+            y: 476,
+            keys: ["\u2318", "\u21B5"],
+            pressed: [
+              { t: 7.05, value: 0 },
+              { t: 7.14, value: 1 },
+              { t: 7.32, value: 0, easing: "springSnappy" }
+            ]
+          },
+          {
+            id: "run-hint",
+            type: "text",
+            from: 2.8,
+            x: 136,
+            y: 487,
+            text: "Export MP4 in 1.2s",
+            fontSize: 14,
+            fontWeight: 600,
+            color: "#71717A"
+          },
+          // Responds to line 10: synthetic cursor locked in 3D plane with Deploy button
+          {
+            id: "sync-cursor",
+            type: "cursor",
+            from: 6.35,
+            to: 9.8,
+            size: 26,
+            fill: "#FFFFFF",
+            stroke: "#18181B",
+            rippleColor: "#D3336A",
+            waypoints: [
+              { t: 6.35, x: 452, y: 196 },
+              { t: 7.1, x: 127, y: 424, click: true, arc: 0.1 },
+              { t: 8.6, x: 292, y: 424, arc: 0.05 }
+            ],
+            opacity: [
+              { t: 6.35, value: 0 },
+              { t: 6.55, value: 1 },
+              { t: 9.4, value: 1 },
+              { t: 9.8, value: 0 }
+            ]
+          }
+        ]
       },
-      {
-        id: "stage-hdr",
-        type: "text",
-        from: 0.55,
-        x: 700,
-        y: 142,
-        text: "LIVE OUTPUT \xB7 60 FPS",
-        fontSize: 12,
-        fontWeight: 700,
-        fontFamily: "mono",
-        color: "#71717A",
-        letterSpacing: 1
-      },
-      // Responds to line 8: { "type": "card", "fill": "#18181B" }
-      {
-        id: "demo-card",
-        type: "card",
-        from: 2.5,
-        x: 700,
-        y: springTo(2.5, 224, 184, { easing: "springSnappy" }),
-        width: 484,
-        height: 294,
-        radius: 18,
-        fill: "#18181B",
-        shadow: { color: "rgba(15, 23, 42, 0.16)", blur: 24, offsetY: 10 },
-        opacity: springTo(2.5, 0, 1, { duration: 0.3 })
-      },
-      {
-        id: "demo-card-title",
-        type: "text",
-        from: 2.65,
-        x: 730,
-        y: 212,
-        text: "Production Deployment",
-        fontSize: 22,
-        fontWeight: 700,
-        color: "#FFFFFF"
-      },
-      {
-        id: "demo-card-sub",
-        type: "text",
-        from: 2.75,
-        x: 730,
-        y: 242,
-        text: "motion.bebou.app \xB7 edge worker",
-        fontSize: 13,
-        fontWeight: 500,
-        fontFamily: "mono",
-        color: "#A1A1AA"
-      },
-      // Responds to line 5: camera zoom callout
+      // Responds to line 5: 2.5D floating camera zoom callout with subtle HDR accent
       {
         id: "cam-callout",
         type: "callout",
         from: 3.55,
         to: 5.05,
         x: 842,
-        y: 118,
+        y: 112,
+        z: 95,
+        emissive: 0.35,
+        motionBlur: 0.45,
         text: "Spring camera zoom (180\xB0 shutter)",
         fill: "#18181B",
         color: "#FFFFFF",
@@ -47019,119 +52989,6 @@ function createCodeToMotionScene() {
           { t: 3.8, value: 1, easing: "springSnappy" },
           { t: 4.8, value: 1 },
           { t: 5.05, value: 0 }
-        ]
-      },
-      // Responds to line 9: sparkline
-      {
-        id: "demo-spark",
-        type: "sparkline",
-        from: 4.9,
-        x: 730,
-        y: 292,
-        width: 424,
-        height: 146,
-        values: [12, 18, 26, 24, 38, 49, 54, 68, 74, 89, 96, 118],
-        stroke: "#FFD23F",
-        strokeWidth: 3.5,
-        fillTop: "rgba(255, 210, 63, 0.24)",
-        fillBottom: "rgba(255, 210, 63, 0)",
-        gridLines: 3,
-        gridColor: "#27272A",
-        draw: [
-          { t: 4.95, value: 0 },
-          { t: 6.1, value: 1, easing: "easeOutCubic" }
-        ]
-      },
-      // Deploy button inside stage
-      {
-        id: "deploy-btn",
-        type: "card",
-        from: 2.7,
-        x: 700,
-        y: 512,
-        width: 190,
-        height: 50,
-        radius: 14,
-        fill: "#FFD23F",
-        scale: [
-          { t: 7.08, value: 1 },
-          { t: 7.16, value: 0.94, easing: "easeOutCubic" },
-          { t: 7.34, value: 1, easing: "springSnappy" }
-        ]
-      },
-      {
-        id: "deploy-btn-txt",
-        type: "text",
-        from: 2.7,
-        x: 795,
-        y: 528,
-        text: "Deploy",
-        fontSize: 16,
-        fontWeight: 700,
-        color: "#2B1A10",
-        align: "center"
-      },
-      // Responds to line 11: badge pops after click
-      {
-        id: "live-badge",
-        type: "badge",
-        from: 7.22,
-        x: 912,
-        y: 521,
-        text: "Live \xB7 0.9s",
-        fill: "#ECFDF5",
-        color: "#17754A",
-        stroke: "#A7F3D0",
-        dotColor: "#17754A",
-        fontSize: 14,
-        opacity: springTo(7.22, 0, 1, { duration: 0.35 }),
-        scale: springTo(7.22, 0.85, 1, { easing: "springBouncy" })
-      },
-      // Keyboard shortcut footer
-      {
-        id: "run-keys",
-        type: "keycap",
-        from: 2.8,
-        x: 700,
-        y: 590,
-        keys: ["\u2318", "\u21B5"],
-        pressed: [
-          { t: 7.05, value: 0 },
-          { t: 7.14, value: 1 },
-          { t: 7.32, value: 0, easing: "springSnappy" }
-        ]
-      },
-      {
-        id: "run-hint",
-        type: "text",
-        from: 2.8,
-        x: 804,
-        y: 601,
-        text: "Export MP4 in 1.2s",
-        fontSize: 14,
-        fontWeight: 600,
-        color: "#71717A"
-      },
-      // Responds to line 10: synthetic cursor glides & clicks Deploy
-      {
-        id: "sync-cursor",
-        type: "cursor",
-        from: 6.35,
-        to: 9.8,
-        size: 26,
-        fill: "#FFFFFF",
-        stroke: "#18181B",
-        rippleColor: "#D3336A",
-        waypoints: [
-          { t: 6.35, x: 1120, y: 310 },
-          { t: 7.1, x: 795, y: 538, click: true, arc: 0.1 },
-          { t: 8.6, x: 960, y: 538, arc: 0.05 }
-        ],
-        opacity: [
-          { t: 6.35, value: 0 },
-          { t: 6.55, value: 1 },
-          { t: 9.4, value: 1 },
-          { t: 9.8, value: 0 }
         ]
       }
     ]
@@ -47149,32 +53006,98 @@ function createDiagramsShowcaseScene(assets, drag) {
   return {
     id: "diagrams-showcase",
     title: "Topo \u2014 App Showcase & Sketch Wipe",
-    description: "Hybrid capture + motion design: real Topo frames with auto-zoom, synthetic cursor, and Swiss \u2194 Sketch wipe.",
+    description: "Hybrid capture + motion design in light-mode Apple Bento: HDR AgX optics, subtle 2.5D Z-depth zoom focus, glowing connector pulses, and Swiss \u2194 Sketch wipe.",
     width: 1280,
     height: 720,
     fps: 60,
     duration: 11,
     background: "#F5F5F7",
     shutterAngle: 180,
+    shader: {
+      preset: "studio",
+      hdr: true,
+      toneMap: "agx",
+      bloom: 0.16,
+      bloomThreshold: 0.96,
+      bloomRadius: 1.1
+    },
     camera: [
-      { t: 0, x: 640, y: 360, zoom: 1.06 },
-      { t: 1, x: 640, y: 360, zoom: 1, easing: "springGentle" },
-      { t: 2.3, x: 640, y: 360, zoom: 1 },
-      // Zoom into active dragged node region during physics drag beat
-      { t: 3, x: sx, y: sy, zoom: 1.44, easing: "springGentle" },
-      { t: 5.2, x: ex, y: ey, zoom: 1.44, easing: "springGentle" },
+      { t: 0, x: 640, y: 360, zoom: 1.06, focusDistance: 0, aperture: 0 },
+      { t: 1, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" },
+      { t: 2.3, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0 },
+      // Zoom into active dragged architecture stage with subtle 2.5D focal-plane separation
+      { t: 3, x: sx, y: sy, zoom: 1.44, focusDistance: 12, aperture: 0.45, easing: "springGentle" },
+      { t: 5.2, x: ex, y: ey, zoom: 1.44, focusDistance: 12, aperture: 0.45, easing: "springGentle" },
       // Pull back cleanly for Before/After Swiss ↔ Sketch wipe
-      { t: 6.1, x: 640, y: 360, zoom: 1, easing: "springGentle" },
-      { t: 11, x: 640, y: 360, zoom: 1 }
+      { t: 6.1, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" },
+      { t: 11, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0 }
     ],
     layers: [
       {
         id: "stage-grid",
         type: "grid",
+        z: -110,
         spacing: 32,
         color: "#E4E4E7",
         variant: "dots",
         dotRadius: 1.2
+      },
+      // Luminous HDR orthogonal signal-pulse connectors flanking the app viewport frame
+      {
+        id: "topo-signal-in",
+        type: "path",
+        from: 0.35,
+        to: 6.2,
+        points: [
+          [24, 362],
+          [94, 362]
+        ],
+        stroke: "#D4D4D8",
+        strokeWidth: 2.2,
+        arrowEnd: true,
+        emissive: 1,
+        draw: [
+          { t: 0.35, value: 0 },
+          { t: 0.9, value: 1, easing: "easeOutCubic" }
+        ],
+        pulse: [
+          { t: 0.95, value: 0 },
+          { t: 2.3, value: 1, easing: "linear" },
+          { t: 2.31, value: 0 },
+          { t: 3.9, value: 1, easing: "linear" },
+          { t: 3.91, value: 0 },
+          { t: 5.6, value: 1, easing: "linear" }
+        ],
+        pulseColor: "#D3336A",
+        pulseRadius: 4.5
+      },
+      {
+        id: "topo-signal-out",
+        type: "path",
+        from: 0.55,
+        to: 6.2,
+        points: [
+          [1186, 362],
+          [1256, 362]
+        ],
+        stroke: "#D4D4D8",
+        strokeWidth: 2.2,
+        arrowEnd: true,
+        emissive: 1,
+        draw: [
+          { t: 0.55, value: 0 },
+          { t: 1.1, value: 1, easing: "easeOutCubic" }
+        ],
+        pulse: [
+          { t: 1.25, value: 0 },
+          { t: 2.6, value: 1, easing: "linear" },
+          { t: 2.61, value: 0 },
+          { t: 4.2, value: 1, easing: "linear" },
+          { t: 4.21, value: 0 },
+          { t: 5.9, value: 1, easing: "linear" }
+        ],
+        pulseColor: "#17754A",
+        pulseRadius: 4.5
       },
       // Clean fixed top backdrop strip so zoomed window chrome never collides with header
       {
@@ -47224,6 +53147,12 @@ function createDiagramsShowcaseScene(assets, drag) {
         assetId: "topo-drag",
         x: 96,
         y: 74,
+        z: 0,
+        rotateX: [
+          { t: 0, value: 3.5 },
+          { t: 0.9, value: 0, easing: "springGentle" }
+        ],
+        motionBlur: 0.4,
         width: 1088,
         height: 576,
         radius: 18,
@@ -47240,7 +53169,7 @@ function createDiagramsShowcaseScene(assets, drag) {
           { t: 6.35, value: 0, easing: "easeOutCubic" }
         ]
       },
-      // Floating callout during force settle
+      // Floating 2.5D callout during force settle
       {
         id: "callout-settle",
         type: "callout",
@@ -47248,6 +53177,8 @@ function createDiagramsShowcaseScene(assets, drag) {
         to: 2.3,
         x: 136,
         y: 136,
+        z: 68,
+        motionBlur: 0.45,
         text: "Obstacle-aware 90\xB0 edge routing",
         subtext: "Zero node overlap \xB7 deterministic 1/120s steps",
         fill: "#18181B",
@@ -47262,7 +53193,7 @@ function createDiagramsShowcaseScene(assets, drag) {
           { t: 2.3, value: 0 }
         ]
       },
-      // Floating callout during node drag zoom
+      // Floating 2.5D callout during node drag zoom
       {
         id: "callout-drag",
         type: "callout",
@@ -47270,6 +53201,8 @@ function createDiagramsShowcaseScene(assets, drag) {
         to: 5.7,
         x: 820,
         y: 230,
+        z: 64,
+        motionBlur: 0.45,
         text: "Live drag & instant re-route",
         subtext: "Captured cursor-less \xB7 styled in motion studio",
         fill: "#18181B",
@@ -47319,6 +53252,15 @@ function createDiagramsShowcaseScene(assets, drag) {
         afterLabel: "Sketch Mode",
         x: 96,
         y: 88,
+        z: [
+          { t: 6.15, value: -28 },
+          { t: 6.75, value: 0, easing: "springGentle" }
+        ],
+        rotateY: [
+          { t: 6.15, value: -2.8 },
+          { t: 6.85, value: 0, easing: "springGentle" }
+        ],
+        motionBlur: 0.4,
         width: 1088,
         height: 590,
         radius: 18,
@@ -47403,6 +53345,7 @@ function createIndieGameTrailerScene(assetOverrides, preset = "hd2d") {
       length: 760,
       intensity: 0.46,
       color: "#FFE6A0",
+      emissive: 0.9,
       seed: 1
     },
     {
@@ -47559,6 +53502,7 @@ function createIndieGameTrailerScene(assetOverrides, preset = "hd2d") {
       size: 4.2,
       color: "#FFF3C4",
       colorEnd: "#FFD23F",
+      emissive: 1.25,
       seed: 31
     }
   ];
@@ -47588,6 +53532,7 @@ function createIndieGameTrailerScene(assetOverrides, preset = "hd2d") {
       radius: 440,
       intensity: 0.56,
       color: "#FF5A1F",
+      emissive: 1,
       speed: 1.3,
       seed: 6
     },
@@ -47602,6 +53547,7 @@ function createIndieGameTrailerScene(assetOverrides, preset = "hd2d") {
       radius: 260,
       intensity: 0.58,
       color: "#FF8C24",
+      emissive: 1.2,
       speed: 1.45,
       seed: 7
     },
@@ -47686,6 +53632,7 @@ function createIndieGameTrailerScene(assetOverrides, preset = "hd2d") {
       size: 4,
       color: "#FFD23F",
       colorEnd: "#FF4D29",
+      emissive: 1.5,
       seed: 45
     }
   ];
@@ -47705,6 +53652,7 @@ function createIndieGameTrailerScene(assetOverrides, preset = "hd2d") {
       length: 560,
       intensity: 0.3,
       color: "#34D399",
+      emissive: 0.9,
       seed: 8
     },
     {
@@ -47739,39 +53687,91 @@ function createIndieGameTrailerScene(assetOverrides, preset = "hd2d") {
       size: 4.2,
       color: "#A5F3FC",
       colorEnd: "#C4B5FD",
+      emissive: 1.35,
       seed: 62
     }
   ];
   return {
     id: "indie-game-trailer",
     title: "Ashen Crown \u2014 Indie Game Trailer",
-    description: "14s Steam promo trailer combining HD-2D pixel-art plates, boss combat HUD, ember particles, and live-switchable Game-GPU shaders.",
+    description: "14s Steam promo trailer combining HD-2D pixel-art plates, HDR ACES Dual-Kawase bloom, Curl-FBM ember light leaks, 2.5D tilted title lockups with focal-plane DoF, and live-switchable Game-GPU shaders.",
     width: 1280,
     height: 720,
     fps: 60,
     duration: 14,
     background: "#08070C",
     shutterAngle: 165,
-    shader: { preset },
+    shader: {
+      preset,
+      hdr: true,
+      toneMap: "aces",
+      bloomThreshold: 0.82,
+      bloomRadius: 1.25
+    },
     assets,
     camera: [
-      // Act I: Rack-focus push-in through the Gothic cathedral sunbeams
-      { t: 0, x: 585, y: 378, zoom: 1.24, focusBlur: 0.72, focusX: 0.48, focusY: 0.64 },
-      { t: 1.5, x: 630, y: 362, zoom: 1.08, focusBlur: 0, focusX: 0.5, focusY: 0.62, easing: "easeOutCubic" },
-      { t: 4.45, x: 655, y: 350, zoom: 1.18, focusBlur: 0, focusX: 0.54, focusY: 0.56, easing: "easeInOutCubic" },
+      // Act I: Rack-focus push-in through the Gothic cathedral sunbeams onto 2.5D title card
+      { t: 0, x: 585, y: 378, zoom: 1.24, focusBlur: 0.72, focusX: 0.48, focusY: 0.64, focusDistance: 0, aperture: 0 },
+      { t: 1.5, x: 630, y: 362, zoom: 1.08, focusBlur: 0, focusX: 0.5, focusY: 0.62, focusDistance: 85, aperture: 0.48, easing: "easeOutCubic" },
+      { t: 4.45, x: 655, y: 350, zoom: 1.18, focusBlur: 0, focusX: 0.54, focusY: 0.56, focusDistance: 0, aperture: 0, easing: "easeInOutCubic" },
       // Act II: Explosive impact cut + micro camera shake on Boss Clash (no 3D card tilt on full-bleed dark letterbox)
-      { t: 4.65, x: 654, y: 364, zoom: 1.24, focusX: 0.56, focusY: 0.54, easing: "easeOutExpo" },
-      { t: 5.05, x: 640, y: 360, zoom: 1.06, focusX: 0.54, focusY: 0.54, easing: "springSnappy" },
+      { t: 4.65, x: 654, y: 364, zoom: 1.24, focusX: 0.56, focusY: 0.54, focusDistance: 0, aperture: 0, easing: "easeOutExpo" },
+      { t: 5.05, x: 640, y: 360, zoom: 1.06, focusX: 0.54, focusY: 0.54, focusDistance: 0, aperture: 0, easing: "springSnappy" },
       // Hit-stop jolt right as the warrior's blazing slash connects with the boss
-      { t: 5.85, x: 676, y: 348, zoom: 1.18, focusX: 0.6, focusY: 0.52, easing: "easeOutExpo" },
-      { t: 6.25, x: 646, y: 356, zoom: 1.1, focusX: 0.56, focusY: 0.52, easing: "springSnappy" },
-      { t: 9.25, x: 670, y: 346, zoom: 1.18, focusX: 0.58, focusY: 0.5, easing: "easeInOutCubic" },
-      // Act III: Majestic pull-back revealing the Floating Citadel & Steam Title Card
-      { t: 9.45, x: 700, y: 342, zoom: 1.18, focusBlur: 0.35, focusX: 0.64, focusY: 0.48, easing: "linear" },
-      { t: 10.6, x: 648, y: 356, zoom: 1.04, focusBlur: 0, focusX: 0.56, focusY: 0.52, easing: "easeOutCubic" },
-      { t: 14, x: 640, y: 360, zoom: 1, focusBlur: 0, focusX: 0.52, focusY: 0.54, easing: "easeOutCubic" }
+      { t: 5.85, x: 676, y: 348, zoom: 1.18, focusX: 0.6, focusY: 0.52, focusDistance: 0, aperture: 0, easing: "easeOutExpo" },
+      { t: 6.25, x: 646, y: 356, zoom: 1.1, focusX: 0.56, focusY: 0.52, focusDistance: 0, aperture: 0, easing: "springSnappy" },
+      { t: 9.25, x: 670, y: 346, zoom: 1.18, focusX: 0.58, focusY: 0.5, focusDistance: 0, aperture: 0, easing: "easeInOutCubic" },
+      // Act III: Majestic pull-back revealing the Floating Citadel & 2.5D focal-plane Steam Title Card
+      { t: 9.45, x: 700, y: 342, zoom: 1.18, focusBlur: 0.35, focusX: 0.64, focusY: 0.48, focusDistance: 0, aperture: 0.25, easing: "linear" },
+      { t: 10.6, x: 648, y: 356, zoom: 1.04, focusBlur: 0, focusX: 0.56, focusY: 0.52, focusDistance: 90, aperture: 0.56, easing: "easeOutCubic" },
+      { t: 14, x: 640, y: 360, zoom: 1, focusBlur: 0, focusX: 0.52, focusY: 0.54, focusDistance: 90, aperture: 0.48, easing: "easeOutCubic" }
     ],
     layers: [
+      // LEADING WEBGPU CURL-FBM EMBER & ARCANE BACKDROP (visible beneath plate fade-ins & cuts)
+      {
+        id: "game-curl-backdrop",
+        type: "gradient",
+        kind: "shader",
+        width: 1280,
+        height: 720,
+        baseColor: "#08070C",
+        blobBlend: "screen",
+        auroraNoise: 0.34,
+        auroraStyle: "curl",
+        auroraScale: 1.15,
+        auroraSpeed: 0.45,
+        lightLeakStreak: 0.58,
+        blobs: [
+          {
+            from: 0,
+            to: 9.5,
+            x: 640,
+            y: 520,
+            radiusX: 640,
+            radiusY: 280,
+            angle: -10,
+            color: "#FF5A1F",
+            opacity: 0.38,
+            emissive: 0.9,
+            driftX: 30,
+            speed: 0.7
+          },
+          {
+            from: 9.2,
+            to: 14,
+            x: 680,
+            y: 260,
+            radiusX: 600,
+            radiusY: 260,
+            angle: 12,
+            color: "#34D399",
+            opacity: 0.32,
+            emissive: 0.75,
+            driftX: -24,
+            speed: 0.5
+          }
+        ]
+      },
       // ACT I PLATE: Gothic Cathedral Sanctuary
       {
         id: "plate-cathedral",
@@ -47813,7 +53813,48 @@ function createIndieGameTrailerScene(assetOverrides, preset = "hd2d") {
           { t: 9.45, value: 0 }
         ]
       },
-      // Dynamic glowing crimson-gold crescent slash energy accent syncing with hit-stop
+      // Volumetric Curl-FBM fire/ember light-leak wash sweeping across the molten arena
+      {
+        id: "boss-ember-leak",
+        type: "gradient",
+        kind: "shader",
+        from: 4.6,
+        to: 9.45,
+        width: 1280,
+        height: 720,
+        baseColor: "#000000",
+        blendMode: "screen",
+        auroraNoise: 0.38,
+        auroraStyle: "curl",
+        auroraScale: 1.2,
+        auroraSpeed: 0.6,
+        lightLeakStreak: 0.65,
+        emissive: 0.85,
+        opacity: 0.38,
+        blobs: [
+          {
+            x: 960,
+            y: 160,
+            radiusX: 460,
+            radiusY: 200,
+            angle: -24,
+            color: "#FF8C24",
+            opacity: 0.52,
+            emissive: 0.9
+          },
+          {
+            x: 480,
+            y: 600,
+            radiusX: 560,
+            radiusY: 210,
+            angle: 10,
+            color: "#EF4444",
+            opacity: 0.45,
+            emissive: 0.75
+          }
+        ]
+      },
+      // Dynamic glowing crimson-gold crescent slash energy accent with HDR emissive + velocity blur
       {
         id: "boss-slash-arc",
         type: "path",
@@ -47822,6 +53863,8 @@ function createIndieGameTrailerScene(assetOverrides, preset = "hd2d") {
         d: "M 495 250 Q 775 215 805 445 Q 720 510 560 495",
         stroke: "#FFF6B8",
         strokeWidth: 7,
+        emissive: 2.2,
+        motionBlur: 0.85,
         draw: [
           { t: 5.65, value: 0 },
           { t: 5.95, value: 1, easing: "easeOutExpo" }
@@ -47857,7 +53900,6 @@ function createIndieGameTrailerScene(assetOverrides, preset = "hd2d") {
       {
         id: "finale-scrim",
         type: "rect",
-        fixed: true,
         from: 9.8,
         to: 14,
         x: 0,
@@ -47871,15 +53913,29 @@ function createIndieGameTrailerScene(assetOverrides, preset = "hd2d") {
           { t: 14, value: 1 }
         ]
       },
-      // ACT I TITLE OVERLAY (centered cleanly inside the sharp HD-2D focal band)
+      // ACT I TITLE OVERLAY (2.5D tilted card floating cleanly in focal-plane DoF)
       {
         id: "act1-caption",
         type: "group",
-        fixed: true,
         from: 0.75,
         to: 4.1,
         x: 640,
         y: 238,
+        z: [
+          { t: 0.75, value: 150 },
+          { t: 1.45, value: 85, easing: "easeOutCubic" }
+        ],
+        rotateY: [
+          { t: 0.75, value: -10 },
+          { t: 1.5, value: 2, easing: "easeOutCubic" },
+          { t: 4.1, value: -2, easing: "easeInOutCubic" }
+        ],
+        rotateX: [
+          { t: 0.75, value: 6 },
+          { t: 1.45, value: 0, easing: "easeOutCubic" }
+        ],
+        emissive: 0.45,
+        motionBlur: 0.45,
         opacity: [
           { t: 0.75, value: 0 },
           { t: 1.35, value: 1, easing: "easeOutCubic" },
@@ -47890,12 +53946,12 @@ function createIndieGameTrailerScene(assetOverrides, preset = "hd2d") {
           {
             id: "act1-pill",
             type: "card",
-            x: -400,
+            x: -360,
             y: -46,
-            width: 800,
+            width: 720,
             height: 92,
             radius: 10,
-            fill: "rgba(8, 7, 14, 0.72)"
+            fill: "rgba(8, 7, 14, 0.76)"
           },
           {
             id: "act1-kicker",
@@ -48041,15 +54097,29 @@ function createIndieGameTrailerScene(assetOverrides, preset = "hd2d") {
           { t: 8.8, value: 0 }
         ]
       },
-      // ACT III STEAM TITLE LOCKUP
+      // ACT III STEAM TITLE LOCKUP (2.5D tilted hero lockup with HDR ACES glow + focal-plane DoF)
       {
         id: "steam-lockup",
         type: "group",
-        fixed: true,
         from: 10,
         to: 14,
         x: 640,
         y: 344,
+        z: [
+          { t: 10, value: 180 },
+          { t: 10.85, value: 90, easing: "easeOutCubic" }
+        ],
+        rotateX: [
+          { t: 10, value: 7 },
+          { t: 10.85, value: 0, easing: "easeOutCubic" }
+        ],
+        rotateY: [
+          { t: 10, value: -11 },
+          { t: 11.1, value: 2.5, easing: "easeOutCubic" },
+          { t: 14, value: -2.5, easing: "easeInOutCubic" }
+        ],
+        emissive: 0.65,
+        motionBlur: 0.5,
         opacity: [
           { t: 10, value: 0 },
           { t: 10.65, value: 1, easing: "easeOutCubic" },
@@ -48558,6 +54628,7 @@ function createFlagshipReelScene(assetOverrides) {
       length: 760,
       intensity: 0.46,
       color: "#FFE6A0",
+      emissive: 0.95,
       seed: 1
     },
     {
@@ -48731,6 +54802,7 @@ function createFlagshipReelScene(assetOverrides) {
       size: 4.2,
       color: "#FFF3C4",
       colorEnd: "#FFD23F",
+      emissive: 1.25,
       seed: 31
     }
   ];
@@ -48774,6 +54846,7 @@ function createFlagshipReelScene(assetOverrides) {
       radius: 260,
       intensity: 0.58,
       color: "#FF8C24",
+      emissive: 1.15,
       speed: 1.45,
       seed: 7
     },
@@ -48858,25 +54931,46 @@ function createFlagshipReelScene(assetOverrides) {
       size: 4,
       color: "#FFD23F",
       colorEnd: "#FF4D29",
+      emissive: 1.45,
       seed: 45
     }
   ];
   return {
     id: "motion-flagship-reel",
     title: "Bebou Motion \u2014 73s 4K Flagship Reel",
-    description: "73s WPM-paced flagship showcase: clean cinematographic Code + live inline HTML/CSS, GitHub PR diff + AI code review, WebGPU compute particle shatter transition into HD-2D burning cathedral & live-stacked hd2d+crt16 boss fight with pixel-art HUD, Apple-Bento 4K performance telemetry, Procedural Audio Shaders with separate 48 kHz SFX WAV stem export, and an interactive 90k WebGPU particle assembly closing lockup.",
+    description: "73s WPM-paced flagship showcase: HDR AgX & ACES Dual-Kawase bloom, Curl-FBM studio lighting, 2.5D rack-focus Code + live inline HTML/CSS, GitHub PR diff + AI code review, WebGPU compute particle shatter into HD-2D cathedral & live-stacked hd2d+crt16 boss fight, Apple-Bento 4K performance telemetry, Procedural Audio Shaders with separate 48 kHz SFX WAV stem export, and a 90k WebGPU particle assembly lockup.",
     width: 1280,
     height: 720,
     fps: 60,
     duration: 73,
     background: "#09090D",
     shutterAngle: 170,
-    shader: { preset: "clean" },
+    shader: {
+      preset: "clean",
+      hdr: true,
+      toneMap: "agx",
+      bloomThreshold: 0.94,
+      bloomRadius: 1.15
+    },
     shaderCues: [
-      { start: 0, preset: "clean", background: "#09090D", label: "Act 1 \xB7 Clean Cold Open (clean)" },
+      {
+        start: 0,
+        preset: "clean",
+        hdr: true,
+        toneMap: "agx",
+        bloom: 0.22,
+        bloomThreshold: 0.92,
+        bloomRadius: 1.15,
+        background: "#09090D",
+        label: "Act 1 \xB7 Clean Cold Open (clean)"
+      },
       {
         start: 8,
         preset: "clean",
+        hdr: true,
+        toneMap: "agx",
+        bloomThreshold: 0.96,
+        bloomRadius: 1.1,
         clarity: 0.14,
         background: "#F5F5F7",
         label: "Act 2a \xB7 Flat Code Authoring (clean)"
@@ -48885,8 +54979,12 @@ function createFlagshipReelScene(assetOverrides) {
         start: 12,
         fade: 0.65,
         preset: "cinema",
+        hdr: true,
+        toneMap: "agx",
         dof: 0.54,
         bloom: 0.22,
+        bloomThreshold: 0.95,
+        bloomRadius: 1.15,
         chromatic: 0.28,
         grain: 0,
         scanlines: 0,
@@ -48897,8 +54995,12 @@ function createFlagshipReelScene(assetOverrides) {
       {
         start: 18.5,
         preset: "tiltShift",
+        hdr: true,
+        toneMap: "agx",
         dof: 0.78,
         bloom: 0.14,
+        bloomThreshold: 0.96,
+        bloomRadius: 1.12,
         grain: 0.04,
         chromatic: 0.12,
         scanlines: 0,
@@ -48909,8 +55011,12 @@ function createFlagshipReelScene(assetOverrides) {
         start: 24.8,
         fade: 0.55,
         preset: "editorial",
+        hdr: true,
+        toneMap: "agx",
         dof: 0.24,
-        bloom: 0.26,
+        bloom: 0.24,
+        bloomThreshold: 0.95,
+        bloomRadius: 1.15,
         grain: 0.36,
         grade: "warm",
         scanlines: 0,
@@ -48920,9 +55026,13 @@ function createFlagshipReelScene(assetOverrides) {
       {
         start: 29,
         preset: "hd2d",
+        hdr: true,
+        toneMap: "aces",
         godRays: 0.78,
         dof: 0.68,
         bloom: 0.6,
+        bloomThreshold: 0.84,
+        bloomRadius: 1.24,
         scanlines: 0,
         background: "#08070C",
         label: "Act 4 \xB7 Indie Game Diorama (hd2d)"
@@ -48930,29 +55040,41 @@ function createFlagshipReelScene(assetOverrides) {
       {
         start: 36,
         preset: "crt16",
+        hdr: true,
+        toneMap: "aces",
         crtMask: 0.92,
         scanlines: 0.92,
         lensDistortion: 0.13,
         bloom: 0.52,
+        bloomThreshold: 0.84,
+        bloomRadius: 1.24,
         background: "#08070C",
         label: "Act 5a \xB7 Curved 16-Bit PVM CRT (crt16)"
       },
       {
         start: 39.5,
         presets: ["hd2d", "crt16"],
+        hdr: true,
+        toneMap: "aces",
         godRays: 0.78,
         crtMask: 0.88,
         scanlines: 0.86,
         lensDistortion: 0.11,
         bloom: 0.58,
+        bloomThreshold: 0.82,
+        bloomRadius: 1.28,
         background: "#08070C",
         label: "Act 5b \xB7 Live Combined (hd2d + crt16)"
       },
       {
         start: 43.5,
         preset: "anamorphic",
+        hdr: true,
+        toneMap: "agx",
         dof: 0.44,
         bloom: 0.34,
+        bloomThreshold: 0.95,
+        bloomRadius: 1.18,
         chromatic: 0.38,
         grain: 0.08,
         lensDistortion: 0.045,
@@ -48965,6 +55087,10 @@ function createFlagshipReelScene(assetOverrides) {
       {
         start: 54,
         preset: "clean",
+        hdr: true,
+        toneMap: "agx",
+        bloomThreshold: 0.96,
+        bloomRadius: 1.1,
         clarity: 0.12,
         background: "#F5F5F7",
         label: "Act 7a \xB7 Procedural Audio Shaders (clean)"
@@ -48973,8 +55099,12 @@ function createFlagshipReelScene(assetOverrides) {
         start: 59.5,
         fade: 0.55,
         preset: "cinema",
+        hdr: true,
+        toneMap: "agx",
         dof: 0.34,
         bloom: 0.16,
+        bloomThreshold: 0.95,
+        bloomRadius: 1.15,
         chromatic: 0.18,
         grain: 0,
         scanlines: 0,
@@ -48985,8 +55115,12 @@ function createFlagshipReelScene(assetOverrides) {
       {
         start: 67,
         preset: "cinema",
+        hdr: true,
+        toneMap: "agx",
         dof: 0.16,
-        bloom: 0.36,
+        bloom: 0.46,
+        bloomThreshold: 0.86,
+        bloomRadius: 1.24,
         vignette: 0.16,
         grain: 0,
         scanlines: 0,
@@ -48997,19 +55131,19 @@ function createFlagshipReelScene(assetOverrides) {
     assets,
     camera: [
       // Act 1 (0.0–8.0s): Razor-clean cold open with calm reading hold
-      { t: 0, x: 640, y: 360, zoom: 1.06, focusBlur: 0.3 },
-      { t: 1.1, x: 640, y: 360, zoom: 1, focusBlur: 0, easing: "easeOutCubic" },
-      { t: 6.7, x: 640, y: 360, zoom: 1 },
-      { t: 7.96, x: 890, y: 350, zoom: 1.32, easing: "easeInOutCubic" },
-      // Act 2 (8.0–18.5s): Flat `clean` code typing -> bold 3D `cinema` lift with 2-tier floor shadows + hex bokeh rack-focus
-      { t: 8.02, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.32, focusY: 0.5, easing: "linear" },
-      { t: 12, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.5, focusY: 0.5 },
-      { t: 13.3, x: 760, y: 365, zoom: 1.16, tiltY: -13.5, tiltX: 6.5, focusBlur: 0.48, focusX: 0.68, focusY: 0.52, easing: "spring" },
-      { t: 14.7, x: 840, y: 368, zoom: 1.24, tiltY: 11.5, tiltX: -4.2, focusBlur: 0, focusX: 0.66, focusY: 0.56, easing: "springGentle" },
-      { t: 17.1, x: 825, y: 374, zoom: 1.2, tiltY: 9.5, tiltX: -3.2, focusBlur: 0, focusX: 0.66, focusY: 0.6, easing: "easeInOutCubic" },
-      { t: 18.42, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, easing: "springGentle" },
+      { t: 0, x: 640, y: 360, zoom: 1.06, focusBlur: 0.3, focusDistance: 0, aperture: 0 },
+      { t: 1.1, x: 640, y: 360, zoom: 1, focusBlur: 0, focusDistance: 0, aperture: 0, easing: "easeOutCubic" },
+      { t: 6.7, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0 },
+      { t: 7.96, x: 890, y: 350, zoom: 1.32, focusDistance: 55, aperture: 0.35, easing: "easeInOutCubic" },
+      // Act 2 (8.0–18.5s): Flat `clean` code typing -> bold 3D `cinema` lift with 2.5D rack-focus DoF onto HTML card
+      { t: 8.02, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.32, focusY: 0.5, focusDistance: 0, aperture: 0, easing: "linear" },
+      { t: 12, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.5, focusY: 0.5, focusDistance: 0, aperture: 0 },
+      { t: 13.3, x: 760, y: 365, zoom: 1.16, tiltY: -13.5, tiltX: 6.5, focusBlur: 0.48, focusX: 0.68, focusY: 0.52, focusDistance: 85, aperture: 0.52, easing: "spring" },
+      { t: 14.7, x: 840, y: 368, zoom: 1.24, tiltY: 11.5, tiltX: -4.2, focusBlur: 0, focusX: 0.66, focusY: 0.56, focusDistance: 85, aperture: 0.54, easing: "springGentle" },
+      { t: 17.1, x: 825, y: 374, zoom: 1.2, tiltY: 9.5, tiltX: -3.2, focusBlur: 0, focusX: 0.66, focusY: 0.6, focusDistance: 85, aperture: 0.45, easing: "easeInOutCubic" },
+      { t: 18.42, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, focusDistance: 0, aperture: 0, easing: "springGentle" },
       // Act 3 (18.5–29.0s): Centered `tiltShift` sweeping focal plane down WGSL diff -> warm 35mm `editorial` push on Merge
-      { t: 18.52, x: 640, y: 360, zoom: 1.05, tiltY: 0, tiltX: 2.2, focusBlur: 0.32, focusX: 0.5, focusY: 0.24, easing: "linear" },
+      { t: 18.52, x: 640, y: 360, zoom: 1.05, tiltY: 0, tiltX: 2.2, focusBlur: 0.32, focusX: 0.5, focusY: 0.24, focusDistance: 0, aperture: 0, easing: "linear" },
       { t: 19.6, x: 640, y: 360, zoom: 1.03, tiltY: 0, tiltX: 2, focusBlur: 0, focusX: 0.5, focusY: 0.28, easing: "easeOutCubic" },
       { t: 21.6, x: 640, y: 360, zoom: 1.04, tiltY: 0, tiltX: 1.5, focusBlur: 0, focusX: 0.5, focusY: 0.49, easing: "easeInOutCubic" },
       { t: 23.6, x: 640, y: 360, zoom: 1.04, tiltY: 0, tiltX: 1.5, focusBlur: 0, focusX: 0.5, focusY: 0.74, easing: "easeInOutCubic" },
@@ -49035,33 +55169,107 @@ function createFlagshipReelScene(assetOverrides) {
       { t: 48.7, x: 830, y: 270, zoom: 1.24, tiltY: 10.5, tiltX: -3.8, focusBlur: 0, focusX: 0.72, focusY: 0.34, easing: "spring" },
       { t: 51.6, x: 780, y: 330, zoom: 1.18, tiltY: 8, tiltX: -2.5, focusBlur: 0, focusX: 0.68, focusY: 0.58, easing: "easeInOutCubic" },
       { t: 53.9, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, easing: "springGentle" },
-      // Act 7 (54.0–67.0s): Procedural Audio Shaders & Separate 48 kHz SFX WAV Stem (clean -> 3D cinema focus on 3-track board)
-      { t: 54.02, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.32, focusY: 0.5, easing: "linear" },
-      { t: 59.4, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.5, focusY: 0.5 },
-      { t: 60.8, x: 760, y: 368, zoom: 1.12, tiltY: 6.5, tiltX: -1.8, focusBlur: 0.28, focusX: 0.7, focusY: 0.55, easing: "springGentle" },
-      { t: 62, x: 760, y: 368, zoom: 1.12, tiltY: 6, tiltX: -1.6, focusBlur: 0, focusX: 0.72, focusY: 0.58, easing: "easeOutCubic" },
-      { t: 65.4, x: 745, y: 364, zoom: 1.09, tiltY: 4.8, tiltX: -1.2, focusBlur: 0, focusX: 0.7, focusY: 0.55, easing: "easeInOutCubic" },
-      { t: 66.9, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, easing: "springGentle" },
+      // Act 7 (54.0–67.0s): Procedural Audio Shaders & Separate 48 kHz SFX WAV Stem (clean -> 2.5D cinema rack-focus)
+      { t: 54.02, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.32, focusY: 0.5, focusDistance: 0, aperture: 0, easing: "linear" },
+      { t: 59.4, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.5, focusY: 0.5, focusDistance: 0, aperture: 0 },
+      { t: 60.8, x: 760, y: 368, zoom: 1.12, tiltY: 6.5, tiltX: -1.8, focusBlur: 0.28, focusX: 0.7, focusY: 0.55, focusDistance: 75, aperture: 0.48, easing: "springGentle" },
+      { t: 62, x: 760, y: 368, zoom: 1.12, tiltY: 6, tiltX: -1.6, focusBlur: 0, focusX: 0.72, focusY: 0.58, focusDistance: 75, aperture: 0.48, easing: "easeOutCubic" },
+      { t: 65.4, x: 745, y: 364, zoom: 1.09, tiltY: 4.8, tiltX: -1.2, focusBlur: 0, focusX: 0.7, focusY: 0.55, focusDistance: 75, aperture: 0.42, easing: "easeInOutCubic" },
+      { t: 66.9, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, focusDistance: 0, aperture: 0, easing: "springGentle" },
       // Act 8 (67.0–73.0s): Clean cinematographic lockup with calm 4.7s readable hold
-      { t: 67.02, x: 640, y: 360, zoom: 1.08, tiltY: 0, tiltX: 0, focusBlur: 0.4, easing: "linear" },
-      { t: 68.3, x: 640, y: 360, zoom: 1, focusBlur: 0, easing: "easeOutCubic" },
-      { t: 73, x: 640, y: 360, zoom: 1, focusBlur: 0 }
+      { t: 67.02, x: 640, y: 360, zoom: 1.08, tiltY: 0, tiltX: 0, focusBlur: 0.4, focusDistance: 0, aperture: 0, easing: "linear" },
+      { t: 68.3, x: 640, y: 360, zoom: 1, focusBlur: 0, focusDistance: 0, aperture: 0, easing: "easeOutCubic" },
+      { t: 73, x: 640, y: 360, zoom: 1, focusBlur: 0, focusDistance: 0, aperture: 0 }
     ],
     layers: [
+      // LEADING WEBGPU CURL-FBM + LIGHT-LEAK LIGHTING BACKDROPS FOR DARK ACTS (Act 1 & Act 8)
+      {
+        id: "act1-curl-bg",
+        type: "gradient",
+        kind: "shader",
+        from: 0,
+        to: 8.02,
+        width: 1280,
+        height: 720,
+        baseColor: "#09090D",
+        blobBlend: "screen",
+        auroraNoise: 0.24,
+        auroraStyle: "curl",
+        auroraScale: 0.9,
+        auroraSpeed: 0.3,
+        lightLeakStreak: 0.42,
+        blobs: [
+          {
+            x: 240,
+            y: 220,
+            radiusX: 520,
+            radiusY: 280,
+            angle: -16,
+            color: "#C42C61",
+            opacity: 0.2,
+            emissive: 0.35,
+            driftX: 24,
+            speed: 0.4
+          },
+          {
+            x: 1020,
+            y: 520,
+            radiusX: 540,
+            radiusY: 300,
+            angle: 14,
+            color: "#FFD23F",
+            opacity: 0.16,
+            emissive: 0.35,
+            driftX: -22,
+            speed: 0.35
+          }
+        ]
+      },
+      {
+        id: "act8-curl-bg",
+        type: "gradient",
+        kind: "shader",
+        from: 67,
+        to: 73,
+        width: 1280,
+        height: 720,
+        baseColor: "#09090D",
+        blobBlend: "screen",
+        auroraNoise: 0.28,
+        auroraStyle: "curl",
+        auroraScale: 1,
+        auroraSpeed: 0.38,
+        lightLeakStreak: 0.5,
+        blobs: [
+          {
+            x: 360,
+            y: 260,
+            radiusX: 540,
+            radiusY: 280,
+            angle: -18,
+            color: "#38BDF8",
+            opacity: 0.22,
+            emissive: 0.45,
+            driftX: 26,
+            speed: 0.45
+          },
+          {
+            x: 920,
+            y: 460,
+            radiusX: 540,
+            radiusY: 280,
+            angle: 16,
+            color: "#FF7EA7",
+            opacity: 0.22,
+            emissive: 0.45,
+            driftX: -24,
+            speed: 0.4
+          }
+        ]
+      },
       // =========================================================================
       // ACT 1 (0.0s – 8.0s): CLEAN COLD OPEN — ONE TOML FILE, CODE TO GAME GPU
       // =========================================================================
-      {
-        id: "act1-bg",
-        type: "rect",
-        from: 0,
-        to: 8.02,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#09090D"
-      },
       {
         id: "act1-grid",
         type: "grid",
@@ -49079,6 +55287,8 @@ function createFlagshipReelScene(assetOverrides) {
         to: 8,
         x: 74,
         y: 132,
+        emissive: 0.45,
+        motionBlur: 0.4,
         text: "BEBOU MOTION \xB7 4K WEBGPU ENGINE",
         fill: "#FFD23F",
         color: "#2B1A10",
@@ -49094,6 +55304,7 @@ function createFlagshipReelScene(assetOverrides) {
         to: 8,
         x: 74,
         y: 204,
+        motionBlur: 0.45,
         text: "ONE TOML FILE.",
         fontSize: 54,
         fontWeight: 900,
@@ -49109,6 +55320,8 @@ function createFlagshipReelScene(assetOverrides) {
         to: 8,
         x: 74,
         y: 270,
+        emissive: 0.42,
+        motionBlur: 0.45,
         text: "CLEAN CODE TO 4K GPU.",
         fontSize: 49,
         fontWeight: 900,
@@ -49195,6 +55408,13 @@ function createFlagshipReelScene(assetOverrides) {
         to: 8.02,
         x: 654,
         y: springTo(0.6, 194, 152, { easing: "springSnappy" }),
+        z: 55,
+        rotateY: [
+          { t: 0.6, value: -10 },
+          { t: 1.6, value: -3.5, easing: "springGentle" },
+          { t: 7.2, value: -2, easing: "easeInOutCubic" }
+        ],
+        motionBlur: 0.45,
         width: 554,
         height: 410,
         radius: 16,
@@ -49260,6 +55480,7 @@ function createFlagshipReelScene(assetOverrides) {
         to: 18.5,
         x: 68,
         y: 46,
+        motionBlur: 0.4,
         text: "Code + Native HTML/CSS \u2014 Clean Cinematographic 3D",
         fontSize: 30,
         fontWeight: 800,
@@ -49303,6 +55524,19 @@ function createFlagshipReelScene(assetOverrides) {
         to: 18.5,
         x: 68,
         y: springTo(8.25, 160, 124, { easing: "springSnappy" }),
+        z: [
+          { t: 12, value: 0 },
+          { t: 13.3, value: -45, easing: "springGentle" },
+          { t: 17.4, value: -45 },
+          { t: 18.4, value: 0, easing: "springGentle" }
+        ],
+        rotateY: [
+          { t: 12, value: 0 },
+          { t: 13.3, value: 4.5, easing: "springGentle" },
+          { t: 17.4, value: 3.5 },
+          { t: 18.4, value: 0, easing: "springGentle" }
+        ],
+        motionBlur: 0.4,
         width: 536,
         height: 468,
         radius: 18,
@@ -49365,7 +55599,8 @@ function createFlagshipReelScene(assetOverrides) {
           { t: 17, value: 1, easing: "linear" }
         ],
         pulseColor: "#C42C61",
-        pulseRadius: 5
+        pulseRadius: 5,
+        emissive: 0.7
       },
       {
         id: "act2-html-card",
@@ -49374,6 +55609,19 @@ function createFlagshipReelScene(assetOverrides) {
         to: 18.5,
         x: 652,
         y: springTo(8.6, 166, 124, { easing: "springSnappy" }),
+        z: [
+          { t: 12, value: 0 },
+          { t: 13.3, value: 85, easing: "springGentle" },
+          { t: 17.4, value: 85 },
+          { t: 18.4, value: 0, easing: "springGentle" }
+        ],
+        rotateY: [
+          { t: 12, value: 0 },
+          { t: 13.3, value: -5.5, easing: "springGentle" },
+          { t: 17.4, value: -3.5 },
+          { t: 18.4, value: 0, easing: "springGentle" }
+        ],
+        motionBlur: 0.45,
         width: 560,
         height: 468,
         radius: 20,
@@ -49441,6 +55689,7 @@ function createFlagshipReelScene(assetOverrides) {
         to: 29,
         x: 68,
         y: 46,
+        motionBlur: 0.4,
         text: "Changelog & PR Videos \u2014 HTML Diff + Live Canvas Rings",
         fontSize: 30,
         fontWeight: 800,
@@ -49529,11 +55778,12 @@ function createFlagshipReelScene(assetOverrides) {
         to: 29,
         x: 922,
         y: 254,
+        emissive: 0.45,
         radius: 52,
         thickness: 9,
         color: "#17754A",
         trackColor: "#EBEBF0",
-        label: "13/13",
+        label: "51/51",
         labelColor: "#18181B",
         progress: [
           { t: 19.4, value: 0.12 },
@@ -49559,7 +55809,7 @@ function createFlagshipReelScene(assetOverrides) {
         to: 29,
         x: 998,
         y: 246,
-        text: "Vitest 13/13 pass",
+        text: "Vitest 51/51 pass",
         fontSize: 14,
         fontWeight: 600,
         color: "#17754A"
@@ -49611,7 +55861,7 @@ function createFlagshipReelScene(assetOverrides) {
         to: 29,
         x: 860,
         y: 432,
-        text: "Ready to ship v0.8.4",
+        text: "Ready to ship v1.0",
         fontSize: 23,
         fontWeight: 800,
         color: "#FFFFFF",
@@ -49639,7 +55889,8 @@ function createFlagshipReelScene(assetOverrides) {
         width: 324,
         height: 50,
         radius: 12,
-        fill: "#FFD23F"
+        fill: "#FFD23F",
+        emissive: 0.4
       },
       {
         id: "act3-btn-pre-txt",
@@ -49665,7 +55916,8 @@ function createFlagshipReelScene(assetOverrides) {
         width: 324,
         height: 50,
         radius: 12,
-        fill: "#17754A"
+        fill: "#17754A",
+        emissive: 0.45
       },
       {
         id: "act3-btn-post-txt",
@@ -49804,6 +56056,8 @@ function createFlagshipReelScene(assetOverrides) {
         d: "M 490 248 Q 775 210 810 448 Q 720 512 555 496",
         stroke: "#FFF6B8",
         strokeWidth: 8,
+        emissive: 2.2,
+        motionBlur: 0.85,
         draw: [
           { t: 39.25, value: 0 },
           { t: 39.56, value: 1, easing: "easeOutExpo" }
@@ -50021,6 +56275,7 @@ function createFlagshipReelScene(assetOverrides) {
         to: 54,
         x: 68,
         y: 44,
+        motionBlur: 0.4,
         text: "Web Dev Bento UI & Real-Time GPU Performance",
         fontSize: 30,
         fontWeight: 800,
@@ -50077,6 +56332,7 @@ function createFlagshipReelScene(assetOverrides) {
         to: 54,
         x: 96,
         y: 170,
+        emissive: 0.48,
         value: [
           { t: 44.1, value: 0 },
           { t: 46, value: 200, easing: "easeOutExpo" }
@@ -50240,7 +56496,9 @@ function createFlagshipReelScene(assetOverrides) {
         width: 100,
         height: 36,
         radius: 9,
-        fill: "#FFD23F"
+        fill: "#FFD23F",
+        emissive: 0.5,
+        motionBlur: 0.5
       },
       {
         id: "bento-res-720",
@@ -50467,7 +56725,8 @@ function createFlagshipReelScene(assetOverrides) {
           { t: 53, value: 1, easing: "linear" }
         ],
         pulseColor: "#C42C61",
-        pulseRadius: 4.5
+        pulseRadius: 4.5,
+        emissive: 0.7
       },
       {
         id: "pipe-n2",
@@ -50533,7 +56792,8 @@ function createFlagshipReelScene(assetOverrides) {
           { t: 53.4, value: 1, easing: "linear" }
         ],
         pulseColor: "#C42C61",
-        pulseRadius: 4.5
+        pulseRadius: 4.5,
+        emissive: 0.7
       },
       {
         id: "pipe-n3",
@@ -50691,10 +56951,11 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "act7-audio-hdr",
         type: "text",
-        from: 54.15,
+        from: 54,
         to: 67,
         x: 68,
         y: 46,
+        motionBlur: 0.4,
         text: "Audio Shaders \u2014 Separate Procedural SFX Track",
         fontSize: 30,
         fontWeight: 800,
@@ -50707,7 +56968,7 @@ function createFlagshipReelScene(assetOverrides) {
         id: "act7-pill-a",
         type: "badge",
         fixed: true,
-        from: 54.25,
+        from: 54,
         to: 59.5,
         x: 916,
         y: 16,
@@ -50738,6 +56999,19 @@ function createFlagshipReelScene(assetOverrides) {
         to: 67,
         x: 68,
         y: springTo(54.2, 152, 112, { easing: "springSnappy" }),
+        z: [
+          { t: 59.5, value: 0 },
+          { t: 60.8, value: -45, easing: "springGentle" },
+          { t: 66, value: -45 },
+          { t: 66.9, value: 0, easing: "springGentle" }
+        ],
+        rotateY: [
+          { t: 59.5, value: 0 },
+          { t: 60.8, value: 4, easing: "springGentle" },
+          { t: 66, value: 3 },
+          { t: 66.9, value: 0, easing: "springGentle" }
+        ],
+        motionBlur: 0.4,
         width: 510,
         height: 414,
         radius: 18,
@@ -50820,7 +57094,8 @@ function createFlagshipReelScene(assetOverrides) {
           { t: 64.2, value: 1, easing: "linear" }
         ],
         pulseColor: "#C42C61",
-        pulseRadius: 5
+        pulseRadius: 5,
+        emissive: 0.7
       },
       {
         id: "act7-stem-html",
@@ -50829,6 +57104,19 @@ function createFlagshipReelScene(assetOverrides) {
         to: 67,
         x: 620,
         y: springTo(54.45, 152, 112, { easing: "springSnappy" }),
+        z: [
+          { t: 59.5, value: 0 },
+          { t: 60.8, value: 75, easing: "springGentle" },
+          { t: 66, value: 75 },
+          { t: 66.9, value: 0, easing: "springGentle" }
+        ],
+        rotateY: [
+          { t: 59.5, value: 0 },
+          { t: 60.8, value: -4.5, easing: "springGentle" },
+          { t: 66, value: -3.5 },
+          { t: 66.9, value: 0, easing: "springGentle" }
+        ],
+        motionBlur: 0.45,
         width: 592,
         height: 486,
         radius: 20,
@@ -50870,17 +57158,6 @@ function createFlagshipReelScene(assetOverrides) {
       // ACT 8 (67.0s – 73.0s): WEBGPU PARTICLE TRANSITION + `motion.bebou.app` LOCKUP
       // =========================================================================
       {
-        id: "act7-bg",
-        type: "rect",
-        from: 67,
-        to: 73,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#09090D"
-      },
-      {
         id: "act7-grid",
         type: "grid",
         from: 67,
@@ -50895,7 +57172,6 @@ function createFlagshipReelScene(assetOverrides) {
         type: "gpuParticles",
         from: 66.85,
         to: 73,
-        fixed: true,
         preset: "shards",
         count: 9e4,
         shape: "spark",
@@ -50906,6 +57182,7 @@ function createFlagshipReelScene(assetOverrides) {
         stretch: 2.4,
         blend: "additive",
         exposure: 1.15,
+        emissive: 1.25,
         springStiffness: 56,
         springDamping: 0.88,
         palette: ["#FFD23F", "#FF7EA7", "#FF6B2B", "#FFF6D8"],
@@ -51133,7 +57410,6 @@ function createFlagshipReelScene(assetOverrides) {
       {
         id: "trans-a3-a4-particles",
         type: "gpuParticles",
-        fixed: true,
         from: 28.98,
         to: 30.15,
         preset: "shards",
@@ -51146,6 +57422,7 @@ function createFlagshipReelScene(assetOverrides) {
         stretch: 2.8,
         blend: "additive",
         exposure: 1.15,
+        emissive: 1.4,
         palette: ["#FFD23F", "#FF7EA7", "#FF6B2B", "#FFF5D6"],
         shardPalette: ["#38BDF8", "#FFD23F", "#FF7EA7"],
         seed: 304,
@@ -51257,7 +57534,11 @@ function createGpuParticlesShowcaseScene(trailerAssets) {
     shutterAngle: 180,
     shader: {
       preset: "studio",
-      bloom: 0.44,
+      hdr: true,
+      toneMap: "agx",
+      bloom: 0.48,
+      bloomThreshold: 0.86,
+      bloomRadius: 1.2,
       vignette: 0.22,
       clarity: 0.22
     },
@@ -51265,7 +57546,11 @@ function createGpuParticlesShowcaseScene(trailerAssets) {
       {
         start: 0,
         preset: "studio",
-        bloom: 0.44,
+        hdr: true,
+        toneMap: "agx",
+        bloom: 0.48,
+        bloomThreshold: 0.86,
+        bloomRadius: 1.2,
         vignette: 0.22,
         clarity: 0.22,
         label: "Shards Vortex"
@@ -51274,7 +57559,11 @@ function createGpuParticlesShowcaseScene(trailerAssets) {
         start: 3,
         fade: 0.35,
         preset: "anamorphic",
-        bloom: 0.46,
+        hdr: true,
+        toneMap: "agx",
+        bloom: 0.5,
+        bloomThreshold: 0.88,
+        bloomRadius: 1.22,
         dof: 0.14,
         chromatic: 0.22,
         vignette: 0.18,
@@ -51284,10 +57573,14 @@ function createGpuParticlesShowcaseScene(trailerAssets) {
         start: 6.2,
         fade: 0.35,
         preset: "manhwa",
+        hdr: true,
+        toneMap: "aces",
         animeInk: 0.28,
         animeBands: 0,
         animeHalation: 0.72,
-        bloom: 0.5,
+        bloom: 0.54,
+        bloomThreshold: 0.84,
+        bloomRadius: 1.26,
         chromatic: 0.32,
         vignette: 0.2,
         label: "Shader Fusion"
@@ -51295,14 +57588,86 @@ function createGpuParticlesShowcaseScene(trailerAssets) {
     ],
     assets: trailerAssets ? { ...trailerAssets } : void 0,
     camera: [
-      { t: 0, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0 },
-      { t: 2.9, x: 640, y: 360, zoom: 1.03, tiltX: 0, tiltY: 0, easing: "easeInOutCubic" },
-      { t: 3.6, x: 640, y: 360, zoom: 1, tiltX: 1.5, tiltY: -2.5, easing: "springGentle" },
-      { t: 6.1, x: 640, y: 360, zoom: 1, tiltX: 1.5, tiltY: 2.5, easing: "easeInOutCubic" },
-      { t: 7.4, x: 640, y: 360, zoom: 1.06, tiltX: -3.5, tiltY: 5.5, easing: "springGentle" },
-      { t: 9.5, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, easing: "easeInOutCubic" }
+      { t: 0, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusDistance: 0, aperture: 0 },
+      { t: 2.9, x: 640, y: 360, zoom: 1.03, tiltX: 0, tiltY: 0, focusDistance: 0, aperture: 0, easing: "easeInOutCubic" },
+      { t: 3.6, x: 640, y: 360, zoom: 1, tiltX: 1.5, tiltY: -2.5, focusDistance: 0, aperture: 0.3, easing: "springGentle" },
+      { t: 6.1, x: 640, y: 360, zoom: 1, tiltX: 1.5, tiltY: 2.5, focusDistance: 0, aperture: 0.3, easing: "easeInOutCubic" },
+      { t: 7.4, x: 640, y: 360, zoom: 1.06, tiltX: -3.5, tiltY: 5.5, focusDistance: 0, aperture: 0.38, easing: "springGentle" },
+      { t: 9.5, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusDistance: 0, aperture: 0, easing: "easeInOutCubic" }
     ],
     layers: [
+      {
+        id: "particles-curl-bg",
+        type: "gradient",
+        kind: "shader",
+        width: 1280,
+        height: 720,
+        baseColor: "#05060A",
+        blobBlend: "screen",
+        auroraNoise: 0.24,
+        auroraStyle: "curl",
+        auroraScale: 0.95,
+        auroraSpeed: 0.36,
+        lightLeakStreak: 0.42,
+        blobs: [
+          {
+            from: 0,
+            to: 3.3,
+            x: 340,
+            y: 360,
+            radiusX: 520,
+            radiusY: 320,
+            angle: -16,
+            color: "#FF5A1F",
+            opacity: [
+              { t: 0, value: 0.22 },
+              { t: 2.8, value: 0.26 },
+              { t: 3.3, value: 0 }
+            ],
+            emissive: 0.35,
+            driftX: 28,
+            driftY: -16,
+            speed: 0.5
+          },
+          {
+            from: 0,
+            to: 6.5,
+            x: 940,
+            y: 380,
+            radiusX: 540,
+            radiusY: 340,
+            angle: 14,
+            color: "#2563EB",
+            opacity: [
+              { t: 0, value: 0.16 },
+              { t: 3.3, value: 0.28 },
+              { t: 6.5, value: 0 }
+            ],
+            emissive: 0.4,
+            driftX: -24,
+            driftY: 18,
+            speed: 0.45
+          },
+          {
+            from: 6,
+            to: 9.5,
+            x: 640,
+            y: 360,
+            radiusX: 640,
+            radiusY: 300,
+            angle: -10,
+            color: "#06B6D4",
+            opacity: [
+              { t: 6, value: 0 },
+              { t: 6.5, value: 0.28 },
+              { t: 9.5, value: 0.2 }
+            ],
+            emissive: 0.5,
+            driftX: 32,
+            speed: 0.6
+          }
+        ]
+      },
       {
         id: "shards-sim",
         type: "gpuParticles",
@@ -51318,6 +57683,12 @@ function createGpuParticlesShowcaseScene(trailerAssets) {
         colorMode: "palette",
         blend: "additive",
         exposure: 1.2,
+        emissive: [
+          { t: 0, value: 0.9 },
+          { t: 3, value: 1.1, easing: "easeInOutCubic" },
+          { t: 6.2, value: 1.45, easing: "easeOutExpo" },
+          { t: 7.4, value: 1.15, easing: "easeOutCubic" }
+        ],
         springStiffness: 40,
         springDamping: 0.84,
         seed: 1337,
@@ -51365,17 +57736,98 @@ function createGpuParticlesShowcaseScene(trailerAssets) {
         ]
       },
       {
+        id: "particles-act1-chip",
+        type: "badge",
+        from: 0.15,
+        to: 2.9,
+        x: 34,
+        y: 34,
+        z: 45,
+        rotateY: [
+          { t: 0.15, value: -10 },
+          { t: 0.7, value: 0, easing: "easeOutCubic" }
+        ],
+        emissive: 0.45,
+        motionBlur: 0.4,
+        text: "01 \xB7 CURL-NOISE VORTEX \xB7 HDR AGX",
+        fill: "rgba(12, 14, 22, 0.86)",
+        color: "#F8FAFC",
+        stroke: "#272A3A",
+        dotColor: "#FF7A18",
+        fontSize: 12,
+        opacity: [
+          { t: 0.15, value: 0 },
+          { t: 0.45, value: 1, easing: "easeOutCubic" },
+          { t: 2.6, value: 1 },
+          { t: 2.9, value: 0 }
+        ]
+      },
+      {
+        id: "particles-act2-chip",
+        type: "badge",
+        from: 3.05,
+        to: 6.1,
+        x: 34,
+        y: 34,
+        z: 45,
+        rotateY: [
+          { t: 3.05, value: -10 },
+          { t: 3.6, value: 0, easing: "easeOutCubic" }
+        ],
+        emissive: 0.5,
+        motionBlur: 0.4,
+        text: "02 \xB7 SPRING PARTICLE MORPH",
+        fill: "rgba(12, 14, 22, 0.86)",
+        color: "#F8FAFC",
+        stroke: "#272A3A",
+        dotColor: "#38BDF8",
+        fontSize: 12,
+        opacity: [
+          { t: 3.05, value: 0 },
+          { t: 3.35, value: 1, easing: "easeOutCubic" },
+          { t: 5.8, value: 1 },
+          { t: 6.1, value: 0 }
+        ]
+      },
+      {
+        id: "particles-act3-chip",
+        type: "badge",
+        from: 6.25,
+        to: 9.4,
+        x: 34,
+        y: 34,
+        z: 45,
+        rotateY: [
+          { t: 6.25, value: -10 },
+          { t: 6.8, value: 0, easing: "easeOutCubic" }
+        ],
+        emissive: 0.55,
+        motionBlur: 0.4,
+        text: "03 \xB7 SHATTER FUSION \xB7 ACES BLOOM",
+        fill: "rgba(12, 14, 22, 0.86)",
+        color: "#F8FAFC",
+        stroke: "#272A3A",
+        dotColor: "#10B981",
+        fontSize: 12,
+        opacity: [
+          { t: 6.25, value: 0 },
+          { t: 6.55, value: 1, easing: "easeOutCubic" },
+          { t: 9.1, value: 1 },
+          { t: 9.4, value: 0 }
+        ]
+      },
+      {
         id: "particles-hud",
         type: "text",
         fixed: true,
         x: 32,
         y: 682,
-        text: "100,000 WEBGPU COMPUTE PARTICLES \xB7 MOVE CURSOR TO DISTURB",
+        text: "100,000 WEBGPU COMPUTE PARTICLES \xB7 HDR DUAL-KAWASE BLOOM \xB7 MOVE CURSOR TO DISTURB",
         fontSize: 12,
         fontWeight: 600,
         fontFamily: "mono",
-        letterSpacing: 1.6,
-        color: "rgba(248, 250, 252, 0.64)",
+        letterSpacing: 1.5,
+        color: "rgba(248, 250, 252, 0.68)",
         align: "left",
         baseline: "middle"
       }
@@ -51388,35 +57840,116 @@ function createLaunchReelScene() {
   return {
     id: "launch-reel",
     title: "Bebou Motion \u2014 Launch Reel",
-    description: "Pure code-driven launch reel with kinetic typography, Bento metrics, and WebGPU motion blur.",
+    description: "Code-driven launch reel with HDR AgX bloom, Curl-FBM light-leak transitions, 2.5D tilted Bento cards with rack-focus DoF, blurMask reveals, and GPU motion blur.",
     width: 1280,
     height: 720,
     fps: 60,
     duration: 11,
     background: "#F5F5F7",
     shutterAngle: 180,
+    shader: {
+      preset: "studio",
+      hdr: true,
+      toneMap: "agx",
+      bloom: 0.18,
+      bloomThreshold: 0.96,
+      bloomRadius: 1.15
+    },
+    shaderCues: [
+      {
+        start: 0,
+        preset: "studio",
+        hdr: true,
+        toneMap: "agx",
+        bloom: 0.18,
+        bloomThreshold: 0.96,
+        bloomRadius: 1.15,
+        background: "#F5F5F7",
+        label: "Kinetic Hook & Apple Bento"
+      },
+      {
+        start: 9.15,
+        fade: 0.28,
+        preset: "cinema",
+        hdr: true,
+        toneMap: "agx",
+        bloom: 0.36,
+        bloomThreshold: 0.88,
+        bloomRadius: 1.22,
+        background: "#0B0B10",
+        label: "HDR Curl-FBM Outro Payoff"
+      }
+    ],
     camera: [
-      { t: 0, x: 640, y: 360, zoom: 1.14 },
-      { t: 1.15, x: 640, y: 360, zoom: 1, easing: "springGentle" },
-      { t: 3.9, x: 640, y: 360, zoom: 1 },
-      // Smooth Screen-Studio zoom onto Encode Speed Bento card
-      { t: 4.55, x: 875, y: 270, zoom: 1.46, easing: "springGentle" },
-      { t: 5.55, x: 875, y: 270, zoom: 1.46 },
-      // Pan across to the dark 120fps anchor card with directional blur
-      { t: 6.25, x: 350, y: 280, zoom: 1.42, easing: "spring" },
-      { t: 7.15, x: 350, y: 280, zoom: 1.42 },
+      { t: 0, x: 640, y: 360, zoom: 1.14, focusDistance: 0, aperture: 0 },
+      { t: 1.15, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" },
+      { t: 3.9, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0 },
+      // Smooth Screen-Studio zoom + 2.5D rack-focus onto Encode Speed Bento card (z=65)
+      { t: 4.55, x: 875, y: 270, zoom: 1.46, focusDistance: 65, aperture: 0.54, easing: "springGentle" },
+      { t: 5.55, x: 875, y: 270, zoom: 1.46, focusDistance: 65, aperture: 0.54 },
+      // Pan across to the dark 120fps anchor card (z=65) with directional blur + rack-focus
+      { t: 6.25, x: 350, y: 280, zoom: 1.42, focusDistance: 65, aperture: 0.54, easing: "spring" },
+      { t: 7.15, x: 350, y: 280, zoom: 1.42, focusDistance: 65, aperture: 0.54 },
       // Pull back to full Bento grid for cursor click & payoff
-      { t: 7.85, x: 640, y: 360, zoom: 1, easing: "springGentle" },
-      { t: 11, x: 640, y: 360, zoom: 1 }
+      { t: 7.85, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" },
+      { t: 9.15, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0 },
+      { t: 9.65, x: 640, y: 360, zoom: 1, focusDistance: 60, aperture: 0.35, easing: "springGentle" },
+      { t: 11, x: 640, y: 360, zoom: 1, focusDistance: 60, aperture: 0.35 }
     ],
     layers: [
+      // Leading WebGPU Curl-FBM + lightLeakStreak lighting backdrop active for Beat 3 dark outro payoff
+      {
+        id: "launch-curl-outro-bg",
+        type: "gradient",
+        kind: "shader",
+        from: 9.15,
+        to: 11,
+        width: 1280,
+        height: 720,
+        baseColor: "#0B0B10",
+        blobBlend: "screen",
+        auroraNoise: 0.28,
+        auroraStyle: "curl",
+        auroraScale: 1,
+        auroraSpeed: 0.42,
+        lightLeakStreak: 0.52,
+        blobs: [
+          {
+            x: 340,
+            y: 260,
+            radiusX: 540,
+            radiusY: 260,
+            angle: -18,
+            color: "#D3336A",
+            opacity: 0.32,
+            emissive: 0.65,
+            driftX: 28,
+            speed: 0.5
+          },
+          {
+            x: 960,
+            y: 470,
+            radiusX: 540,
+            radiusY: 260,
+            angle: 16,
+            color: "#FFD23F",
+            opacity: 0.24,
+            emissive: 0.55,
+            driftX: -24,
+            speed: 0.45
+          }
+        ]
+      },
       {
         id: "bg-dots",
         type: "grid",
+        to: 9.18,
+        z: -90,
         spacing: 32,
         color: "#E2E2E8",
         variant: "dots",
-        dotRadius: 1.2
+        dotRadius: 1.2,
+        blurMask: { left: 64, right: 64, top: 44, bottom: 44, blur: 8 }
       },
       // === BEAT 1 (0.0s - 2.65s): Kinetic Hook + Strikethrough Replace ===
       {
@@ -51426,7 +57959,8 @@ function createLaunchReelScene() {
         to: 2.6,
         x: 562,
         y: 196,
-        text: "bebou-motion v0.1",
+        motionBlur: 0.4,
+        text: "bebou-motion v1.0",
         fill: "#FFFFFF",
         color: "#2B1A10",
         stroke: "#E4E4E7",
@@ -51448,6 +57982,7 @@ function createLaunchReelScene() {
           { t: 0.12, value: 268 },
           { t: 1.1, value: 242, easing: "spring" }
         ],
+        motionBlur: 0.55,
         text: "Screen recording",
         fontSize: 68,
         fontWeight: 800,
@@ -51475,6 +58010,7 @@ function createLaunchReelScene() {
         to: 2.65,
         x: 640,
         y: 334,
+        motionBlur: 0.5,
         text: "Motion from code.",
         fontSize: 78,
         fontWeight: 800,
@@ -51501,7 +58037,8 @@ function createLaunchReelScene() {
         to: 2.6,
         x: 640,
         y: 432,
-        text: "Canvas 2D \xB7 WebGPU motion blur \xB7 WebCodecs MP4",
+        blurMask: { left: 32, right: 32, blur: 5 },
+        text: "HDR AgX \xB7 2.5D Optics \xB7 WebCodecs MP4",
         fontSize: 20,
         fontWeight: 500,
         color: "#52525B",
@@ -51514,8 +58051,58 @@ function createLaunchReelScene() {
           { t: 2.6, value: 0, easing: "easeOutCubic" }
         ]
       },
-      // === BEAT 2 (2.65s - 9.2s): Apple Bento Grid ===
-      // Top header bar
+      // Subtle Curl-FBM + lightLeakStreak optical transition sweep between Beat 1 and Beat 2
+      {
+        id: "beat1-to-2-leak",
+        type: "gradient",
+        kind: "shader",
+        from: 2.35,
+        to: 3.1,
+        width: 1280,
+        height: 720,
+        baseColor: "#000000",
+        blendMode: "screen",
+        auroraNoise: 0.34,
+        auroraStyle: "curl",
+        auroraScale: 1.1,
+        auroraSpeed: 0.65,
+        lightLeakStreak: 0.6,
+        emissive: 0.65,
+        opacity: [
+          { t: 2.35, value: 0 },
+          { t: 2.68, value: 0.24, easing: "easeOutCubic" },
+          { t: 3.1, value: 0, easing: "easeOutCubic" }
+        ],
+        blobs: [
+          {
+            x: [
+              { t: 2.35, value: 220 },
+              { t: 3.1, value: 1080, easing: "easeInOutCubic" }
+            ],
+            y: 360,
+            radiusX: 460,
+            radiusY: 220,
+            angle: -18,
+            color: "#FFD23F",
+            opacity: 0.6,
+            emissive: 0.7
+          },
+          {
+            x: [
+              { t: 2.35, value: 420 },
+              { t: 3.1, value: 1200, easing: "easeInOutCubic" }
+            ],
+            y: 340,
+            radiusX: 380,
+            radiusY: 200,
+            angle: -14,
+            color: "#D3336A",
+            opacity: 0.5,
+            emissive: 0.6
+          }
+        ]
+      },
+      // === BEAT 2 (2.65s - 9.2s): 2.5D Apple Bento Grid with Live Rack-Focus ===
       {
         id: "bento-title",
         type: "text",
@@ -51523,6 +58110,7 @@ function createLaunchReelScene() {
         to: 9.2,
         x: 72,
         y: 48,
+        motionBlur: 0.4,
         text: "Engineered for 120 fps motion",
         fontSize: 28,
         fontWeight: 700,
@@ -51556,88 +58144,101 @@ function createLaunchReelScene() {
           { t: 9.2, value: 0 }
         ]
       },
-      // Card 1 (Top-left): Dark Anchor Card — 120 fps & Ring
+      // Card 1 (Top-left): 2.5D Dark Anchor Card — 120 fps & Ring
       {
-        id: "card-fps",
-        type: "card",
+        id: "card-fps-group",
+        type: "group",
         from: 2.75,
         to: 9.2,
         x: 72,
         y: springTo(2.75, 146, 106, { easing: "springSnappy" }),
-        width: 520,
-        height: 276,
-        radius: 22,
-        fill: "#18181B",
-        shadow: { color: "rgba(15, 23, 42, 0.16)", blur: 36, offsetY: 16 },
+        z: [
+          { t: 5.6, value: 0 },
+          { t: 6.25, value: 65, easing: "spring" },
+          { t: 7.15, value: 65 },
+          { t: 7.85, value: 0, easing: "springGentle" }
+        ],
+        rotateX: [
+          { t: 5.6, value: 0 },
+          { t: 6.25, value: 2.5, easing: "spring" },
+          { t: 7.15, value: 2.5 },
+          { t: 7.85, value: 0, easing: "springGentle" }
+        ],
+        motionBlur: 0.48,
         opacity: [
           { t: 2.75, value: 0 },
           { t: 3, value: 1 },
           { t: 8.85, value: 1 },
           { t: 9.2, value: 0 }
-        ]
-      },
-      {
-        id: "card-fps-label",
-        type: "text",
-        from: 2.9,
-        to: 9.2,
-        x: 106,
-        y: 138,
-        text: "DETERMINISTIC FRAME CLOCK",
-        fontSize: 12,
-        fontWeight: 700,
-        fontFamily: "mono",
-        color: "#A1A1AA",
-        letterSpacing: 1.1,
-        opacity: [
-          { t: 2.9, value: 0 },
-          { t: 3.15, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
-        ]
-      },
-      {
-        id: "card-fps-num",
-        type: "counter",
-        from: 2.9,
-        to: 9.2,
-        x: 104,
-        y: 168,
-        value: [
-          { t: 2.95, value: 0 },
-          { t: 3.85, value: 120, easing: "easeOutExpo" }
         ],
-        suffix: " fps",
-        fontSize: 82,
-        fontWeight: 800,
-        color: "#FFFFFF",
-        letterSpacing: -3.2,
-        opacity: [
-          { t: 2.9, value: 0 },
-          { t: 3.1, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
+        children: [
+          {
+            id: "card-fps",
+            type: "card",
+            x: 0,
+            y: 0,
+            width: 520,
+            height: 276,
+            radius: 22,
+            fill: "#18181B",
+            shadow: { color: "rgba(15, 23, 42, 0.16)", blur: 36, offsetY: 16 }
+          },
+          {
+            id: "card-fps-label",
+            type: "text",
+            from: 2.9,
+            x: 34,
+            y: 32,
+            text: "DETERMINISTIC FRAME CLOCK",
+            fontSize: 12,
+            fontWeight: 700,
+            fontFamily: "mono",
+            color: "#A1A1AA",
+            letterSpacing: 1.1,
+            opacity: [
+              { t: 2.9, value: 0 },
+              { t: 3.15, value: 1 }
+            ]
+          },
+          {
+            id: "card-fps-num",
+            type: "counter",
+            from: 2.9,
+            x: 32,
+            y: 62,
+            value: [
+              { t: 2.95, value: 0 },
+              { t: 3.85, value: 120, easing: "easeOutExpo" }
+            ],
+            suffix: " fps",
+            fontSize: 82,
+            fontWeight: 800,
+            color: "#FFFFFF",
+            letterSpacing: -3.2,
+            opacity: [
+              { t: 2.9, value: 0 },
+              { t: 3.1, value: 1 }
+            ]
+          },
+          {
+            id: "card-fps-sub",
+            type: "text",
+            from: 3.05,
+            x: 34,
+            y: 168,
+            text: "Hardware H.264 encode in browser.\nZero dropped frames. Zero FFmpeg heat.",
+            fontSize: 16,
+            fontWeight: 500,
+            color: "#A1A1AA",
+            lineHeight: 1.45,
+            opacity: [
+              { t: 3.05, value: 0 },
+              { t: 3.3, value: 1 }
+            ]
+          }
         ]
       },
-      {
-        id: "card-fps-sub",
-        type: "text",
-        from: 3.05,
-        to: 9.2,
-        x: 106,
-        y: 274,
-        text: "Hardware H.264 encode in browser.\nZero dropped frames. Zero FFmpeg heat.",
-        fontSize: 16,
-        fontWeight: 500,
-        color: "#A1A1AA",
-        lineHeight: 1.45,
-        opacity: [
-          { t: 3.05, value: 0 },
-          { t: 3.3, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
-        ]
-      },
+      // HDR Emissive GPU progress ring synced in 2.5D to Card 1
       {
         id: "card-fps-ring",
         type: "progressRing",
@@ -51645,6 +58246,13 @@ function createLaunchReelScene() {
         to: 9.2,
         x: 512,
         y: 214,
+        z: [
+          { t: 5.6, value: 0 },
+          { t: 6.25, value: 65, easing: "spring" },
+          { t: 7.15, value: 65 },
+          { t: 7.85, value: 0, easing: "springGentle" }
+        ],
+        emissive: 0.75,
         radius: 44,
         thickness: 9,
         color: "#FFD23F",
@@ -51662,299 +58270,308 @@ function createLaunchReelScene() {
           { t: 9.2, value: 0 }
         ]
       },
-      // Card 2 (Top-right): White Card — Export Time Comparison
+      // Card 2 (Top-right): 2.5D White Card — Export Time Comparison
       {
-        id: "card-bench",
-        type: "card",
+        id: "card-bench-group",
+        type: "group",
         from: 2.83,
         to: 9.2,
         x: 612,
         y: springTo(2.83, 146, 106, { easing: "springSnappy" }),
-        width: 596,
-        height: 276,
-        radius: 22,
-        fill: "#FFFFFF",
-        stroke: "#E4E4E7",
-        shadow: { color: "rgba(15, 23, 42, 0.06)", blur: 24, offsetY: 10 },
+        z: [
+          { t: 3.9, value: 0 },
+          { t: 4.55, value: 65, easing: "springGentle" },
+          { t: 5.55, value: 65 },
+          { t: 6.25, value: 0, easing: "spring" }
+        ],
+        rotateY: [
+          { t: 3.9, value: 0 },
+          { t: 4.55, value: -4, easing: "springGentle" },
+          { t: 5.55, value: -4 },
+          { t: 6.25, value: 0, easing: "spring" }
+        ],
+        motionBlur: 0.48,
         opacity: [
           { t: 2.83, value: 0 },
           { t: 3.08, value: 1 },
           { t: 8.85, value: 1 },
           { t: 9.2, value: 0 }
-        ]
-      },
-      {
-        id: "card-bench-title",
-        type: "text",
-        from: 2.95,
-        to: 9.2,
-        x: 644,
-        y: 134,
-        text: "10s 1080p @ 60fps render time (lower is faster)",
-        fontSize: 16,
-        fontWeight: 700,
-        color: "#18181B",
-        opacity: [
-          { t: 2.95, value: 0 },
-          { t: 3.2, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
-        ]
-      },
-      {
-        id: "card-bench-bars",
-        type: "barChart",
-        from: 3.2,
-        to: 9.2,
-        x: 644,
-        y: 176,
-        width: 530,
-        height: 180,
-        barHeight: 16,
-        gap: 24,
-        stagger: 0.14,
-        labelColor: "#27272A",
-        trackColor: "#F1F1F4",
-        bars: [
-          { label: "Headless DOM + FFmpeg CPU", value: 24, max: 25, color: "#D4D4D8", valueLabel: "24.0s" },
-          { label: "Realtime Tab Capture + x264", value: 16.5, max: 25, color: "#A1A1AA", valueLabel: "16.5s" },
-          { label: "bebou-motion (WebGPU + WebCodecs)", value: 1.6, max: 25, color: "#D3336A", valueLabel: "1.6s \xB7 15\xD7" }
         ],
-        opacity: [
-          { t: 3.2, value: 0 },
-          { t: 3.4, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
+        children: [
+          {
+            id: "card-bench",
+            type: "card",
+            x: 0,
+            y: 0,
+            width: 596,
+            height: 276,
+            radius: 22,
+            fill: "#FFFFFF",
+            stroke: "#E4E4E7",
+            shadow: { color: "rgba(15, 23, 42, 0.06)", blur: 24, offsetY: 10 }
+          },
+          {
+            id: "card-bench-title",
+            type: "text",
+            from: 2.95,
+            x: 32,
+            y: 28,
+            text: "10s 1080p @ 60fps render time (lower is faster)",
+            fontSize: 16,
+            fontWeight: 700,
+            color: "#18181B",
+            opacity: [
+              { t: 2.95, value: 0 },
+              { t: 3.2, value: 1 }
+            ]
+          },
+          {
+            id: "card-bench-bars",
+            type: "barChart",
+            from: 3.2,
+            x: 32,
+            y: 70,
+            width: 530,
+            height: 180,
+            barHeight: 16,
+            gap: 24,
+            stagger: 0.14,
+            labelColor: "#27272A",
+            trackColor: "#F1F1F4",
+            bars: [
+              { label: "Headless DOM + FFmpeg CPU", value: 24, max: 25, color: "#D4D4D8", valueLabel: "24.0s" },
+              { label: "Realtime Tab Capture + x264", value: 16.5, max: 25, color: "#A1A1AA", valueLabel: "16.5s" },
+              { label: "bebou-motion (WebGPU + WebCodecs)", value: 1.6, max: 25, color: "#D3336A", valueLabel: "1.6s \xB7 15\xD7" }
+            ],
+            opacity: [
+              { t: 3.2, value: 0 },
+              { t: 3.4, value: 1 }
+            ]
+          }
         ]
       },
       // Card 3 (Bottom-left): White Card — Analytical Spring Curve
       {
-        id: "card-spring",
-        type: "card",
+        id: "card-spring-group",
+        type: "group",
         from: 2.91,
         to: 9.2,
         x: 72,
         y: springTo(2.91, 442, 402, { easing: "springSnappy" }),
-        width: 680,
-        height: 256,
-        radius: 22,
-        fill: "#FFFFFF",
-        stroke: "#E4E4E7",
-        shadow: { color: "rgba(15, 23, 42, 0.06)", blur: 24, offsetY: 10 },
+        motionBlur: 0.45,
         opacity: [
           { t: 2.91, value: 0 },
           { t: 3.16, value: 1 },
           { t: 8.85, value: 1 },
           { t: 9.2, value: 0 }
-        ]
-      },
-      {
-        id: "card-spring-title",
-        type: "text",
-        from: 3.05,
-        to: 9.2,
-        x: 104,
-        y: 430,
-        text: "Analytical spring physics & shutter motion blur",
-        fontSize: 16,
-        fontWeight: 700,
-        color: "#18181B",
-        opacity: [
-          { t: 3.05, value: 0 },
-          { t: 3.3, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
-        ]
-      },
-      {
-        id: "card-spring-curve",
-        type: "sparkline",
-        from: 3.2,
-        to: 9.2,
-        x: 104,
-        y: 472,
-        width: 616,
-        height: 152,
-        values: [
-          0,
-          0.08,
-          0.28,
-          0.56,
-          0.84,
-          1.06,
-          1.16,
-          1.14,
-          1.07,
-          1,
-          0.96,
-          0.97,
-          0.99,
-          1.01,
-          1.01,
-          1,
-          1,
-          1,
-          1,
-          1
         ],
-        stroke: "#D3336A",
-        strokeWidth: 3.5,
-        fillTop: "rgba(211, 51, 106, 0.16)",
-        fillBottom: "rgba(211, 51, 106, 0)",
-        gridLines: 3,
-        gridColor: "#EBEBF0",
-        draw: [
-          { t: 3.25, value: 0 },
-          { t: 4.5, value: 1, easing: "easeOutCubic" }
-        ],
-        opacity: [
-          { t: 3.2, value: 0 },
-          { t: 3.4, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
+        children: [
+          {
+            id: "card-spring",
+            type: "card",
+            x: 0,
+            y: 0,
+            width: 680,
+            height: 256,
+            radius: 22,
+            fill: "#FFFFFF",
+            stroke: "#E4E4E7",
+            shadow: { color: "rgba(15, 23, 42, 0.06)", blur: 24, offsetY: 10 }
+          },
+          {
+            id: "card-spring-title",
+            type: "text",
+            from: 3.05,
+            x: 32,
+            y: 28,
+            text: "Analytical spring physics & shutter motion blur",
+            fontSize: 16,
+            fontWeight: 700,
+            color: "#18181B",
+            opacity: [
+              { t: 3.05, value: 0 },
+              { t: 3.3, value: 1 }
+            ]
+          },
+          {
+            id: "card-spring-curve",
+            type: "sparkline",
+            from: 3.2,
+            x: 32,
+            y: 70,
+            width: 616,
+            height: 152,
+            values: [
+              0,
+              0.08,
+              0.28,
+              0.56,
+              0.84,
+              1.06,
+              1.16,
+              1.14,
+              1.07,
+              1,
+              0.96,
+              0.97,
+              0.99,
+              1.01,
+              1.01,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            stroke: "#D3336A",
+            strokeWidth: 3.5,
+            fillTop: "rgba(211, 51, 106, 0.16)",
+            fillBottom: "rgba(211, 51, 106, 0)",
+            gridLines: 3,
+            gridColor: "#EBEBF0",
+            draw: [
+              { t: 3.25, value: 0 },
+              { t: 4.5, value: 1, easing: "easeOutCubic" }
+            ],
+            opacity: [
+              { t: 3.2, value: 0 },
+              { t: 3.4, value: 1 }
+            ]
+          }
         ]
       },
-      // Card 4 (Bottom-right): Neutral Gray Card — Export CTA clicked by cursor
+      // Card 4 (Bottom-right): Export CTA clicked by cursor
       {
-        id: "card-cta",
-        type: "card",
+        id: "card-cta-group",
+        type: "group",
         from: 2.99,
         to: 9.2,
         x: 772,
         y: springTo(2.99, 442, 402, { easing: "springSnappy" }),
-        width: 436,
-        height: 256,
-        radius: 22,
-        fill: "#FFFFFF",
-        stroke: "#E4E4E7",
-        shadow: { color: "rgba(15, 23, 42, 0.06)", blur: 24, offsetY: 10 },
+        motionBlur: 0.45,
         opacity: [
           { t: 2.99, value: 0 },
           { t: 3.24, value: 1 },
           { t: 8.85, value: 1 },
           { t: 9.2, value: 0 }
-        ]
-      },
-      {
-        id: "card-cta-title",
-        type: "text",
-        from: 3.15,
-        to: 9.2,
-        x: 804,
-        y: 432,
-        text: "One click or one CLI call",
-        fontSize: 18,
-        fontWeight: 700,
-        color: "#18181B",
-        opacity: [
-          { t: 3.15, value: 0 },
-          { t: 3.4, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
-        ]
-      },
-      {
-        id: "card-cta-cmd",
-        type: "badge",
-        from: 3.25,
-        to: 9.2,
-        x: 804,
-        y: 472,
-        text: "bebou-motion render scene.json",
-        fill: "#F5F5F7",
-        color: "#27272A",
-        stroke: "#E4E4E7",
-        fontSize: 13,
-        fontWeight: 600,
-        radius: 10,
-        opacity: [
-          { t: 3.25, value: 0 },
-          { t: 3.5, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
-        ]
-      },
-      // Sun-yellow Export button (Bebou primary action)
-      {
-        id: "export-btn",
-        type: "card",
-        from: 3.3,
-        to: 9.2,
-        x: 804,
-        y: 534,
-        width: 220,
-        height: 52,
-        radius: 14,
-        fill: "#FFD23F",
-        shadow: { color: "rgba(247, 162, 27, 0.25)", blur: 16, offsetY: 6 },
-        scale: [
-          { t: 8.18, value: 1 },
-          { t: 8.26, value: 0.95, easing: "easeOutCubic" },
-          { t: 8.42, value: 1, easing: "springSnappy" }
         ],
-        opacity: [
-          { t: 3.3, value: 0 },
-          { t: 3.55, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
-        ]
-      },
-      {
-        id: "export-btn-txt",
-        type: "text",
-        from: 3.3,
-        to: 9.2,
-        x: 914,
-        y: 551,
-        text: "Export MP4",
-        fontSize: 16,
-        fontWeight: 700,
-        color: "#2B1A10",
-        align: "center",
-        opacity: [
-          { t: 3.3, value: 0 },
-          { t: 3.55, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
-        ]
-      },
-      {
-        id: "exported-pill",
-        type: "badge",
-        from: 8.3,
-        to: 9.2,
-        x: 1040,
-        y: 544,
-        text: "1.4s \xB7 2.1 MB",
-        fill: "#ECFDF5",
-        color: "#17754A",
-        stroke: "#A7F3D0",
-        dotColor: "#17754A",
-        opacity: [
-          { t: 8.3, value: 0 },
-          { t: 8.5, value: 1, easing: "springSnappy" },
-          { t: 8.9, value: 1 },
-          { t: 9.2, value: 0 }
-        ]
-      },
-      {
-        id: "cta-keycap",
-        type: "keycap",
-        from: 3.4,
-        to: 9.2,
-        x: 804,
-        y: 604,
-        keys: ["\u2318", "E"],
-        pressed: [
-          { t: 8.15, value: 0 },
-          { t: 8.24, value: 1, easing: "easeOutCubic" },
-          { t: 8.42, value: 0, easing: "springSnappy" }
-        ],
-        opacity: [
-          { t: 3.4, value: 0 },
-          { t: 3.65, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
+        children: [
+          {
+            id: "card-cta",
+            type: "card",
+            x: 0,
+            y: 0,
+            width: 436,
+            height: 256,
+            radius: 22,
+            fill: "#FFFFFF",
+            stroke: "#E4E4E7",
+            shadow: { color: "rgba(15, 23, 42, 0.06)", blur: 24, offsetY: 10 }
+          },
+          {
+            id: "card-cta-title",
+            type: "text",
+            from: 3.15,
+            x: 32,
+            y: 30,
+            text: "One click or one CLI call",
+            fontSize: 18,
+            fontWeight: 700,
+            color: "#18181B",
+            opacity: [
+              { t: 3.15, value: 0 },
+              { t: 3.4, value: 1 }
+            ]
+          },
+          {
+            id: "card-cta-cmd",
+            type: "badge",
+            from: 3.25,
+            x: 32,
+            y: 70,
+            text: "bebou-motion render scene.toml",
+            fill: "#F5F5F7",
+            color: "#27272A",
+            stroke: "#E4E4E7",
+            fontSize: 13,
+            fontWeight: 600,
+            radius: 10,
+            opacity: [
+              { t: 3.25, value: 0 },
+              { t: 3.5, value: 1 }
+            ]
+          },
+          // Sun-yellow Export button (Bebou primary action)
+          {
+            id: "export-btn",
+            type: "card",
+            from: 3.3,
+            x: 32,
+            y: 132,
+            width: 220,
+            height: 52,
+            radius: 14,
+            fill: "#FFD23F",
+            shadow: { color: "rgba(247, 162, 27, 0.25)", blur: 16, offsetY: 6 },
+            scale: [
+              { t: 8.18, value: 1 },
+              { t: 8.26, value: 0.95, easing: "easeOutCubic" },
+              { t: 8.42, value: 1, easing: "springSnappy" }
+            ],
+            opacity: [
+              { t: 3.3, value: 0 },
+              { t: 3.55, value: 1 }
+            ]
+          },
+          {
+            id: "export-btn-txt",
+            type: "text",
+            from: 3.3,
+            x: 142,
+            y: 149,
+            text: "Export MP4",
+            fontSize: 16,
+            fontWeight: 700,
+            color: "#2B1A10",
+            align: "center",
+            opacity: [
+              { t: 3.3, value: 0 },
+              { t: 3.55, value: 1 }
+            ]
+          },
+          {
+            id: "exported-pill",
+            type: "badge",
+            from: 8.3,
+            x: 268,
+            y: 142,
+            text: "1.4s \xB7 2.1 MB",
+            fill: "#ECFDF5",
+            color: "#17754A",
+            stroke: "#A7F3D0",
+            dotColor: "#17754A",
+            opacity: [
+              { t: 8.3, value: 0 },
+              { t: 8.5, value: 1, easing: "springSnappy" }
+            ]
+          },
+          {
+            id: "cta-keycap",
+            type: "keycap",
+            from: 3.4,
+            x: 32,
+            y: 202,
+            keys: ["\u2318", "E"],
+            pressed: [
+              { t: 8.15, value: 0 },
+              { t: 8.24, value: 1, easing: "easeOutCubic" },
+              { t: 8.42, value: 0, easing: "springSnappy" }
+            ],
+            opacity: [
+              { t: 3.4, value: 0 },
+              { t: 3.65, value: 1 }
+            ]
+          }
         ]
       },
       // Synthetic cursor glides in to click Export MP4
@@ -51979,39 +58596,61 @@ function createLaunchReelScene() {
           { t: 9.15, value: 0 }
         ]
       },
-      // === BEAT 3 (9.2s - 11.0s): Crisp Outro Payoff ===
+      // === BEAT 3 (9.2s - 11.0s): 2.5D HDR Outro Payoff over Curl-FBM Aurora ===
       {
-        id: "outro-card",
-        type: "card",
+        id: "outro-group",
+        type: "group",
         from: 9.2,
         to: 11,
         x: 240,
         y: springTo(9.2, 236, 200, { easing: "springSnappy" }),
-        width: 800,
-        height: 320,
-        radius: 28,
-        fill: "#18181B",
-        shadow: { color: "rgba(15, 23, 42, 0.22)", blur: 48, offsetY: 20 },
+        z: [
+          { t: 9.2, value: 140 },
+          { t: 9.75, value: 60, easing: "springGentle" }
+        ],
+        rotateX: [
+          { t: 9.2, value: 7 },
+          { t: 9.8, value: 0, easing: "springGentle" }
+        ],
+        rotateY: [
+          { t: 9.2, value: -8 },
+          { t: 9.9, value: 0, easing: "springGentle" }
+        ],
+        motionBlur: 0.5,
         opacity: [
           { t: 9.2, value: 0 },
           { t: 9.48, value: 1 }
+        ],
+        children: [
+          {
+            id: "outro-card",
+            type: "card",
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 320,
+            radius: 28,
+            fill: "#18181B",
+            stroke: "#2E2E36",
+            strokeWidth: 1.5,
+            shadow: { color: "rgba(0, 0, 0, 0.45)", blur: 48, offsetY: 20 }
+          },
+          {
+            id: "outro-title",
+            type: "text",
+            from: 9.3,
+            x: 400,
+            y: 82,
+            text: "motion.bebou.app",
+            fontSize: 64,
+            fontWeight: 800,
+            color: "#FFFFFF",
+            align: "center",
+            letterSpacing: -2.2,
+            stagger: "char",
+            staggerDelay: 0.022
+          }
         ]
-      },
-      {
-        id: "outro-title",
-        type: "text",
-        from: 9.3,
-        to: 11,
-        x: 640,
-        y: 282,
-        text: "motion.bebou.app",
-        fontSize: 64,
-        fontWeight: 800,
-        color: "#FFFFFF",
-        align: "center",
-        letterSpacing: -2.2,
-        stagger: "char",
-        staggerDelay: 0.022
       },
       {
         id: "outro-sub",
@@ -52020,7 +58659,9 @@ function createLaunchReelScene() {
         to: 11,
         x: 640,
         y: 374,
-        text: "Open-source engine \xB7 github.com/PPACI/bebou-motion",
+        z: 60,
+        emissive: 0.65,
+        text: "Open-source v1.0 HDR engine \xB7 github.com/PPACI/bebou-motion",
         fontSize: 19,
         fontWeight: 500,
         fontFamily: "mono",
@@ -52330,44 +58971,124 @@ function createCommandCenterScene() {
   return {
     id: "command-center",
     title: "SaaS Command Center (HTML/CSS)",
-    description: "Complex multi-pane HTML/CSS Grid app UI + live Canvas telemetry + \u2318K Command Palette + WebGPU blur.",
+    description: "Multi-pane HTML/CSS Grid app UI in 2.5D depth space with Curl-FBM studio backdrop, HDR emissive telemetry, animated rack-focus DoF, and GPU velocity transitions.",
     width: 1280,
     height: 720,
     fps: 60,
     duration: 12,
-    background: "#F5F5F7",
+    background: "#0D0E14",
     shutterAngle: 190,
-    shader: { preset: "studio" },
+    shader: {
+      preset: "studio",
+      hdr: true,
+      toneMap: "agx",
+      bloom: 0.24,
+      bloomThreshold: 0.94,
+      bloomRadius: 1.15
+    },
     camera: [
-      { t: 0, x: 640, y: 360, zoom: 1.04, tiltX: 4, tiltY: -6, focusBlur: 0.25 },
-      { t: 1.2, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, easing: "springGentle" },
-      { t: 2.15, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0 },
+      { t: 0, x: 640, y: 360, zoom: 1.04, tiltX: 4, tiltY: -6, focusBlur: 0.25, focusDistance: 0, aperture: 0 },
+      { t: 1.2, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, focusDistance: 0, aperture: 0, easing: "springGentle" },
+      { t: 2.15, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusDistance: 0, aperture: 0 },
       // Zoom into the eu-west-3 table row & Promote button
-      { t: 2.85, x: 660, y: 420, zoom: 1.44, easing: "springGentle" },
-      { t: 3.7, x: 640, y: 350, zoom: 1.24, easing: "springGentle" },
-      { t: 5.55, x: 640, y: 350, zoom: 1.24 },
-      // Pan across to the right-side dark live telemetry inspector
-      { t: 6.3, x: 1030, y: 280, zoom: 1.48, easing: "spring" },
-      { t: 8.75, x: 1030, y: 280, zoom: 1.48 },
+      { t: 2.85, x: 660, y: 420, zoom: 1.44, focusDistance: 0, aperture: 0.25, easing: "springGentle" },
+      // Rack-focus cleanly onto the 2.5D floating Command Palette (z=155) while workspace recedes (z=-45)
+      { t: 3.7, x: 640, y: 350, zoom: 1.24, focusDistance: 155, aperture: 0.72, easing: "springGentle" },
+      { t: 5.2, x: 640, y: 350, zoom: 1.24, focusDistance: 155, aperture: 0.72 },
+      { t: 5.55, x: 640, y: 350, zoom: 1.24, focusDistance: 0, aperture: 0.25, easing: "easeOutCubic" },
+      // Pan across to the right-side dark HDR live telemetry inspector
+      { t: 6.3, x: 1030, y: 280, zoom: 1.48, focusDistance: 0, aperture: 0.35, easing: "spring" },
+      { t: 8.75, x: 1030, y: 280, zoom: 1.48, focusDistance: 0, aperture: 0.35 },
       // Pull back to full settled multi-pane app
-      { t: 9.55, x: 640, y: 360, zoom: 1, easing: "springGentle" },
-      { t: 12, x: 640, y: 360, zoom: 1 }
+      { t: 9.55, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" },
+      { t: 12, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0 }
     ],
     layers: [
+      // Subtle dark studio Curl-FBM + light-leak backdrop behind the 2.5D SaaS shell
+      {
+        id: "cmd-curl-backdrop",
+        type: "gradient",
+        kind: "shader",
+        width: 1280,
+        height: 720,
+        baseColor: "#0D0E14",
+        blobBlend: "screen",
+        auroraNoise: 0.22,
+        auroraStyle: "curl",
+        auroraScale: 0.9,
+        auroraSpeed: 0.28,
+        lightLeakStreak: 0.36,
+        blobs: [
+          {
+            x: 240,
+            y: 180,
+            radiusX: 540,
+            radiusY: 300,
+            angle: -16,
+            color: "#2563EB",
+            opacity: 0.22,
+            emissive: 0.35,
+            driftX: 24,
+            speed: 0.35
+          },
+          {
+            x: 1040,
+            y: 540,
+            radiusX: 540,
+            radiusY: 280,
+            angle: 14,
+            color: "#FFD23F",
+            opacity: 0.16,
+            emissive: 0.3,
+            driftX: -20,
+            speed: 0.3
+          },
+          {
+            x: 980,
+            y: 180,
+            radiusX: 440,
+            radiusY: 240,
+            angle: -10,
+            color: "#17754A",
+            opacity: 0.18,
+            emissive: 0.35,
+            driftY: 16,
+            speed: 0.32
+          }
+        ]
+      },
       {
         id: "bg-grid",
         type: "grid",
+        z: -120,
         spacing: 28,
-        color: "#E2E2E8",
+        color: "#1D1F2B",
         variant: "dots",
         dotRadius: 1.15
       },
-      // Workspace group: HTML/CSS multi-pane UI + overlaid live Canvas telemetry
+      // Workspace group: 2.5D HTML/CSS multi-pane UI receding smoothly during Command Palette focus
       {
         id: "workspace-group",
         type: "group",
         x: 56,
         y: springTo(0.05, 76, 46, { easing: "springGentle" }),
+        z: [
+          { t: 0, value: -30 },
+          { t: 1.15, value: 0, easing: "springGentle" },
+          { t: 3.5, value: 0 },
+          { t: 3.85, value: -45, easing: "springGentle" },
+          { t: 5.15, value: -45 },
+          { t: 5.55, value: 0, easing: "springGentle" }
+        ],
+        rotateX: [
+          { t: 0, value: 4.5 },
+          { t: 1.15, value: 0, easing: "springGentle" }
+        ],
+        rotateY: [
+          { t: 0, value: -6.5 },
+          { t: 1.15, value: 0, easing: "springGentle" }
+        ],
+        motionBlur: 0.45,
         opacity: springTo(0.05, 0, 1, { duration: 0.4 }),
         children: [
           // Before promotion (0.0s - 5.2s)
@@ -52381,7 +59102,7 @@ function createCommandCenterScene() {
             radius: 18,
             css: SHARED_CSS,
             html: buildWorkspaceHtml(false),
-            shadow: { color: "rgba(15, 23, 42, 0.14)", blur: 42, offsetY: 18 }
+            shadow: { color: "rgba(0, 0, 0, 0.42)", blur: 48, offsetY: 20 }
           },
           // After promotion (5.2s - 12.0s): eu-west-3 flips to 100% Live!
           {
@@ -52394,7 +59115,7 @@ function createCommandCenterScene() {
             radius: 18,
             css: SHARED_CSS,
             html: buildWorkspaceHtml(true),
-            shadow: { color: "rgba(15, 23, 42, 0.14)", blur: 42, offsetY: 18 }
+            shadow: { color: "rgba(0, 0, 0, 0.42)", blur: 48, offsetY: 20 }
           },
           // Live high-FPS rolling counter overlaid seamlessly inside the dark Inspector card
           {
@@ -52415,12 +59136,46 @@ function createCommandCenterScene() {
             fontWeight: 800,
             color: "#FFFFFF",
             letterSpacing: -1.4
+          }
+        ]
+      },
+      // HDR Emissive Live Edge Latency sparkline & status pulse synced in 2.5D to the dark Inspector card
+      {
+        id: "ins-telemetry-hdr",
+        type: "group",
+        from: 0.5,
+        x: 56,
+        y: 46,
+        z: [
+          { t: 0.5, value: 0 },
+          { t: 3.5, value: 0 },
+          { t: 3.85, value: -45, easing: "springGentle" },
+          { t: 5.15, value: -45 },
+          { t: 5.55, value: 0, easing: "springGentle" }
+        ],
+        emissive: 1.05,
+        children: [
+          {
+            id: "ins-live-pulse",
+            type: "circle",
+            x: 1126,
+            y: 80,
+            radius: [
+              { t: 0.5, value: 4.2 },
+              { t: 2, value: 5.4, easing: "easeInOutSine" },
+              { t: 3.5, value: 4.2, easing: "easeInOutSine" },
+              { t: 5.3, value: 6.2, easing: "springSnappy" },
+              { t: 7.5, value: 4.8, easing: "easeInOutSine" },
+              { t: 9.5, value: 5.6, easing: "easeInOutSine" },
+              { t: 12, value: 4.5, easing: "easeInOutSine" }
+            ],
+            fill: "#22C55E",
+            glow: 10,
+            glowColor: "#22C55E"
           },
-          // Live high-FPS Canvas sparkline inside the dark Inspector card
           {
             id: "ins-sparkline",
             type: "sparkline",
-            from: 0.5,
             x: 906,
             y: 164,
             width: 230,
@@ -52441,7 +59196,7 @@ function createCommandCenterScene() {
           }
         ]
       },
-      // Command Palette modal (HTML/CSS) popping over the workspace
+      // Command Palette modal (HTML/CSS) floating in true 2.5D foreground depth (z=155)
       {
         id: "cmd-modal",
         type: "html",
@@ -52449,12 +59204,24 @@ function createCommandCenterScene() {
         to: 5.35,
         x: 380,
         y: springTo(3.55, 224, 240, { easing: "springSnappy" }),
+        z: [
+          { t: 3.55, value: 90 },
+          { t: 3.85, value: 155, easing: "springSnappy" },
+          { t: 5.15, value: 155 },
+          { t: 5.35, value: 110, easing: "easeOutCubic" }
+        ],
+        rotateX: [
+          { t: 3.55, value: 8 },
+          { t: 3.9, value: 0, easing: "springSnappy" }
+        ],
+        emissive: 0.14,
+        motionBlur: 0.55,
         width: 520,
         height: 196,
         radius: 16,
         css: CMD_PALETTE_CSS,
         html: CMD_PALETTE_HTML,
-        shadow: { color: "rgba(0, 0, 0, 0.36)", blur: 48, offsetY: 22 },
+        shadow: { color: "rgba(0, 0, 0, 0.45)", blur: 48, offsetY: 22 },
         scale: [
           { t: 3.55, value: 0.93 },
           { t: 3.85, value: 1, easing: "springSnappy" },
@@ -52608,19 +59375,19 @@ function buildStudioHtml(cinemaActive) {
   return `
 <div class="wrap">
   <div class="hdr">
-    <div class="brand"><span class="dot-badge"></span><span>WebGPU Optical Pipeline \xB7 v0.3</span></div>
+    <div class="brand"><span class="dot-badge"></span><span>WebGPU Optical Pipeline \xB7 v1.0</span></div>
     <div class="chips">
-      <span class="chip ${cinemaActive ? "" : "active"}">Studio</span>
-      <span class="chip ${cinemaActive ? "sun" : ""}">Cinema \xB7 3D</span>
-      <span class="chip">WGSL 25-tap IGN</span>
+      <span class="chip ${cinemaActive ? "" : "active"}">HDR \xB7 AgX</span>
+      <span class="chip ${cinemaActive ? "sun" : ""}">Cinema \xB7 2.5D</span>
+      <span class="chip">Dual-Kawase</span>
     </div>
   </div>
 
   <div class="dark-hero">
     <div>
-      <div class="kicker">Single-Pass WGSL Optical Rig</div>
-      <div class="hero-h">3D Tilt. Real Blur.<br/>150+ fps Export.</div>
-      <div class="hero-p">Ray-plane perspective homography, 2-tier analytical shadows, Vogel disk bokeh, and IGN shutter blur.</div>
+      <div class="kicker">Linear rgba16float HDR Pipeline</div>
+      <div class="hero-h">2.5D Depth. HDR.<br/>150+ fps Export.</div>
+      <div class="hero-p">Dual-Kawase bloom, AgX highlight rolloff, Curl-FBM studio lighting, and focal-plane DoF.</div>
     </div>
     <div class="stat-row">
       <div class="stat-box"><div class="stat-k">GPU Frame Time</div></div>
@@ -52633,19 +59400,19 @@ function buildStudioHtml(cinemaActive) {
       <div class="op-title">Active WGSL Stages</div>
       <div class="op-list">
         <div class="op-item">
-          <div><div class="op-name">Shutter Motion Blur</div><div class="op-desc">Interleaved Gradient Noise jitter</div></div>
-          <span class="op-val">25 taps</span>
+          <div><div class="op-name">Dual-Kawase Bloom + AgX</div><div class="op-desc">5-level linear HDR highlight rolloff</div></div>
+          <span class="op-val">rgba16f</span>
         </div>
         <div class="op-item">
-          <div><div class="op-name">3D Perspective &amp; Floor Shadow</div><div class="op-desc">Analytic SDF 2-tier occlusion</div></div>
-          <span class="op-val pink">${cinemaActive ? "3D Tilt On" : "Inertial"}</span>
+          <div><div class="op-name">2.5D Quads &amp; Focal-Plane DoF</div><div class="op-desc">Per-pixel Z bokeh &amp; velocity blur</div></div>
+          <span class="op-val pink">${cinemaActive ? "Rack Focus" : "32-tap"}</span>
         </div>
         <div class="op-item">
-          <div><div class="op-name">Vogel Disk Depth-of-Field</div><div class="op-desc">Rack focus &amp; zoom edge bokeh</div></div>
-          <span class="op-val">16 taps</span>
+          <div><div class="op-name">Curl-FBM Studio Lighting</div><div class="op-desc">Divergence-free light-leak streaks</div></div>
+          <span class="op-val">3-octave</span>
         </div>
         <div class="op-item">
-          <div><div class="op-name">Anti-Banding + Micro-Clarity</div><div class="op-desc">Perceptual IGN dither + unsharp</div></div>
+          <div><div class="op-name">Shutter Motion Blur + Clarity</div><div class="op-desc">25-tap IGN jitter + blurMask edges</div></div>
           <span class="op-val">Active</span>
         </div>
       </div>
@@ -52669,8 +59436,8 @@ function buildStudioHtml(cinemaActive) {
 function createWebgpuCinemaScene() {
   return {
     id: "webgpu-cinema",
-    title: "WebGPU Cinema Optics (v0.3)",
-    description: "3D perspective stage with analytical shadows, rack-focus DoF, 25-tap IGN whip-pan blur, and tactile cursor.",
+    title: "WebGPU Cinema Optics (v1.0)",
+    description: "HDR Dual-Kawase bloom + AgX, Curl-FBM studio lighting, 2.5D Z-depth cards with live rack-focus DoF, blurMask, and GPU velocity motion blur.",
     width: 1280,
     height: 720,
     fps: 60,
@@ -52679,6 +59446,11 @@ function createWebgpuCinemaScene() {
     shutterAngle: 200,
     shader: {
       preset: "cinema",
+      hdr: true,
+      toneMap: "agx",
+      bloom: 0.24,
+      bloomThreshold: 0.96,
+      bloomRadius: 1.15,
       chromatic: 0.36,
       dof: 0.38,
       vignette: 0.1,
@@ -52688,36 +59460,93 @@ function createWebgpuCinemaScene() {
     },
     camera: [
       // Beat 1: Opens angled in 3D with soft rack-focus defocus, snapping cleanly into tack-sharp focus!
-      { t: 0, x: 640, y: 360, zoom: 1, tiltX: 6.5, tiltY: -10.5, focusBlur: 0.85, dof: 0.1 },
-      { t: 1.45, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, dof: 0, easing: "springGentle" },
-      { t: 2.6, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, dof: 0 },
-      // Beat 2: Tight zoom onto the Dark Hero GPU stats card with subtle peripheral DoF
-      { t: 3.3, x: 380, y: 290, zoom: 1.5, tiltX: 1.5, tiltY: -3.5, focusBlur: 0, dof: 0.45, easing: "spring" },
-      { t: 4.55, x: 380, y: 290, zoom: 1.5, tiltX: 1.5, tiltY: -3.5, focusBlur: 0, dof: 0.45 },
+      { t: 0, x: 640, y: 360, zoom: 1, tiltX: 6.5, tiltY: -10.5, focusBlur: 0.85, dof: 0.1, focusDistance: 0, aperture: 0 },
+      { t: 1.45, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, dof: 0, focusDistance: 0, aperture: 0, easing: "springGentle" },
+      { t: 2.6, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, dof: 0, focusDistance: 0, aperture: 0 },
+      // Beat 2: Tight zoom onto the Dark Hero GPU stats card with live focal-plane DoF
+      { t: 3.3, x: 380, y: 290, zoom: 1.5, tiltX: 1.5, tiltY: -3.5, focusBlur: 0, dof: 0.45, focusDistance: 0, aperture: 0.55, easing: "spring" },
+      { t: 4.55, x: 380, y: 290, zoom: 1.5, tiltX: 1.5, tiltY: -3.5, focusBlur: 0, dof: 0.45, focusDistance: 0, aperture: 0.55 },
       // Aggressive whip-pan right -> triggers 25-tap IGN streak + velocity chromatic micro-fringe + inertial bank!
-      { t: 5.2, x: 920, y: 295, zoom: 1.46, tiltX: 1, tiltY: 3.5, focusBlur: 0, dof: 0.42, easing: "springSnappy" },
-      { t: 6.45, x: 920, y: 295, zoom: 1.46, tiltX: 1, tiltY: 3.5, focusBlur: 0, dof: 0.42 },
+      { t: 5.2, x: 920, y: 295, zoom: 1.46, tiltX: 1, tiltY: 3.5, focusBlur: 0, dof: 0.42, focusDistance: 0, aperture: 0.52, easing: "springSnappy" },
+      { t: 6.45, x: 920, y: 295, zoom: 1.46, tiltX: 1, tiltY: 3.5, focusBlur: 0, dof: 0.42, focusDistance: 0, aperture: 0.52 },
       // Beat 3: Pull back cleanly for cursor click on Enable Cinema 3D button
-      { t: 7.1, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, dof: 0, easing: "springGentle" },
-      { t: 8.5, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, dof: 0 },
-      // Beat 4: Signature 3D hero finish hovering above studio floor with 2-tier WebGPU drop shadows
-      { t: 9.65, x: 640, y: 360, zoom: 1, tiltX: 5.5, tiltY: 9.5, focusBlur: 0, dof: 0.08, easing: "springGentle" },
-      { t: 11.5, x: 640, y: 360, zoom: 1, tiltX: 5.5, tiltY: 9.5, focusBlur: 0, dof: 0.08 }
+      { t: 7.1, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, dof: 0, focusDistance: 0, aperture: 0, easing: "springGentle" },
+      { t: 8.2, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, dof: 0, focusDistance: 0, aperture: 0 },
+      // Beat 4: Live rack-focus onto elevated 2.5D callout (z=120) + 3D hero finish
+      { t: 8.85, x: 640, y: 360, zoom: 1, tiltX: 2.5, tiltY: 4, focusBlur: 0, dof: 0.04, focusDistance: 120, aperture: 0.68, easing: "springGentle" },
+      { t: 10.1, x: 640, y: 360, zoom: 1, tiltX: 5.5, tiltY: 9.5, focusBlur: 0, dof: 0.08, focusDistance: 40, aperture: 0.42, easing: "springGentle" },
+      { t: 11.5, x: 640, y: 360, zoom: 1, tiltX: 5.5, tiltY: 9.5, focusBlur: 0, dof: 0.08, focusDistance: 0, aperture: 0.25, easing: "easeOutCubic" }
     ],
     layers: [
       {
+        id: "cinema-curl-studio-light",
+        type: "gradient",
+        kind: "shader",
+        width: 1280,
+        height: 720,
+        baseColor: "#EFEFF3",
+        blobBlend: "screen",
+        auroraNoise: 0.18,
+        auroraStyle: "curl",
+        auroraScale: 0.85,
+        auroraSpeed: 0.26,
+        lightLeakStreak: 0.34,
+        blobs: [
+          {
+            x: 240,
+            y: 160,
+            radiusX: 540,
+            radiusY: 280,
+            angle: -18,
+            color: "#FFFFFF",
+            opacity: 0.42,
+            driftX: 22,
+            driftY: 12,
+            speed: 0.35
+          },
+          {
+            x: 1060,
+            y: 560,
+            radiusX: 520,
+            radiusY: 260,
+            angle: 16,
+            color: "#E5E7F5",
+            opacity: 0.35,
+            driftX: -20,
+            driftY: -10,
+            speed: 0.3
+          }
+        ]
+      },
+      {
         id: "cinema-grid",
         type: "grid",
+        z: -110,
         spacing: 28,
         color: "#DCDCE4",
         variant: "dots",
-        dotRadius: 1.15
+        dotRadius: 1.15,
+        blurMask: { left: 72, right: 72, top: 52, bottom: 52, blur: 8 }
       },
       {
         id: "studio-group",
         type: "group",
         x: 64,
         y: 44,
+        z: [
+          { t: 0, value: -30 },
+          { t: 1.45, value: 0, easing: "springGentle" },
+          { t: 8.2, value: 0 },
+          { t: 8.85, value: -35, easing: "springGentle" },
+          { t: 10.6, value: 0, easing: "springGentle" }
+        ],
+        rotateY: [
+          { t: 0, value: -4.5 },
+          { t: 1.45, value: 0, easing: "springGentle" },
+          { t: 9.6, value: 0 },
+          { t: 11.5, value: 3.5, easing: "easeOutCubic" }
+        ],
+        motionBlur: 0.4,
         children: [
           {
             id: "studio-html-off",
@@ -52803,6 +59632,34 @@ function createWebgpuCinemaScene() {
           }
         ]
       },
+      // Luminous HDR accent badge floating in 2.5D foreground depth
+      {
+        id: "cinema-hdr-pill",
+        type: "badge",
+        from: 1.3,
+        to: 8,
+        x: 926,
+        y: 44,
+        z: 70,
+        rotateY: [
+          { t: 1.3, value: -12 },
+          { t: 2.1, value: -4, easing: "springGentle" },
+          { t: 7.6, value: 0, easing: "easeOutCubic" }
+        ],
+        emissive: 0.55,
+        motionBlur: 0.48,
+        text: "HDR AgX \xB7 2.5D Rack Focus",
+        fill: "#18181B",
+        color: "#FFFFFF",
+        dotColor: "#FFD23F",
+        fontSize: 12,
+        opacity: [
+          { t: 1.3, value: 0 },
+          { t: 1.65, value: 1, easing: "springSnappy" },
+          { t: 7.65, value: 1 },
+          { t: 8, value: 0 }
+        ]
+      },
       // Tactile macOS cursor sweeping to click Enable Cinema 3D
       {
         id: "cinema-cursor",
@@ -52825,16 +59682,27 @@ function createWebgpuCinemaScene() {
           { t: 9.8, value: 0 }
         ]
       },
-      // Floating badge celebrating Cinema mode activation (cleanly above button, clear of sparkline)
+      // Elevated 2.5D callout celebrating Cinema mode activation with live rack-focus DoF
       {
         id: "cinema-callout",
         type: "callout",
         from: 8.2,
         to: 11.2,
-        x: 882,
+        x: 866,
         y: springTo(8.2, 466, 444, { easing: "springSnappy" }),
-        text: "3D Homography + 2-tier Shadow",
-        subtext: "Pure WGSL \xB7 zero DOM screenshots",
+        z: [
+          { t: 8.2, value: 60 },
+          { t: 8.65, value: 120, easing: "springSnappy" }
+        ],
+        rotateY: [
+          { t: 8.2, value: -10 },
+          { t: 8.75, value: -3.5, easing: "springGentle" }
+        ],
+        rotateX: 2.5,
+        emissive: 0.45,
+        motionBlur: 0.55,
+        text: "2.5D Rack Focus + HDR AgX",
+        subtext: "Dual-Kawase bloom \xB7 pure WGSL",
         fill: "#18181B",
         color: "#FFFFFF",
         subColor: "#A1A1AA",
@@ -52889,19 +59757,28 @@ export {
   GPU_PARTICLE_SHAPE_INDEX,
   GPU_PARTICLE_TARGET_FLOATS,
   GPU_PARTICLE_TARGET_KIND_INDEX,
+  GpuFieldEngine,
+  GpuLayerEngine,
+  GpuLightingEngine,
   GpuParticlesEngine,
   HALATION_TINT_INDEX,
+  MAX_GPU_LIGHT_LOBES,
   MotionAudioPlayer,
   MotionCompositor,
   PIXEL_PALETTE_INDEX,
   SPRING_PRESETS,
+  TONE_MAP_INDEX,
   WebGPUPostProcessor,
   applyEasing,
+  applyEdgeFadeMask,
+  applyMidtonePreservingToneMap,
   autoChoreographTake,
   clamp,
   clearGpuParticleSamplerCache,
   clearGpuParticlesFallback2DCache,
   compileAudioTimeline,
+  computeHtmlPeakDpr,
+  countLeadingGpuLightingLayers,
   createAiPrReviewScene,
   createAnimePvTrailerScene,
   createBentoMetricsScene,
@@ -52914,6 +59791,10 @@ export {
   createLaunchReelScene,
   createWebgpuCinemaScene,
   decodeVideoClip,
+  drawEdgeFade,
+  drawField,
+  drawGradient,
+  drawRichText,
   encodeCanvasSequence,
   encodeWavPcm16,
   evalAnimatable,
@@ -52931,14 +59812,21 @@ export {
   hashU32,
   htmlLayerCacheKey,
   interpolate,
+  isAnalyticalGpuLightingLayer,
+  isGpuFieldLayer,
   isSceneAudioEnabled,
   lerp,
+  linearChannelToSrgb,
+  measureLayerLocalBounds,
   mergeAudioConfig,
   mulberry32,
+  needsGpuLayerPass,
   parseAudioShaderPresetSpec,
   parseHexRgb01,
   parseSceneSource,
   parseShaderPresetSpec,
+  perceptualLinearAlpha,
+  prepareSceneFonts,
   prepareSceneHtmlAssets,
   quadraticArcPoint,
   rasterizeHtmlLayer,
@@ -52946,6 +59834,7 @@ export {
   renderAudioWebGPU,
   renderContactSheetPng,
   renderGpuParticlesFallback2D,
+  renderLayerLocalToCanvas,
   renderScene2D,
   renderSceneAudio,
   resolveGpuParticlesConfig,
@@ -52957,8 +59846,10 @@ export {
   sampleGpuParticleTarget,
   sampleImageDataImportance,
   samplePolyline,
+  solveCubicBezier,
   solveSpring,
   springTo,
+  srgbChannelToLinear,
   stringifySceneToml,
   targetSpringStrengthScale
 };

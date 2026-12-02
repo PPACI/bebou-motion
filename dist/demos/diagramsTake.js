@@ -15,32 +15,98 @@ export function createDiagramsShowcaseScene(assets, drag) {
     return {
         id: 'diagrams-showcase',
         title: 'Topo — App Showcase & Sketch Wipe',
-        description: 'Hybrid capture + motion design: real Topo frames with auto-zoom, synthetic cursor, and Swiss ↔ Sketch wipe.',
+        description: 'Hybrid capture + motion design in light-mode Apple Bento: HDR AgX optics, subtle 2.5D Z-depth zoom focus, glowing connector pulses, and Swiss ↔ Sketch wipe.',
         width: 1280,
         height: 720,
         fps: 60,
         duration: 11.0,
         background: '#F5F5F7',
         shutterAngle: 180,
+        shader: {
+            preset: 'studio',
+            hdr: true,
+            toneMap: 'agx',
+            bloom: 0.16,
+            bloomThreshold: 0.96,
+            bloomRadius: 1.1,
+        },
         camera: [
-            { t: 0.0, x: 640, y: 360, zoom: 1.06 },
-            { t: 1.0, x: 640, y: 360, zoom: 1.0, easing: 'springGentle' },
-            { t: 2.3, x: 640, y: 360, zoom: 1.0 },
-            // Zoom into active dragged node region during physics drag beat
-            { t: 3.0, x: sx, y: sy, zoom: 1.44, easing: 'springGentle' },
-            { t: 5.2, x: ex, y: ey, zoom: 1.44, easing: 'springGentle' },
+            { t: 0.0, x: 640, y: 360, zoom: 1.06, focusDistance: 0, aperture: 0 },
+            { t: 1.0, x: 640, y: 360, zoom: 1.0, focusDistance: 0, aperture: 0, easing: 'springGentle' },
+            { t: 2.3, x: 640, y: 360, zoom: 1.0, focusDistance: 0, aperture: 0 },
+            // Zoom into active dragged architecture stage with subtle 2.5D focal-plane separation
+            { t: 3.0, x: sx, y: sy, zoom: 1.44, focusDistance: 12, aperture: 0.45, easing: 'springGentle' },
+            { t: 5.2, x: ex, y: ey, zoom: 1.44, focusDistance: 12, aperture: 0.45, easing: 'springGentle' },
             // Pull back cleanly for Before/After Swiss ↔ Sketch wipe
-            { t: 6.1, x: 640, y: 360, zoom: 1.0, easing: 'springGentle' },
-            { t: 11.0, x: 640, y: 360, zoom: 1.0 },
+            { t: 6.1, x: 640, y: 360, zoom: 1.0, focusDistance: 0, aperture: 0, easing: 'springGentle' },
+            { t: 11.0, x: 640, y: 360, zoom: 1.0, focusDistance: 0, aperture: 0 },
         ],
         layers: [
             {
                 id: 'stage-grid',
                 type: 'grid',
+                z: -110,
                 spacing: 32,
                 color: '#E4E4E7',
                 variant: 'dots',
                 dotRadius: 1.2,
+            },
+            // Luminous HDR orthogonal signal-pulse connectors flanking the app viewport frame
+            {
+                id: 'topo-signal-in',
+                type: 'path',
+                from: 0.35,
+                to: 6.2,
+                points: [
+                    [24, 362],
+                    [94, 362],
+                ],
+                stroke: '#D4D4D8',
+                strokeWidth: 2.2,
+                arrowEnd: true,
+                emissive: 1.0,
+                draw: [
+                    { t: 0.35, value: 0 },
+                    { t: 0.9, value: 1, easing: 'easeOutCubic' },
+                ],
+                pulse: [
+                    { t: 0.95, value: 0 },
+                    { t: 2.3, value: 1, easing: 'linear' },
+                    { t: 2.31, value: 0 },
+                    { t: 3.9, value: 1, easing: 'linear' },
+                    { t: 3.91, value: 0 },
+                    { t: 5.6, value: 1, easing: 'linear' },
+                ],
+                pulseColor: '#D3336A',
+                pulseRadius: 4.5,
+            },
+            {
+                id: 'topo-signal-out',
+                type: 'path',
+                from: 0.55,
+                to: 6.2,
+                points: [
+                    [1186, 362],
+                    [1256, 362],
+                ],
+                stroke: '#D4D4D8',
+                strokeWidth: 2.2,
+                arrowEnd: true,
+                emissive: 1.0,
+                draw: [
+                    { t: 0.55, value: 0 },
+                    { t: 1.1, value: 1, easing: 'easeOutCubic' },
+                ],
+                pulse: [
+                    { t: 1.25, value: 0 },
+                    { t: 2.6, value: 1, easing: 'linear' },
+                    { t: 2.61, value: 0 },
+                    { t: 4.2, value: 1, easing: 'linear' },
+                    { t: 4.21, value: 0 },
+                    { t: 5.9, value: 1, easing: 'linear' },
+                ],
+                pulseColor: '#17754A',
+                pulseRadius: 4.5,
             },
             // Clean fixed top backdrop strip so zoomed window chrome never collides with header
             {
@@ -90,6 +156,12 @@ export function createDiagramsShowcaseScene(assets, drag) {
                 assetId: 'topo-drag',
                 x: 96,
                 y: 74,
+                z: 0,
+                rotateX: [
+                    { t: 0.0, value: 3.5 },
+                    { t: 0.9, value: 0, easing: 'springGentle' },
+                ],
+                motionBlur: 0.4,
                 width: 1088,
                 height: 576,
                 radius: 18,
@@ -106,7 +178,7 @@ export function createDiagramsShowcaseScene(assets, drag) {
                     { t: 6.35, value: 0, easing: 'easeOutCubic' },
                 ],
             },
-            // Floating callout during force settle
+            // Floating 2.5D callout during force settle
             {
                 id: 'callout-settle',
                 type: 'callout',
@@ -114,6 +186,8 @@ export function createDiagramsShowcaseScene(assets, drag) {
                 to: 2.3,
                 x: 136,
                 y: 136,
+                z: 68,
+                motionBlur: 0.45,
                 text: 'Obstacle-aware 90° edge routing',
                 subtext: 'Zero node overlap · deterministic 1/120s steps',
                 fill: '#18181B',
@@ -128,7 +202,7 @@ export function createDiagramsShowcaseScene(assets, drag) {
                     { t: 2.3, value: 0 },
                 ],
             },
-            // Floating callout during node drag zoom
+            // Floating 2.5D callout during node drag zoom
             {
                 id: 'callout-drag',
                 type: 'callout',
@@ -136,6 +210,8 @@ export function createDiagramsShowcaseScene(assets, drag) {
                 to: 5.7,
                 x: 820,
                 y: 230,
+                z: 64,
+                motionBlur: 0.45,
                 text: 'Live drag & instant re-route',
                 subtext: 'Captured cursor-less · styled in motion studio',
                 fill: '#18181B',
@@ -185,6 +261,15 @@ export function createDiagramsShowcaseScene(assets, drag) {
                 afterLabel: 'Sketch Mode',
                 x: 96,
                 y: 88,
+                z: [
+                    { t: 6.15, value: -28 },
+                    { t: 6.75, value: 0, easing: 'springGentle' },
+                ],
+                rotateY: [
+                    { t: 6.15, value: -2.8 },
+                    { t: 6.85, value: 0, easing: 'springGentle' },
+                ],
+                motionBlur: 0.4,
                 width: 1088,
                 height: 590,
                 radius: 18,

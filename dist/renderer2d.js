@@ -2,6 +2,7 @@ import { renderGpuParticlesFallback2D } from './gpuParticlesFallback2d.js';
 import { htmlLayerCacheKey } from './htmlRaster.js';
 import { applyEasing, clamp, lerp, samplePolyline } from './math.js';
 import { drawPixelBitmapText } from './pixelFont.js';
+import { applyEdgeFadeMask, drawEdgeFade, drawField, drawGradient, drawRichText } from './primitives.js';
 import { evalAnimatable, evalCamera, evalCursor } from './timeline.js';
 const FONT_STACKS = {
     sans: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif',
@@ -61,9 +62,25 @@ function drawLayeredRoundedShadow(ctx, w, h, r, shadow) {
     ctx.fill();
     ctx.restore();
 }
+let activeSceneFontFamily = null;
+let edgeFadeScratchCanvas = null;
+let edgeFadeScratchCtx = null;
+let motionBlurScratchCanvas = null;
+let motionBlurScratchCtx = null;
 function fontString(size, weight = 500, family = 'sans') {
-    const key = family === 'pixel' ? 'mono' : family;
-    return `${weight} ${size}px ${FONT_STACKS[key]}`;
+    if (family === 'sans') {
+        if (activeSceneFontFamily) {
+            return `${weight} ${size}px ${activeSceneFontFamily}, ${FONT_STACKS.sans}`;
+        }
+        return `${weight} ${size}px ${FONT_STACKS.sans}`;
+    }
+    if (family === 'mono' || family === 'rounded') {
+        return `${weight} ${size}px ${FONT_STACKS[family]}`;
+    }
+    if (family === 'pixel') {
+        return `${weight} ${size}px ${FONT_STACKS.mono}`;
+    }
+    return `${weight} ${size}px ${family}`;
 }
 function drawTrackedText(ctx, text, x, y, letterSpacing = 0, align = 'left') {
     if (!letterSpacing || Math.abs(letterSpacing) < 0.05) {
@@ -152,21 +169,110 @@ function drawCardOrRect(ctx, layer, t) {
         ctx.stroke();
     }
 }
+function parseHexRgbFast(color) {
+    const s = color.trim();
+    const m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i.exec(s);
+    if (m)
+        return [Number(m[1]), Number(m[2]), Number(m[3])];
+    const hex = s.replace(/^#/, '');
+    if (hex.length === 3) {
+        return [parseInt(hex[0] + hex[0], 16), parseInt(hex[1] + hex[1], 16), parseInt(hex[2] + hex[2], 16)];
+    }
+    if (hex.length >= 6) {
+        const r = parseInt(hex.slice(0, 2), 16);
+        const g = parseInt(hex.slice(2, 4), 16);
+        const b = parseInt(hex.slice(4, 6), 16);
+        if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b))
+            return [r, g, b];
+    }
+    return [255, 255, 255];
+}
 function drawCircle(ctx, layer, t) {
     const r = Math.max(0, evalAnimatable(layer.radius, t, 16));
-    ctx.beginPath();
-    ctx.arc(0, 0, r, 0, Math.PI * 2);
-    if (layer.fill) {
-        ctx.fillStyle = layer.fill;
+    if (r <= 0.05)
+        return;
+    // 1. Smooth Gaussian optical bokeh halo behind the circle (zero harsh banding)
+    const glowR = Math.max(0, evalAnimatable(layer.glow, t, 0));
+    if (glowR > 0.5) {
+        const haloOuter = r + glowR * 2.2;
+        const glowOp = clamp(evalAnimatable(layer.glowOpacity, t, 0.78), 0, 1.5);
+        const baseCol = layer.glowColor ?? layer.fillGradient?.[0] ?? layer.fill ?? '#FFFFFF';
+        const [gr, gg, gb] = parseHexRgbFast(baseCol);
+        const halo = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, haloOuter);
+        const stops = [0.0, 0.22, 0.42, 0.62, 0.82, 1.0];
+        for (const s of stops) {
+            const a = Math.exp(-3.1 * s * s) * clamp(glowOp, 0, 1);
+            halo.addColorStop(s, `rgba(${gr},${gg},${gb},${a.toFixed(4)})`);
+        }
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(0, 0, haloOuter, 0, Math.PI * 2);
         ctx.fill();
     }
+    // 2. Circle body (solid, 2-tone vertical gradient, or soft-feathered optical bokeh disc)
+    const soft = clamp(layer.softEdge ?? 0, 0, 1);
+    if (layer.fillGradient && layer.fillGradient.length >= 2) {
+        if (soft > 0.02) {
+            const [r0, g0, b0] = parseHexRgbFast(layer.fillGradient[0]);
+            const [r1, g1, b1] = parseHexRgbFast(layer.fillGradient[1]);
+            // Soft bokeh radial disc with upper-half & lower-half luminous vertical shift
+            const outerR = r * (1 + soft * 0.55);
+            const gTop = ctx.createRadialGradient(0, -r * 0.26, r * 0.05, 0, -r * 0.14, outerR);
+            gTop.addColorStop(0, `rgba(${r0},${g0},${b0},0.96)`);
+            gTop.addColorStop(lerp(0.75, 0.38, soft), `rgba(${r0},${g0},${b0},0.72)`);
+            gTop.addColorStop(1, `rgba(${r0},${g0},${b0},0)`);
+            ctx.fillStyle = gTop;
+            ctx.beginPath();
+            ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+            ctx.fill();
+            const gBot = ctx.createRadialGradient(0, r * 0.28, r * 0.05, 0, r * 0.18, outerR * 0.96);
+            gBot.addColorStop(0, `rgba(${r1},${g1},${b1},0.98)`);
+            gBot.addColorStop(lerp(0.72, 0.36, soft), `rgba(${r1},${g1},${b1},0.76)`);
+            gBot.addColorStop(1, `rgba(${r1},${g1},${b1},0)`);
+            ctx.fillStyle = gBot;
+            ctx.beginPath();
+            ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+            ctx.fill();
+        }
+        else {
+            const lg = ctx.createLinearGradient(0, -r, 0, r);
+            lg.addColorStop(0, layer.fillGradient[0]);
+            lg.addColorStop(1, layer.fillGradient[1]);
+            ctx.fillStyle = lg;
+            ctx.beginPath();
+            ctx.arc(0, 0, r, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    }
+    else if (layer.fill) {
+        if (soft > 0.02) {
+            const [fr, fg, fb] = parseHexRgbFast(layer.fill);
+            const outerR = r * (1 + soft * 0.55);
+            const rg = ctx.createRadialGradient(0, 0, r * 0.08, 0, 0, outerR);
+            rg.addColorStop(0, `rgba(${fr},${fg},${fb},0.98)`);
+            rg.addColorStop(lerp(0.78, 0.42, soft), `rgba(${fr},${fg},${fb},0.8)`);
+            rg.addColorStop(1, `rgba(${fr},${fg},${fb},0)`);
+            ctx.fillStyle = rg;
+            ctx.beginPath();
+            ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+            ctx.fill();
+        }
+        else {
+            ctx.beginPath();
+            ctx.arc(0, 0, r, 0, Math.PI * 2);
+            ctx.fillStyle = layer.fill;
+            ctx.fill();
+        }
+    }
     if (layer.stroke) {
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
         ctx.strokeStyle = layer.stroke;
         ctx.lineWidth = layer.strokeWidth ?? 1.5;
         ctx.stroke();
     }
 }
-function drawText(ctx, layer, t) {
+function drawText(ctx, layer, t, skipBlur = false) {
     const localT = t - (layer.from ?? 0);
     const family = layer.fontFamily ?? 'sans';
     const weight = layer.fontWeight ?? 600;
@@ -174,13 +280,27 @@ function drawText(ctx, layer, t) {
     const align = layer.align ?? 'left';
     const baseline = layer.baseline ?? 'top';
     const lineH = (layer.lineHeight ?? 1.18) * layer.fontSize;
-    const blur = evalAnimatable(layer.blur, t, 0);
+    const blur = skipBlur ? 0 : evalAnimatable(layer.blur, t, 0);
     const strike = evalAnimatable(layer.strikethrough, t, 0);
     ctx.font = fontString(layer.fontSize, weight, family);
     ctx.fillStyle = layer.color;
     ctx.textBaseline = baseline;
     if (blur > 0.15) {
         ctx.filter = `blur(${blur.toFixed(2)}px)`;
+    }
+    const useRich = family !== 'pixel' &&
+        (layer.stagger ?? 'none') === 'none' &&
+        (Boolean(layer.spans?.length) ||
+            layer.visibleChars !== undefined ||
+            layer.highlightProgress !== undefined ||
+            Boolean(layer.caret) ||
+            Boolean(layer.glow) ||
+            Boolean(layer.maxWidth));
+    if (useRich) {
+        drawRichText(ctx, layer, t, { fontString, measureTrackedText, drawTrackedText });
+        ctx.shadowBlur = 0;
+        ctx.filter = 'none';
+        return;
     }
     const rawLines = layer.text.split('\n');
     const stagger = layer.stagger ?? 'none';
@@ -722,13 +842,23 @@ function traceMacPointer(ctx) {
     ctx.quadraticCurveTo(0.8, -0.3, 0.8, 1.0);
     ctx.closePath();
 }
+function traceModernDartPointer(ctx) {
+    // Balanced modern geometric dart arrowhead (tip at 0,0) with symmetric wings and curved notch
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(12.2, 19.6);
+    ctx.quadraticCurveTo(2.4, 15.8, -6.2, 21.6);
+    ctx.closePath();
+}
 function drawCursor(ctx, layer, t) {
     const cur = evalCursor(layer.waypoints, t);
-    const size = layer.size ?? 28;
+    const size = Math.max(4, evalAnimatable(layer.size, t, 28));
     const speed = Math.hypot(cur.vx, cur.vy);
     const accent = layer.rippleColor ?? '#D3336A';
+    const showRipple = layer.showRipple ?? true;
+    const isModern = layer.style === 'modern';
     // Expanding double-ring click ripple (Screen Studio style)
-    if (cur.clickAge !== null) {
+    if (showRipple && cur.clickAge !== null) {
         const p = clamp(cur.clickAge / 0.6, 0, 1);
         const e = applyEasing(p, 'easeOutExpo');
         ctx.save();
@@ -764,11 +894,12 @@ function drawCursor(ctx, layer, t) {
     // Physical cursor Z-elevation: lifts slightly when sweeping fast, presses down tight on click
     const lift = cur.pressed ? 0.35 : clamp(1.0 + speed * 0.00045, 1.0, 1.45);
     const scale = (size / 23) * (cur.pressed ? 0.86 : 1 + (lift - 1) * 0.08);
-    const tilt = clamp(cur.vx * 0.00014, -0.14, 0.14);
+    const baseAngleRad = (evalAnimatable(layer.pointerAngle, t, 0) * Math.PI) / 180;
+    const tilt = baseAngleRad + clamp(cur.vx * 0.00014, -0.14, 0.14);
     const bodyFill = layer.stroke ?? '#111113';
     const haloStroke = layer.fill ?? '#FFFFFF';
     // Crisp micro click sparks radiating cleanly on press
-    if (cur.clickAge !== null && cur.clickAge < 0.38) {
+    if (showRipple && cur.clickAge !== null && cur.clickAge < 0.38) {
         const sp = clamp(cur.clickAge / 0.38, 0, 1);
         const se = applyEasing(sp, 'easeOutExpo');
         ctx.save();
@@ -788,7 +919,7 @@ function drawCursor(ctx, layer, t) {
         ctx.restore();
     }
     // Subtle directional motion trail ghosts when sweeping rapidly
-    if (speed > 240) {
+    if (!isModern && speed > 240) {
         const ux = cur.vx / speed;
         const uy = cur.vy / speed;
         const trailDist = Math.min(20, speed * 0.013);
@@ -811,6 +942,29 @@ function drawCursor(ctx, layer, t) {
     ctx.translate(cur.x, cur.y);
     ctx.rotate(tilt);
     ctx.scale(scale, scale);
+    if (isModern) {
+        // Sleek white dart with crisp cobalt-blue outer rim & tight ambient shadow
+        const fillCol = layer.fill ?? '#FFFFFF';
+        const rimCol = layer.stroke ?? '#3B82F6';
+        applyShadow(ctx, {
+            color: rimCol,
+            blur: Math.round(3.5 * lift),
+            offsetX: 0,
+            offsetY: Math.round(1 * lift),
+        });
+        traceModernDartPointer(ctx);
+        ctx.strokeStyle = rimCol;
+        ctx.lineWidth = 4.0;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        clearShadow(ctx);
+        traceModernDartPointer(ctx);
+        ctx.fillStyle = fillCol;
+        ctx.fill();
+        ctx.restore();
+        return;
+    }
     // Elevation-coupled soft drop shadow (lifts & softens on sweep, snaps tight on click!)
     applyShadow(ctx, {
         color: `rgba(15, 23, 42, ${cur.pressed ? 0.28 : 0.34})`,
@@ -1468,34 +1622,126 @@ function drawStack(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = fal
         offset += (dir === 'row' ? ext.w : ext.h) + gap;
     }
 }
-function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false) {
-    if (skipGpuParticles && layer.type === 'gpuParticles')
-        return;
-    const from = layer.from ?? 0;
-    const to = layer.to ?? Number.POSITIVE_INFINITY;
-    if (t < from || t > to)
-        return;
-    const opacity = clamp(evalAnimatable(layer.opacity, t, 1), 0, 1);
-    if (opacity <= 0.002)
-        return;
-    const x = evalAnimatable(layer.x, t, 0);
-    const y = evalAnimatable(layer.y, t, 0);
-    const s = evalAnimatable(layer.scale, t, 1);
-    const sx = layer.scaleX !== undefined ? evalAnimatable(layer.scaleX, t, 1) : s;
-    const sy = layer.scaleY !== undefined ? evalAnimatable(layer.scaleY, t, 1) : s;
-    const rot = evalAnimatable(layer.rotate, t, 0);
-    ctx.save();
-    ctx.globalAlpha = opacity;
-    ctx.translate(x, y);
-    if (rot !== 0)
-        ctx.rotate((rot * Math.PI) / 180);
-    if (sx !== 1 || sy !== 1)
-        ctx.scale(sx, sy);
+let blurMaskScratchCanvas = null;
+let blurMaskScratchCtx = null;
+let sharpMaskScratchCanvas = null;
+let sharpMaskScratchCtx = null;
+let alphaMaskScratchCanvas = null;
+let alphaMaskScratchCtx = null;
+function ensureScratchCanvas(canvas, ctx, w, h) {
+    if (!canvas) {
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        return { canvas: c, ctx: c.getContext('2d') };
+    }
+    if (canvas.width < w || canvas.height < h) {
+        canvas.width = Math.max(canvas.width, w);
+        canvas.height = Math.max(canvas.height, h);
+        return { canvas, ctx: canvas.getContext('2d') };
+    }
+    return { canvas, ctx };
+}
+function drawLayerContentBody(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false, skipTextBlur = false) {
+    switch (layer.type) {
+        case 'grid':
+            drawGrid(targetCtx, layer, sceneW, sceneH);
+            break;
+        case 'card':
+        case 'rect':
+            drawCardOrRect(targetCtx, layer, t);
+            break;
+        case 'circle':
+            drawCircle(targetCtx, layer, t);
+            break;
+        case 'gradient':
+            drawGradient(targetCtx, layer, t);
+            break;
+        case 'field':
+            drawField(targetCtx, layer, t);
+            break;
+        case 'text':
+            drawText(targetCtx, layer, t, skipTextBlur);
+            break;
+        case 'counter':
+            drawCounter(targetCtx, layer, t);
+            break;
+        case 'badge':
+            drawBadge(targetCtx, layer);
+            break;
+        case 'path':
+            drawPath(targetCtx, layer, t);
+            break;
+        case 'sparkline':
+            drawSparkline(targetCtx, layer, t);
+            break;
+        case 'barChart':
+            drawBarChart(targetCtx, layer, t);
+            break;
+        case 'progressRing':
+            drawProgressRing(targetCtx, layer, t);
+            break;
+        case 'code':
+            drawCode(targetCtx, layer, t);
+            break;
+        case 'cursor':
+            drawCursor(targetCtx, layer, t);
+            break;
+        case 'callout':
+            drawCallout(targetCtx, layer);
+            break;
+        case 'keycap':
+            drawKeycap(targetCtx, layer, t);
+            break;
+        case 'media':
+            drawMedia(targetCtx, layer, t, assets);
+            break;
+        case 'wipe':
+            drawWipe(targetCtx, layer, t, assets);
+            break;
+        case 'html':
+            drawHtml(targetCtx, layer, assets);
+            break;
+        case 'particles':
+            drawParticles(targetCtx, layer, t);
+            break;
+        case 'gpuParticles':
+            renderGpuParticlesFallback2D(targetCtx, layer, t, sceneW, sceneH, assets);
+            break;
+        case 'light':
+            drawLight(targetCtx, layer, t);
+            break;
+        case 'group':
+            drawGroup(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
+            break;
+        case 'stack':
+            drawStack(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
+            break;
+    }
+}
+function applyLayerClipAndFade(ctx, layer, t, sceneW, sceneH, drawBody) {
+    // Optional animatable rounded-rectangle viewport clip in local coordinates
+    const evalClip = layer.clipRect
+        ? {
+            x: evalAnimatable(layer.clipRect.x, t, 0),
+            y: evalAnimatable(layer.clipRect.y, t, 0),
+            width: Math.max(0, evalAnimatable(layer.clipRect.width, t, 0)),
+            height: Math.max(0, evalAnimatable(layer.clipRect.height, t, 0)),
+            radius: Math.max(0, evalAnimatable(layer.clipRect.radius, t, 0)),
+        }
+        : null;
+    if (evalClip) {
+        ctx.beginPath();
+        if (evalClip.radius > 0)
+            ctx.roundRect(evalClip.x, evalClip.y, evalClip.width, evalClip.height, evalClip.radius);
+        else
+            ctx.rect(evalClip.x, evalClip.y, evalClip.width, evalClip.height);
+        ctx.clip();
+    }
     // Optional directional clip reveal
     if (layer.reveal !== undefined) {
         const rev = clamp(evalAnimatable(layer.reveal, t, 1), 0, 1);
         if (rev <= 0.001) {
-            ctx.restore();
             return;
         }
         if (rev < 0.999) {
@@ -1514,76 +1760,321 @@ function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles
             ctx.clip();
         }
     }
-    switch (layer.type) {
-        case 'grid':
-            drawGrid(ctx, layer, sceneW, sceneH);
-            break;
-        case 'card':
-        case 'rect':
-            drawCardOrRect(ctx, layer, t);
-            break;
-        case 'circle':
-            drawCircle(ctx, layer, t);
-            break;
-        case 'text':
-            drawText(ctx, layer, t);
-            break;
-        case 'counter':
-            drawCounter(ctx, layer, t);
-            break;
-        case 'badge':
-            drawBadge(ctx, layer);
-            break;
-        case 'path':
-            drawPath(ctx, layer, t);
-            break;
-        case 'sparkline':
-            drawSparkline(ctx, layer, t);
-            break;
-        case 'barChart':
-            drawBarChart(ctx, layer, t);
-            break;
-        case 'progressRing':
-            drawProgressRing(ctx, layer, t);
-            break;
-        case 'code':
-            drawCode(ctx, layer, t);
-            break;
-        case 'cursor':
-            drawCursor(ctx, layer, t);
-            break;
-        case 'callout':
-            drawCallout(ctx, layer);
-            break;
-        case 'keycap':
-            drawKeycap(ctx, layer, t);
-            break;
-        case 'media':
-            drawMedia(ctx, layer, t, assets);
-            break;
-        case 'wipe':
-            drawWipe(ctx, layer, t, assets);
-            break;
-        case 'html':
-            drawHtml(ctx, layer, assets);
-            break;
-        case 'particles':
-            drawParticles(ctx, layer, t);
-            break;
-        case 'gpuParticles':
-            renderGpuParticlesFallback2D(ctx, layer, t, sceneW, sceneH, assets);
-            break;
-        case 'light':
-            drawLight(ctx, layer, t);
-            break;
-        case 'group':
-            drawGroup(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
-            break;
-        case 'stack':
-            drawStack(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
-            break;
+    const useAlphaMaskFade = Boolean(layer.edgeFade) &&
+        (layer.edgeFade.mode === 'mask' || !layer.edgeFade.color || layer.edgeFade.color === 'transparent') &&
+        typeof document !== 'undefined';
+    const fadeRect = layer.edgeFade
+        ? evalClip
+            ? { x: evalClip.x, y: evalClip.y, width: evalClip.width, height: evalClip.height }
+            : {
+                x: 0,
+                y: 0,
+                width: 'width' in layer && typeof layer.width === 'number' ? layer.width : sceneW,
+                height: 'height' in layer && typeof layer.height === 'number' ? layer.height : sceneH,
+            }
+        : null;
+    if (useAlphaMaskFade && fadeRect && fadeRect.width > 0 && fadeRect.height > 0) {
+        const fw = Math.max(1, Math.ceil(fadeRect.width));
+        const fh = Math.max(1, Math.ceil(fadeRect.height));
+        if (!edgeFadeScratchCanvas) {
+            edgeFadeScratchCanvas = document.createElement('canvas');
+            edgeFadeScratchCanvas.width = fw;
+            edgeFadeScratchCanvas.height = fh;
+            edgeFadeScratchCtx = edgeFadeScratchCanvas.getContext('2d');
+        }
+        else if (edgeFadeScratchCanvas.width < fw || edgeFadeScratchCanvas.height < fh) {
+            edgeFadeScratchCanvas.width = Math.max(edgeFadeScratchCanvas.width, fw);
+            edgeFadeScratchCanvas.height = Math.max(edgeFadeScratchCanvas.height, fh);
+            edgeFadeScratchCtx = edgeFadeScratchCanvas.getContext('2d');
+        }
+        if (edgeFadeScratchCtx) {
+            edgeFadeScratchCtx.save();
+            edgeFadeScratchCtx.setTransform(1, 0, 0, 1, 0, 0);
+            edgeFadeScratchCtx.globalAlpha = 1;
+            edgeFadeScratchCtx.globalCompositeOperation = 'source-over';
+            edgeFadeScratchCtx.clearRect(0, 0, fw, fh);
+            edgeFadeScratchCtx.beginPath();
+            edgeFadeScratchCtx.rect(0, 0, fw, fh);
+            edgeFadeScratchCtx.clip();
+            edgeFadeScratchCtx.translate(-fadeRect.x, -fadeRect.y);
+            drawBody(edgeFadeScratchCtx);
+            edgeFadeScratchCtx.restore();
+            edgeFadeScratchCtx.save();
+            edgeFadeScratchCtx.setTransform(1, 0, 0, 1, 0, 0);
+            applyEdgeFadeMask(edgeFadeScratchCtx, fw, fh, layer.edgeFade);
+            edgeFadeScratchCtx.restore();
+            ctx.drawImage(edgeFadeScratchCanvas, 0, 0, fw, fh, fadeRect.x, fadeRect.y, fadeRect.width, fadeRect.height);
+        }
+        else {
+            drawBody(ctx);
+        }
+    }
+    else {
+        drawBody(ctx);
+        if (layer.edgeFade && fadeRect) {
+            drawEdgeFade(ctx, fadeRect, layer.edgeFade);
+        }
+    }
+}
+function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false, subSampled = false, skipMotionBlur = false, cameraDepth) {
+    if (skipGpuParticles && layer.type === 'gpuParticles')
+        return;
+    const from = layer.from ?? 0;
+    const to = layer.to ?? Number.POSITIVE_INFINITY;
+    if (t < from || t > to)
+        return;
+    // Optional per-layer velocity-aware multi-sample shutter motion blur using exact premultiplied
+    // additive integration on an offscreen scratch buffer (Canvas 2D fallback when GPU quad blur is inactive).
+    if (!subSampled &&
+        !skipMotionBlur &&
+        layer.motionBlur &&
+        layer.motionBlur > 0.01 &&
+        typeof document !== 'undefined' &&
+        ctx.canvas) {
+        const halfSpan = clamp(layer.motionBlur, 0, 1.5) / 60;
+        const dtProbe = Math.min(halfSpan, 1 / 120);
+        const t0 = Math.max(from, t - dtProbe);
+        const t1 = Math.min(to, t + dtProbe);
+        const span = Math.max(1e-4, t1 - t0);
+        const vx = (evalAnimatable(layer.x, t1, 0) - evalAnimatable(layer.x, t0, 0)) / span;
+        const vy = (evalAnimatable(layer.y, t1, 0) - evalAnimatable(layer.y, t0, 0)) / span;
+        const vs = (evalAnimatable(layer.scale, t1, 1) - evalAnimatable(layer.scale, t0, 1)) / span;
+        const speedPx = (Math.hypot(vx, vy) + Math.abs(vs) * 320) * halfSpan * 2;
+        if (speedPx > 5.0) {
+            const cw = ctx.canvas.width;
+            const ch = ctx.canvas.height;
+            if (!motionBlurScratchCanvas || motionBlurScratchCanvas.width !== cw || motionBlurScratchCanvas.height !== ch) {
+                motionBlurScratchCanvas = document.createElement('canvas');
+                motionBlurScratchCanvas.width = cw;
+                motionBlurScratchCanvas.height = ch;
+                motionBlurScratchCtx = motionBlurScratchCanvas.getContext('2d');
+            }
+            if (motionBlurScratchCtx) {
+                const mb = motionBlurScratchCtx;
+                const taps = speedPx > 24 ? 5 : 3;
+                const weights = taps === 5 ? [0.14, 0.22, 0.28, 0.22, 0.14] : [0.25, 0.5, 0.25];
+                const halfIdx = (taps - 1) * 0.5;
+                const curMatrix = ctx.getTransform();
+                mb.save();
+                mb.setTransform(1, 0, 0, 1, 0, 0);
+                mb.globalAlpha = 1;
+                mb.globalCompositeOperation = 'source-over';
+                mb.clearRect(0, 0, cw, ch);
+                mb.setTransform(curMatrix);
+                mb.globalCompositeOperation = 'lighter';
+                for (let k = 0; k < taps; k++) {
+                    const frac = (k - halfIdx) / halfIdx;
+                    const tk = clamp(t + frac * halfSpan, from, to);
+                    mb.save();
+                    mb.globalAlpha = weights[k];
+                    drawSingleLayer(mb, layer, tk, sceneW, sceneH, assets, skipGpuParticles, true, true, cameraDepth);
+                    mb.restore();
+                }
+                mb.restore();
+                ctx.save();
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                ctx.drawImage(motionBlurScratchCanvas, 0, 0);
+                ctx.restore();
+                return;
+            }
+        }
+    }
+    const opacity = clamp(evalAnimatable(layer.opacity, t, 1), 0, 1);
+    if (opacity <= 0.002)
+        return;
+    const x = evalAnimatable(layer.x, t, 0);
+    const y = evalAnimatable(layer.y, t, 0);
+    const z = evalAnimatable(layer.z, t, 0);
+    const rxDeg = evalAnimatable(layer.rotateX, t, 0);
+    const ryDeg = evalAnimatable(layer.rotateY, t, 0);
+    const persp = Math.max(200, layer.perspective ?? 1200);
+    const s = evalAnimatable(layer.scale, t, 1);
+    const sx = layer.scaleX !== undefined ? evalAnimatable(layer.scaleX, t, 1) : s;
+    const sy = layer.scaleY !== undefined ? evalAnimatable(layer.scaleY, t, 1) : s;
+    const rot = evalAnimatable(layer.rotate, t, 0);
+    ctx.save();
+    ctx.globalAlpha *= opacity;
+    if (layer.blendMode && layer.blendMode !== 'source-over') {
+        ctx.globalCompositeOperation = layer.blendMode;
+    }
+    // Optional transform pivot (anchorX/anchorY in 0..1 inside width/height)
+    const ax = layer.anchorX ?? 0;
+    const ay = layer.anchorY ?? 0;
+    let pivotX = 0;
+    let pivotY = 0;
+    const lw = 'width' in layer ? evalAnimatable(layer.width, t, 0) : evalAnimatable(layer.clipRect?.width, t, 0);
+    const lh = 'height' in layer ? evalAnimatable(layer.height, t, 0) : evalAnimatable(layer.clipRect?.height, t, 0);
+    if ((ax !== 0 || ay !== 0) && (rot !== 0 || sx !== 1 || sy !== 1)) {
+        pivotX = lw * ax;
+        pivotY = lh * ay;
+    }
+    ctx.translate(x + pivotX, y + pivotY);
+    if (rot !== 0)
+        ctx.rotate((rot * Math.PI) / 180);
+    if (sx !== 1 || sy !== 1)
+        ctx.scale(sx, sy);
+    if (pivotX !== 0 || pivotY !== 0)
+        ctx.translate(-pivotX, -pivotY);
+    // Deterministic Canvas 2D 2.5D/3D fallback (perspective scale + cosine foreshortening around tilt pivot)
+    if (Math.abs(z) > 0.01 || Math.abs(rxDeg) > 0.01 || Math.abs(ryDeg) > 0.01) {
+        const zScale = persp / Math.max(40, persp - z);
+        const cosY = Math.max(0.02, Math.abs(Math.cos((ryDeg * Math.PI) / 180)));
+        const cosX = Math.max(0.02, Math.abs(Math.cos((rxDeg * Math.PI) / 180)));
+        const tiltCx = lw * (layer.anchorX ?? 0.5);
+        const tiltCy = lh * (layer.anchorY ?? 0.5);
+        if (tiltCx !== 0 || tiltCy !== 0)
+            ctx.translate(tiltCx, tiltCy);
+        ctx.scale(zScale * cosY, zScale * cosX);
+        if (tiltCx !== 0 || tiltCy !== 0)
+            ctx.translate(-tiltCx, -tiltCy);
+    }
+    // Layer-level Gaussian blur + Canvas 2D focal-plane DoF fallback (average Z Circle-of-Confusion)
+    const canFastBlur = layer.type !== 'text' && layer.type !== 'field' && layer.type !== 'group' && layer.type !== 'stack';
+    const depthCoc = cameraDepth && cameraDepth.aperture > 0.001
+        ? Math.abs(z - cameraDepth.focusDistance) * cameraDepth.aperture * 0.015
+        : 0;
+    const layerBlur = canFastBlur
+        ? (layer.blur !== undefined ? evalAnimatable(layer.blur, t, 0) : 0) + depthCoc
+        : 0;
+    if (layerBlur > 0.15) {
+        ctx.filter = `blur(${layerBlur.toFixed(2)}px)`;
+    }
+    const drawBody = (targetCtx) => drawLayerContentBody(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles, false);
+    // Canvas 2D fallback for spatial blurMask (blends blurred edge strips cleanly when DOM canvas is available)
+    const bm = layer.blurMask;
+    const hasBlurMask = Boolean(bm) &&
+        ((bm.left ?? 0) > 0.5 || (bm.right ?? 0) > 0.5 || (bm.top ?? 0) > 0.5 || (bm.bottom ?? 0) > 0.5);
+    const canOffscreenBlurMask = hasBlurMask &&
+        lw > 2 &&
+        lh > 2 &&
+        typeof document !== 'undefined' &&
+        typeof ctx.drawImage === 'function' &&
+        typeof ctx.filter === 'string';
+    if (canOffscreenBlurMask && bm) {
+        const bmBlur = clamp(bm.blur ?? 10, 0.5, 32);
+        const bw = Math.min(2048, Math.ceil(lw));
+        const bh = Math.min(2048, Math.ceil(lh));
+        const bBuf = ensureScratchCanvas(blurMaskScratchCanvas, blurMaskScratchCtx, bw, bh);
+        blurMaskScratchCanvas = bBuf.canvas;
+        blurMaskScratchCtx = bBuf.ctx;
+        const sBuf = ensureScratchCanvas(sharpMaskScratchCanvas, sharpMaskScratchCtx, bw, bh);
+        sharpMaskScratchCanvas = sBuf.canvas;
+        sharpMaskScratchCtx = sBuf.ctx;
+        const mBuf = ensureScratchCanvas(alphaMaskScratchCanvas, alphaMaskScratchCtx, bw, bh);
+        alphaMaskScratchCanvas = mBuf.canvas;
+        alphaMaskScratchCtx = mBuf.ctx;
+        if (blurMaskScratchCtx && sharpMaskScratchCtx && alphaMaskScratchCtx) {
+            const bctx = blurMaskScratchCtx;
+            const sctx = sharpMaskScratchCtx;
+            const mctx = alphaMaskScratchCtx;
+            // 1. Build smooth interior opacity mask I(x,y) in [0, 1] (1 = crisp center, 0 = blurred outer edges)
+            mctx.save();
+            mctx.setTransform(1, 0, 0, 1, 0, 0);
+            mctx.globalAlpha = 1;
+            mctx.globalCompositeOperation = 'source-over';
+            mctx.clearRect(0, 0, bw, bh);
+            mctx.fillStyle = '#000000';
+            mctx.fillRect(0, 0, bw, bh);
+            mctx.globalCompositeOperation = 'destination-in';
+            const mLeft = clamp(bm.left ?? 0, 0, bw * 0.49);
+            const mRight = clamp(bm.right ?? 0, 0, bw * 0.49);
+            const mTop = clamp(bm.top ?? 0, 0, bh * 0.49);
+            const mBottom = clamp(bm.bottom ?? 0, 0, bh * 0.49);
+            if (mLeft > 0.5) {
+                const g = mctx.createLinearGradient(0, 0, mLeft, 0);
+                g.addColorStop(0, 'rgba(0,0,0,0)');
+                g.addColorStop(1, 'rgba(0,0,0,1)');
+                mctx.fillStyle = g;
+                mctx.fillRect(0, 0, mLeft, bh);
+            }
+            if (mRight > 0.5) {
+                const g = mctx.createLinearGradient(bw, 0, bw - mRight, 0);
+                g.addColorStop(0, 'rgba(0,0,0,0)');
+                g.addColorStop(1, 'rgba(0,0,0,1)');
+                mctx.fillStyle = g;
+                mctx.fillRect(bw - mRight, 0, mRight, bh);
+            }
+            if (mTop > 0.5) {
+                const g = mctx.createLinearGradient(0, 0, 0, mTop);
+                g.addColorStop(0, 'rgba(0,0,0,0)');
+                g.addColorStop(1, 'rgba(0,0,0,1)');
+                mctx.fillStyle = g;
+                mctx.fillRect(0, 0, bw, mTop);
+            }
+            if (mBottom > 0.5) {
+                const g = mctx.createLinearGradient(0, bh, 0, bh - mBottom);
+                g.addColorStop(0, 'rgba(0,0,0,0)');
+                g.addColorStop(1, 'rgba(0,0,0,1)');
+                mctx.fillStyle = g;
+                mctx.fillRect(0, bh - mBottom, bw, mBottom);
+            }
+            mctx.restore();
+            // 2. Render crisp copy masked strictly to interior (S * I) so sharp edges never bleed under margins
+            sctx.save();
+            sctx.setTransform(1, 0, 0, 1, 0, 0);
+            sctx.globalAlpha = 1;
+            sctx.globalCompositeOperation = 'source-over';
+            sctx.clearRect(0, 0, bw, bh);
+            applyLayerClipAndFade(sctx, layer, t, sceneW, sceneH, drawBody);
+            sctx.globalCompositeOperation = 'destination-in';
+            sctx.drawImage(alphaMaskScratchCanvas, 0, 0, bw, bh, 0, 0, bw, bh);
+            sctx.restore();
+            // 3. Render blurred copy masked strictly to outer margins (B * (1 - I))
+            bctx.save();
+            bctx.setTransform(1, 0, 0, 1, 0, 0);
+            bctx.globalAlpha = 1;
+            bctx.globalCompositeOperation = 'source-over';
+            bctx.clearRect(0, 0, bw, bh);
+            bctx.filter = `blur(${bmBlur.toFixed(2)}px)`;
+            applyLayerClipAndFade(bctx, layer, t, sceneW, sceneH, drawBody);
+            bctx.filter = 'none';
+            bctx.globalCompositeOperation = 'destination-out';
+            bctx.drawImage(alphaMaskScratchCanvas, 0, 0, bw, bh, 0, 0, bw, bh);
+            bctx.restore();
+            // 4. Exact partition-of-unity sum S * I + B * (1 - I) with zero seam darkening, then single blit
+            sctx.save();
+            sctx.setTransform(1, 0, 0, 1, 0, 0);
+            sctx.globalAlpha = 1;
+            sctx.globalCompositeOperation = 'lighter';
+            sctx.drawImage(blurMaskScratchCanvas, 0, 0, bw, bh, 0, 0, bw, bh);
+            sctx.restore();
+            ctx.drawImage(sharpMaskScratchCanvas, 0, 0, bw, bh, 0, 0, lw, lh);
+        }
+        else {
+            applyLayerClipAndFade(ctx, layer, t, sceneW, sceneH, drawBody);
+        }
+    }
+    else {
+        applyLayerClipAndFade(ctx, layer, t, sceneW, sceneH, drawBody);
+    }
+    if (layerBlur > 0.15) {
+        ctx.filter = 'none';
     }
     ctx.restore();
+}
+/**
+ * Rasterizes a single layer in its local coordinate space onto an offscreen transparent canvas
+ * for hardware WebGPU 2.5D/3D quad projection (`GpuLayerEngine`). Top-level transforms, opacity,
+ * blur, motionBlur, blurMask, emissive, and blendMode are applied natively on the GPU.
+ */
+export function renderLayerLocalToCanvas(ctx, scene, layer, tSec, assets, originX, originY, scale, skipGpuParticles = true) {
+    const t = clamp(tSec, 0, scene.duration);
+    const prevFontFamily = activeSceneFontFamily;
+    activeSceneFontFamily = scene.fontFamily ?? null;
+    ctx.save();
+    try {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.filter = 'none';
+        ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+        ctx.setTransform(scale, 0, 0, scale, -originX * scale, -originY * scale);
+        applyLayerClipAndFade(ctx, layer, t, scene.width, scene.height, (targetCtx) => drawLayerContentBody(targetCtx, layer, t, scene.width, scene.height, assets, skipGpuParticles, true));
+    }
+    finally {
+        activeSceneFontFamily = prevFontFamily;
+        ctx.restore();
+    }
 }
 /**
  * Returns true if any screen-space `fixed` HUD/title layer is active at `tSec`.
@@ -1611,55 +2102,63 @@ export function renderScene2D(ctx, scene, tSec, assets, pixelScale = 1, layerFil
     const t = clamp(tSec, 0, scene.duration);
     const cam = evalCamera(scene, t);
     const skipGpu = options?.skipGpuParticles ?? false;
+    const skipMb = options?.skipMotionBlur ?? false;
     const startIdx = options?.layerRange ? Math.max(0, options.layerRange[0]) : 0;
     const endIdx = options?.layerRange
         ? Math.min(scene.layers.length, options.layerRange[1])
         : scene.layers.length;
+    const camDepth = cam.aperture > 0.001 ? { focusDistance: cam.focusDistance, aperture: cam.aperture } : undefined;
+    const prevFontFamily = activeSceneFontFamily;
+    activeSceneFontFamily = scene.fontFamily ?? null;
     ctx.save();
     ctx.setTransform(pixelScale, 0, 0, pixelScale, 0, 0);
-    if (layerFilter === 'fixed') {
-        ctx.clearRect(0, 0, scene.width, scene.height);
+    try {
+        if (layerFilter === 'fixed') {
+            ctx.clearRect(0, 0, scene.width, scene.height);
+            for (let i = startIdx; i < endIdx; i++) {
+                const layer = scene.layers[i];
+                if (layer.fixed) {
+                    drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu, false, skipMb);
+                }
+            }
+            return cam;
+        }
+        // Backdrop (or transparent clear for foreground world layers composited after GPU particles)
+        if (options?.clearTransparent) {
+            ctx.clearRect(0, 0, scene.width, scene.height);
+        }
+        else {
+            ctx.fillStyle = options?.backgroundOverride ?? scene.background;
+            ctx.fillRect(0, 0, scene.width, scene.height);
+        }
+        // World-space layers (affected by virtual camera)
+        ctx.save();
+        ctx.translate(scene.width * 0.5, scene.height * 0.5);
+        ctx.scale(cam.zoom, cam.zoom);
+        if (cam.rotate !== 0)
+            ctx.rotate((cam.rotate * Math.PI) / 180);
+        ctx.translate(-cam.x, -cam.y);
         for (let i = startIdx; i < endIdx; i++) {
             const layer = scene.layers[i];
-            if (layer.fixed) {
-                drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu);
+            if (!layer.fixed) {
+                drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu, false, skipMb, camDepth);
             }
         }
         ctx.restore();
-        return cam;
-    }
-    // Backdrop (or transparent clear for foreground world layers composited after GPU particles)
-    if (options?.clearTransparent) {
-        ctx.clearRect(0, 0, scene.width, scene.height);
-    }
-    else {
-        ctx.fillStyle = scene.background;
-        ctx.fillRect(0, 0, scene.width, scene.height);
-    }
-    // World-space layers (affected by virtual camera)
-    ctx.save();
-    ctx.translate(scene.width * 0.5, scene.height * 0.5);
-    ctx.scale(cam.zoom, cam.zoom);
-    if (cam.rotate !== 0)
-        ctx.rotate((cam.rotate * Math.PI) / 180);
-    ctx.translate(-cam.x, -cam.y);
-    for (let i = startIdx; i < endIdx; i++) {
-        const layer = scene.layers[i];
-        if (!layer.fixed) {
-            drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu);
-        }
-    }
-    ctx.restore();
-    if (layerFilter === 'all') {
-        // Fixed HUD/watermark layers (screen space)
-        for (let i = startIdx; i < endIdx; i++) {
-            const layer = scene.layers[i];
-            if (layer.fixed) {
-                drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu);
+        if (layerFilter === 'all') {
+            // Fixed HUD/watermark layers (screen space)
+            for (let i = startIdx; i < endIdx; i++) {
+                const layer = scene.layers[i];
+                if (layer.fixed) {
+                    drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu, false, skipMb);
+                }
             }
         }
+        return cam;
     }
-    ctx.restore();
-    return cam;
+    finally {
+        activeSceneFontFamily = prevFontFamily;
+        ctx.restore();
+    }
 }
 //# sourceMappingURL=renderer2d.js.map
