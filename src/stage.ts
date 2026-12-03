@@ -1,9 +1,8 @@
+import { Camera3D } from './camera3d.js';
 import {
   compileAct,
   createAllAction,
-  createDeferredAction,
   Prop,
-  resolveEaseDuration,
   type ActHelpers,
   type Action,
   type SpringSpec,
@@ -16,7 +15,10 @@ import {
   type SoundtrackOptions,
   type SoundtrackSource,
 } from './soundtrack.js';
-import type { SpringConfig } from './types.js';
+import type { RenderAssetSource, SpringConfig } from './types.js';
+
+export type { CameraFlyToTarget } from './camera3d.js';
+export { Camera3D as CameraProxy } from './camera3d.js';
 
 /** 16-element column-major 4x4 transformation matrix (WGSL `mat4x4<f32>` compatible). */
 export type Mat4 = Float32Array;
@@ -105,7 +107,22 @@ export function mat4FromTRS(
   return m;
 }
 
-function unpackVec3(v: Vec3): [number, number, number] {
+/** Transforms a 3D point `(x, y, z, 1)` by column-major `Mat4`, returning `[x, y, z, w]`. */
+export function mat4TransformPoint(
+  m: Mat4,
+  x: number,
+  y: number,
+  z: number
+): [number, number, number, number] {
+  return [
+    m[0] * x + m[4] * y + m[8] * z + m[12],
+    m[1] * x + m[5] * y + m[9] * z + m[13],
+    m[2] * x + m[6] * y + m[10] * z + m[14],
+    m[3] * x + m[7] * y + m[11] * z + m[15],
+  ];
+}
+
+export function unpackVec3(v: Vec3): [number, number, number] {
   return Array.isArray(v) ? [v[0], v[1], v[2]] : [v.x, v.y, v.z];
 }
 
@@ -127,7 +144,7 @@ export interface ScalePropProxy {
   springTo(target: number | Vec3, cfg?: SpringConfig | SpringSpec): void;
 }
 
-function createVec3Proxy(px: Prop<number>, py: Prop<number>, pz: Prop<number>): Vec3PropProxy {
+export function createVec3Proxy(px: Prop<number>, py: Prop<number>, pz: Prop<number>): Vec3PropProxy {
   return {
     get value(): [number, number, number] {
       return [px.value, py.value, pz.value];
@@ -224,6 +241,12 @@ export interface Node3DOptions {
   emissive?: number;
   width?: number;
   height?: number;
+  /** Explicit painter-order bias (default 0; higher renders on top, e.g. Cursor3D = 100) */
+  renderOrder?: number;
+  /** Whether this node casts an analytical shadow onto the studio floor (default false on base/group) */
+  castShadow?: boolean;
+  /** Preferred rasterization DPR for Canvas2D-backed nodes (default 2) */
+  dpr?: number;
 }
 
 /**
@@ -252,6 +275,10 @@ export class Node3D {
   public readonly rotation: Vec3PropProxy;
   public readonly scale: ScalePropProxy;
 
+  public renderOrder: number;
+  public castShadow: boolean;
+  public dpr: number;
+
   public parent: Node3D | null = null;
   private readonly _children: Node3D[] = [];
 
@@ -279,7 +306,22 @@ export class Node3D {
     this.position = createVec3Proxy(this.x, this.y, this.z);
     this.rotation = createVec3Proxy(this.rotX, this.rotY, this.rotZ);
     this.scale = createScaleProxy(this.scaleX, this.scaleY, this.scaleZ);
+
+    this.renderOrder = opts.renderOrder ?? 0;
+    this.castShadow = opts.castShadow ?? false;
+    this.dpr = opts.dpr ?? 2;
   }
+
+  /** Optional dirty-hash cache key for GPU texture reuse (`null` = upload every frame). */
+  getDirtyHash?(t: number): string | null;
+  /** Optional zero-copy GPU texture source (e.g. HTMLVideoElement, ImageBitmap). */
+  getTextureSource?(t: number): RenderAssetSource | null;
+  /** Optional HiDPI Canvas 2D surface renderer for vector/UI/code nodes. */
+  renderSurface?(ctx: CanvasRenderingContext2D, width: number, height: number, t: number): void;
+  /** Optional async frame preparation hook (e.g. video seek or SVG/HTML rasterization). */
+  prepare?(t: number): Promise<void>;
+  /** Optional resource cleanup hook. */
+  dispose?(): void;
 
   get children(): readonly Node3D[] {
     return this._children;
@@ -370,83 +412,6 @@ export class Group3D extends Node3D {
   public override readonly type = 'group';
 }
 
-export interface CameraFlyToTarget {
-  x?: number;
-  y?: number;
-  z?: number;
-  position?: Vec3;
-  lookAt?: Vec3 | Node3D;
-  fov?: number;
-  roll?: number;
-  focusDistance?: number;
-  aperture?: number;
-}
-
-/**
- * Reactive 3D camera rig attached to `Stage`, ready for Epic 2's full `Camera3D` projection pipeline.
- */
-export class CameraProxy {
-  public readonly x = new Prop<number>(0, 'number');
-  public readonly y = new Prop<number>(0, 'number');
-  public readonly z = new Prop<number>(1000, 'number');
-  public readonly targetX = new Prop<number>(0, 'number');
-  public readonly targetY = new Prop<number>(0, 'number');
-  public readonly targetZ = new Prop<number>(0, 'number');
-  public readonly fov = new Prop<number>(45, 'number');
-  public readonly roll = new Prop<number>(0, 'number');
-  public readonly focusDistance = new Prop<number>(1000, 'number');
-  public readonly aperture = new Prop<number>(0, 'number');
-
-  public readonly position: Vec3PropProxy;
-  public readonly target: Vec3PropProxy;
-
-  constructor() {
-    this.position = createVec3Proxy(this.x, this.y, this.z);
-    this.target = createVec3Proxy(this.targetX, this.targetY, this.targetZ);
-  }
-
-  flyTo(pose: CameraFlyToTarget, opts: TweenOptions = {}): Action {
-    return createDeferredAction((startTime) => {
-      const actions: Action[] = [];
-      if (pose.position !== undefined) {
-        actions.push(this.position.to(pose.position, opts));
-      } else {
-        if (pose.x !== undefined) actions.push(this.x.to(pose.x, opts));
-        if (pose.y !== undefined) actions.push(this.y.to(pose.y, opts));
-        if (pose.z !== undefined) actions.push(this.z.to(pose.z, opts));
-      }
-      if (pose.lookAt !== undefined) {
-        const endTime =
-          startTime + Math.max(0, opts.delay ?? 0) + resolveEaseDuration(opts.ease, opts.duration);
-        const pt: Vec3 =
-          pose.lookAt instanceof Node3D ? pose.lookAt.getWorldPosition(endTime) : pose.lookAt;
-        actions.push(this.target.to(pt, opts));
-      }
-      if (pose.fov !== undefined) actions.push(this.fov.to(pose.fov, opts));
-      if (pose.roll !== undefined) actions.push(this.roll.to(pose.roll, opts));
-      if (pose.focusDistance !== undefined) actions.push(this.focusDistance.to(pose.focusDistance, opts));
-      if (pose.aperture !== undefined) actions.push(this.aperture.to(pose.aperture, opts));
-      return { kind: 'all', actions };
-    });
-  }
-
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getProps(): Prop<any>[] {
-    return [
-      this.x,
-      this.y,
-      this.z,
-      this.targetX,
-      this.targetY,
-      this.targetZ,
-      this.fov,
-      this.roll,
-      this.focusDistance,
-      this.aperture,
-    ];
-  }
-}
-
 export interface StageOptions {
   width?: number;
   height?: number;
@@ -467,7 +432,7 @@ export class Stage {
   public readonly background: Prop<string>;
   public look?: string | Record<string, unknown>;
   public readonly root: Group3D;
-  public readonly camera: CameraProxy;
+  public readonly camera: Camera3D;
 
   private explicitDuration?: number;
   private compiledEnd = 0;
@@ -482,7 +447,7 @@ export class Stage {
     this.background = new Prop<string>(opts.background ?? '#09090b', 'color');
     this.look = opts.look;
     this.root = new Group3D({ id: 'stage-root' });
-    this.camera = new CameraProxy();
+    this.camera = new Camera3D();
   }
 
   get duration(): number {

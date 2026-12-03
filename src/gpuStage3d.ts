@@ -1,0 +1,1201 @@
+/**
+ * True 3D WebGPU Stage Renderer (`GpuStage3D`) for Bebou Motion v2.
+ *
+ * Renders a reactive `Stage` + nested `Group3D` / `Node3D` hierarchy using:
+ *  - Full 4x4 column-major `MVP = P * V * M_world` perspective matrices (WebGPU clip Z in [0, 1])
+ *  - Back-to-front view-space depth sorting + near-plane frustum guard (clean fly-throughs)
+ *  - Dirty-hash GPU texture caching & zero-copy `HTMLVideoElement`/`ImageBitmap` upload
+ *  - Lazy 6-level linear premultiplied `rgba16float` mipmap pyramids + 20-tap Vogel circular DoF bokeh
+ *  - Per-vertex screen-space velocity motion blur (`prevMVP` vs `currMVP`) with near-plane clamp
+ *  - Optional analytical infinite studio floor with anti-aliased grid + soft contact/ambient shadows
+ *  - Linear `rgba16float` HDR stage with midtone-preserving AgX / ACES tone-mapping + IGN dither
+ *  - Automatic Canvas 2D fallback when WebGPU is unavailable.
+ */
+
+import { clamp } from './math.js';
+import {
+  mat4Multiply,
+  mat4TransformPoint,
+  type Mat4,
+  type Node3D,
+  type Stage,
+} from './stage.js';
+import type { RenderAssetSource, ToneMapMode } from './types.js';
+import { getSharedWebGPUDevice, parseHexRgb01, srgbChannelToLinear } from './webgpu.js';
+
+export interface StudioFloorOptions {
+  /** World Y coordinate of the studio floor plane (default -320) */
+  y?: number;
+  /** Base floor color hex (default follows stage background) */
+  color?: string;
+  /** Subtle grid line color hex (default '#CBD5E1' on light / '#27272A' on dark) */
+  gridColor?: string;
+  /** World-space spacing between grid lines (default 120) */
+  gridSpacing?: number;
+  /** Radial distance where floor fades cleanly into background (default 2400) */
+  fadeRadius?: number;
+  /** Analytical contact + ambient shadow strength (0..1, default 0.34) */
+  shadowOpacity?: number;
+}
+
+export interface GpuStage3DOptions {
+  width?: number;
+  height?: number;
+  dpr?: number;
+  toneMap?: ToneMapMode;
+  floor?: boolean | StudioFloorOptions;
+  maxTextureDim?: number;
+  /** Optional explicit fallback flag for testing Canvas 2D path */
+  preferWebGPU?: boolean;
+}
+
+export interface RenderStageOptions {
+  dt?: number;
+  skipSeek?: boolean;
+  frameIndex?: number;
+}
+
+const MAX_MIP_LEVELS = 6;
+const MAX_SHADOW_CASTERS = 16;
+const BUF_UNIFORM = 0x0040;
+const BUF_COPY_DST = 0x0008;
+const TEX_COPY_DST = 0x02;
+const TEX_TEXTURE_BINDING = 0x04;
+const TEX_RENDER_ATTACHMENT = 0x10;
+
+const MIP_CONVERT_WGSL = /* wgsl */ `
+struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var srcTex: texture_2d<f32>;
+
+@vertex
+fn vs_full(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+fn srgbToLin(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(x / 12.92, pow((x + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), x > vec3<f32>(0.04045));
+}
+
+@fragment
+fn fs_convert(inp: VsOut) -> @location(0) vec4<f32> {
+  let s = textureSampleLevel(srcTex, samp, inp.uv, 0.0);
+  if (s.a <= 1e-4) { return vec4<f32>(0.0); }
+  // copyExternalImageToTexture defaults to straight alpha (premultipliedAlpha: false)
+  let lin = srgbToLin(clamp(s.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
+  return vec4<f32>(lin * s.a, s.a);
+}
+
+@fragment
+fn fs_down(inp: VsOut) -> @location(0) vec4<f32> {
+  let dims = vec2<f32>(textureDimensions(srcTex, 0));
+  let t = vec2<f32>(0.5) / max(dims, vec2<f32>(1.0));
+  let c0 = textureSampleLevel(srcTex, samp, clamp(inp.uv + vec2<f32>(-t.x, -t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  let c1 = textureSampleLevel(srcTex, samp, clamp(inp.uv + vec2<f32>( t.x, -t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  let c2 = textureSampleLevel(srcTex, samp, clamp(inp.uv + vec2<f32>(-t.x,  t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  let c3 = textureSampleLevel(srcTex, samp, clamp(inp.uv + vec2<f32>( t.x,  t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  return (c0 + c1 + c2 + c3) * 0.25;
+}
+`;
+
+const STUDIO_FLOOR_WGSL = /* wgsl */ `
+struct FloorUniforms {
+  vp: mat4x4<f32>,
+  // f0: (floorY, gridSpacing, fadeRadius, shadowOpacity)
+  f0: vec4<f32>,
+  // f1: (floorR, floorG, floorB, casterCount)
+  f1: vec4<f32>,
+  // f2: (gridR, gridG, gridB, bgR)
+  f2: vec4<f32>,
+  // f3: (bgG, bgB, camX, camZ)
+  f3: vec4<f32>,
+  // 16 casters x 2 vec4s: [2*i] = (cx, elevation, cz, halfW), [2*i+1] = (halfD, opacity, 0, 0)
+  casters: array<vec4<f32>, 32>,
+};
+
+@group(0) @binding(0) var<uniform> u: FloorUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) worldPos: vec3<f32>,
+};
+
+@vertex
+fn vs_floor(@builtin(vertex_index) vid: u32) -> VsOut {
+  let extent = max(2400.0, u.f0.z * 2.2);
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
+  );
+  let c = corners[vid];
+  let wp = vec3<f32>(u.f3.z + c.x * extent, u.f0.x, u.f3.w + c.y * extent);
+  var out: VsOut;
+  out.pos = u.vp * vec4<f32>(wp, 1.0);
+  out.worldPos = wp;
+  return out;
+}
+
+@fragment
+fn fs_floor(inp: VsOut) -> @location(0) vec4<f32> {
+  let spacing = max(16.0, u.f0.y);
+  let fadeR = max(200.0, u.f0.z);
+  let shadowOp = u.f0.w;
+  let floorCol = u.f1.rgb;
+  let count = i32(u.f1.w + 0.5);
+  let gridCol = u.f2.rgb;
+  let bgCol = vec3<f32>(u.f2.w, u.f3.x, u.f3.y);
+
+  let coord = inp.worldPos.xz / spacing;
+  let gridUv = abs(fract(coord - 0.5) - 0.5) / max(fwidth(coord), vec2<f32>(0.002));
+  let line = 1.0 - min(min(gridUv.x, gridUv.y), 1.0);
+
+  let distCam = length(inp.worldPos.xz - vec2<f32>(u.f3.z, u.f3.w));
+  let fade = 1.0 - smoothstep(fadeR * 0.35, fadeR, distCam);
+  var col = mix(floorCol, gridCol, line * 0.22 * fade);
+
+  var shadow = 0.0;
+  for (var i: i32 = 0; i < 16; i = i + 1) {
+    if (i >= count) { break; }
+    let c0 = u.casters[i * 2];
+    let c1 = u.casters[i * 2 + 1];
+    let elev = max(0.0, c0.y);
+    let halfW = max(12.0, c0.w);
+    let halfD = max(12.0, c1.x);
+    let op = c1.y;
+    let dx = abs(inp.worldPos.x - c0.x) - halfW * 0.78;
+    let dz = abs(inp.worldPos.z - c0.z) - halfD * 0.78;
+    let dBox = length(max(vec2<f32>(dx, dz), vec2<f32>(0.0)));
+    let spread = 24.0 + elev * 0.42;
+    let contact = exp(-dBox * dBox / max(100.0, spread * spread * 0.35)) * (1.0 / (1.0 + elev * 0.0055));
+    let ambient = exp(-dBox / max(32.0, spread * 1.45)) * 0.45 * (1.0 / (1.0 + elev * 0.0028));
+    shadow = max(shadow, (contact * 0.65 + ambient) * op);
+  }
+
+  col = col * (1.0 - clamp(shadow * shadowOp, 0.0, 0.65) * fade);
+  let outCol = mix(bgCol, col, fade);
+  return vec4<f32>(outCol, 1.0);
+}
+`;
+
+const STAGE3D_QUAD_WGSL = /* wgsl */ `
+struct QuadUniforms {
+  currMVP: mat4x4<f32>,
+  prevMVP: mat4x4<f32>,
+  modelView: mat4x4<f32>,
+  // q0: (halfW, halfH, opacity, emissiveGain)
+  q0: vec4<f32>,
+  // q1: (focusDistance, aperture, frameIndex, maxMip)
+  q1: vec4<f32>,
+  // q2: (outW, outH, texW, texH)
+  q2: vec4<f32>,
+  // q3: (nearPlane, velocityScale, 0, 0)
+  q3: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var quadTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> u: QuadUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) viewDepth: f32,
+  @location(2) velUv: vec2<f32>,
+};
+
+@vertex
+fn vs_quad(@builtin(vertex_index) vid: u32) -> VsOut {
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0,  1.0), vec2<f32>( 1.0, -1.0),
+    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0, -1.0), vec2<f32>(-1.0, -1.0)
+  );
+  let c = corners[vid];
+  let localPos = vec4<f32>(c.x * u.q0.x, c.y * u.q0.y, 0.0, 1.0);
+  let currClip = u.currMVP * localPos;
+  let prevClip = u.prevMVP * localPos;
+  let viewPos = u.modelView * localPos;
+  let vDepth = -viewPos.z;
+
+  // Screen-space velocity with smooth near-plane guard to avoid NaN/streaks on fly-throughs
+  let currNdc = currClip.xy / max(currClip.w, 1e-3);
+  let prevNdc = prevClip.xy / max(prevClip.w, 1e-3);
+  let nearFade = smoothstep(u.q3.x, u.q3.x * 4.0, vDepth);
+  let rawPx = (currNdc - prevNdc) * 0.5 * u.q2.xy * u.q3.y * nearFade;
+  let pxLen = length(rawPx);
+  let clampedPx = select(rawPx, rawPx * (96.0 / max(pxLen, 1e-4)), pxLen > 96.0);
+  // NDC is +Y up while texture UV is +V down, so negate Y for screen-space velocity
+  let velUv = vec2<f32>(clampedPx.x, -clampedPx.y) / max(u.q2.zw, vec2<f32>(1.0));
+
+  var out: VsOut;
+  out.pos = currClip;
+  out.uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+  out.viewDepth = vDepth;
+  out.velUv = velUv;
+  return out;
+}
+
+fn ignQ(px: vec2<f32>, frame: f32) -> f32 {
+  let p = px + vec2<f32>(frame * 5.588238, frame * 2.138923);
+  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+@fragment
+fn fs_quad(inp: VsOut) -> @location(0) vec4<f32> {
+  let op = u.q0.z;
+  let emGain = u.q0.w;
+  let focusDist = u.q1.x;
+  let aperture = u.q1.y;
+  let frame = u.q1.z;
+  let maxMip = u.q1.w;
+  let texSize = max(u.q2.zw, vec2<f32>(1.0));
+
+  let cocPx = clamp(abs(inp.viewDepth - focusDist) * aperture * 0.055, 0.0, 44.0);
+  let velPx = length(inp.velUv * texSize);
+  var sampleCol = vec4<f32>(0.0);
+
+  if (cocPx < 0.45 && velPx < 0.75) {
+    sampleCol = textureSampleLevel(quadTex, samp, inp.uv, 0.0);
+  } else if (velPx >= 0.75) {
+    let n = ignQ(inp.pos.xy, frame);
+    let halfTaps = select(4, 8, velPx > 8.0);
+    let invN = 1.0 / f32(halfTaps);
+    let mip = clamp(log2(max(1.0, cocPx * 0.45)), 0.0, maxMip);
+    var acc = vec4<f32>(0.0);
+    var wSum = 0.0;
+    for (var i: i32 = -halfTaps; i <= halfTaps; i = i + 1) {
+      let f = (f32(i) + (n - 0.5)) * invN;
+      let w = 1.0 - abs(f) * 0.45;
+      let suv = inp.uv - inp.velUv * f * 0.5;
+      if (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0) {
+        acc = acc + textureSampleLevel(quadTex, samp, suv, mip) * w;
+      }
+      wSum = wSum + w;
+    }
+    sampleCol = acc / max(wSum, 1e-4);
+  } else {
+    let n = ignQ(inp.pos.xy, frame);
+    let baseAngle = n * 6.2831853;
+    let mip = clamp(log2(max(1.0, cocPx * 0.28)), 0.0, maxMip);
+    let radiusUv = vec2<f32>(cocPx) / texSize;
+    var acc = vec4<f32>(0.0);
+    var wSum = 0.0;
+    for (var k: i32 = 0; k < 20; k = k + 1) {
+      let fk = f32(k);
+      let r = sqrt((fk + 0.5) / 20.0);
+      let theta = fk * 2.3999632 + baseAngle;
+      let off = vec2<f32>(cos(theta), sin(theta)) * r * radiusUv;
+      let suv = inp.uv + off;
+      if (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0) {
+        acc = acc + textureSampleLevel(quadTex, samp, suv, mip);
+      }
+      wSum = wSum + 1.0;
+    }
+    sampleCol = acc / max(wSum, 1e-4);
+  }
+
+  let a = sampleCol.a * op;
+  if (a <= 1e-4) { discard; }
+  return vec4<f32>(sampleCol.rgb * op * emGain, a);
+}
+`;
+
+const TONEMAP_WGSL = /* wgsl */ `
+struct ToneUniforms {
+  // t0: (toneMapMode: 0=none, 1=agx, 2=aces; frameIndex; 0; 0)
+  t0: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var hdrTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> u: ToneUniforms;
+
+struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+
+@vertex
+fn vs_tone(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+fn linToSrgb(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(x * 12.92, 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), x > vec3<f32>(0.0031308));
+}
+
+fn ignT(px: vec2<f32>, frame: f32) -> f32 {
+  let p = px + vec2<f32>(frame * 5.588238, frame * 2.138923);
+  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+fn toneMapHighlight(colIn: vec3<f32>, mode: f32) -> vec3<f32> {
+  let col = max(colIn, vec3<f32>(0.0));
+  let maxC = max(col.r, max(col.g, col.b));
+  if (mode < 0.5 || maxC <= 1.0) { return clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)); }
+  let excess = maxC - 1.0;
+  let normCol = col / maxC;
+  if (mode < 1.5) {
+    let agx = mat3x3<f32>(
+      vec3<f32>(0.84247906, 0.04232824, 0.04237565),
+      vec3<f32>(0.07843360, 0.87846864, 0.07843360),
+      vec3<f32>(0.07922375, 0.07916613, 0.87914297)
+    );
+    let rot = agx * col;
+    let rMax = max(rot.r, max(rot.g, rot.b));
+    let hue = mix(normCol, rot / max(rMax, 1e-5), 1.0 - exp(-excess * 0.72));
+    return clamp(mix(hue, vec3<f32>(1.0), 1.0 - exp(-excess * 0.44)), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+  let aces = mat3x3<f32>(
+    vec3<f32>(0.790, 0.070, 0.045),
+    vec3<f32>(0.155, 0.845, 0.115),
+    vec3<f32>(0.055, 0.085, 0.840)
+  );
+  let rot = aces * col;
+  let rMax = max(rot.r, max(rot.g, rot.b));
+  let hue = mix(normCol, rot / max(rMax, 1e-5), 1.0 - exp(-excess * 0.88));
+  return clamp(mix(hue, vec3<f32>(1.0), 1.0 - 1.0 / (1.0 + excess * 0.62)), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@fragment
+fn fs_tone(inp: VsOut) -> @location(0) vec4<f32> {
+  let raw = textureSampleLevel(hdrTex, samp, inp.uv, 0.0).rgb;
+  let mapped = toneMapHighlight(raw, u.t0.x);
+  let srgb = linToSrgb(mapped);
+  let dither = (ignT(inp.pos.xy, u.t0.y) - 0.5) / 255.0;
+  return vec4<f32>(clamp(srgb + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+`;
+
+interface FlattenedNode {
+  node: Node3D;
+  worldMatrix: Mat4;
+  prevWorldMatrix: Mat4;
+  worldOpacity: number;
+  viewDepth: number;
+  width: number;
+  height: number;
+  emissive: number;
+  orderIndex: number;
+}
+
+interface NodeGpuCacheEntry {
+  hash: string | null;
+  texW: number;
+  texH: number;
+  mipLevels: number;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  rgbaTex: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  mipTex: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  uniformBuf: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  quadBindGroup: any;
+}
+
+interface Node2DCacheEntry {
+  hash: string | null;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+}
+
+/**
+ * True 3D WebGPU renderer for reactive `Stage` graphs with Canvas 2D fallback.
+ */
+export class GpuStage3D {
+  public readonly canvas: HTMLCanvasElement;
+  public readonly usedWebGPU: boolean;
+
+  private width: number;
+  private height: number;
+  private dpr: number;
+  private toneMap: ToneMapMode;
+  private floorOpts: StudioFloorOptions | null;
+  private maxTextureDim: number;
+
+  // WebGPU resources (null in Canvas 2D fallback mode)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private device: any = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private gpuCtx: any = null;
+  private swapFormat = 'bgra8unorm';
+  private stageFormat: 'rgba16float' | 'rgba8unorm' = 'rgba16float';
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private sampler: any = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private hdrTex: any = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private hdrView: any = null;
+  private hdrW = 0;
+  private hdrH = 0;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private floorPipeline: any = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private floorUniformBuf: any = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private floorBindGroup: any = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private quadPipeline: any = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private convertPipeline: any = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private downPipeline: any = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private tonePipeline: any = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private toneUniformBuf: any = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private toneBindGroup: any = null;
+
+  private gpuCache = new Map<string, NodeGpuCacheEntry>();
+  private scratchCanvas: HTMLCanvasElement | null = null;
+  private scratchCtx: CanvasRenderingContext2D | null = null;
+
+  // Canvas 2D fallback
+  private ctx2d: CanvasRenderingContext2D | null = null;
+  private cache2d = new Map<string, Node2DCacheEntry>();
+
+  private frameCounter = 0;
+
+  private constructor(
+    canvas: HTMLCanvasElement,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    device: any | null,
+    opts: GpuStage3DOptions
+  ) {
+    this.canvas = canvas;
+    this.width = opts.width ?? (canvas.width || 1280);
+    this.height = opts.height ?? (canvas.height || 720);
+    const defaultDpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    this.dpr = clamp(opts.dpr ?? defaultDpr, 1, 4);
+    this.toneMap = opts.toneMap ?? 'agx';
+    this.maxTextureDim = clamp(opts.maxTextureDim ?? 4096, 256, 4096);
+    this.floorOpts =
+      opts.floor === true ? {} : opts.floor && typeof opts.floor === 'object' ? opts.floor : null;
+
+    if (device) {
+      this.device = device;
+      this.initWebGPU();
+    } else {
+      this.ctx2d = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    }
+    this.usedWebGPU = this.device !== null && this.gpuCtx !== null;
+    this.resize(this.width, this.height, this.dpr);
+  }
+
+  static async create(
+    canvas: HTMLCanvasElement,
+    opts: GpuStage3DOptions = {}
+  ): Promise<GpuStage3D> {
+    let device = null;
+    if (opts.preferWebGPU !== false && typeof navigator !== 'undefined' && 'gpu' in navigator) {
+      device = await getSharedWebGPUDevice();
+    }
+    return new GpuStage3D(canvas, device, opts);
+  }
+
+  private initWebGPU(): void {
+    const dev = this.device;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const navGpu = (navigator as unknown as { gpu?: { getPreferredCanvasFormat?: () => string } }).gpu;
+    this.swapFormat = navGpu?.getPreferredCanvasFormat?.() ?? 'bgra8unorm';
+    this.gpuCtx = this.canvas.getContext('webgpu');
+    if (!this.gpuCtx) {
+      this.device = null;
+      this.ctx2d = this.canvas.getContext('2d');
+      return;
+    }
+    this.gpuCtx.configure({
+      device: dev,
+      format: this.swapFormat,
+      alphaMode: 'opaque',
+    });
+
+    this.sampler = dev.createSampler({
+      magFilter: 'linear',
+      minFilter: 'linear',
+      mipmapFilter: 'linear',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+    });
+
+    const mipMod = dev.createShaderModule({ code: MIP_CONVERT_WGSL });
+    this.convertPipeline = dev.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: mipMod, entryPoint: 'vs_full' },
+      fragment: {
+        module: mipMod,
+        entryPoint: 'fs_convert',
+        targets: [{ format: this.stageFormat }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+    this.downPipeline = dev.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: mipMod, entryPoint: 'vs_full' },
+      fragment: {
+        module: mipMod,
+        entryPoint: 'fs_down',
+        targets: [{ format: this.stageFormat }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    const floorMod = dev.createShaderModule({ code: STUDIO_FLOOR_WGSL });
+    this.floorPipeline = dev.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: floorMod, entryPoint: 'vs_floor' },
+      fragment: {
+        module: floorMod,
+        entryPoint: 'fs_floor',
+        targets: [{ format: this.stageFormat }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+    // 16 + 4*4 + 32*4 = 160 floats = 640 bytes
+    this.floorUniformBuf = dev.createBuffer({
+      size: 640,
+      usage: BUF_UNIFORM | BUF_COPY_DST,
+    });
+    this.floorBindGroup = dev.createBindGroup({
+      layout: this.floorPipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: this.floorUniformBuf } }],
+    });
+
+    const quadMod = dev.createShaderModule({ code: STAGE3D_QUAD_WGSL });
+    this.quadPipeline = dev.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: quadMod, entryPoint: 'vs_quad' },
+      fragment: {
+        module: quadMod,
+        entryPoint: 'fs_quad',
+        targets: [
+          {
+            format: this.stageFormat,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+    });
+
+    const toneMod = dev.createShaderModule({ code: TONEMAP_WGSL });
+    this.tonePipeline = dev.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: toneMod, entryPoint: 'vs_tone' },
+      fragment: {
+        module: toneMod,
+        entryPoint: 'fs_tone',
+        targets: [{ format: this.swapFormat }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+    this.toneUniformBuf = dev.createBuffer({
+      size: 16,
+      usage: BUF_UNIFORM | BUF_COPY_DST,
+    });
+  }
+
+  private ensureHdrTarget(w: number, h: number): void {
+    if (!this.device || (this.hdrW === w && this.hdrH === h && this.hdrTex)) return;
+    this.hdrTex?.destroy?.();
+    this.hdrTex = this.device.createTexture({
+      size: [w, h, 1],
+      format: this.stageFormat,
+      usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING,
+    });
+    this.hdrView = this.hdrTex.createView();
+    this.hdrW = w;
+    this.hdrH = h;
+    this.toneBindGroup = this.device.createBindGroup({
+      layout: this.tonePipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: this.hdrView },
+        { binding: 2, resource: { buffer: this.toneUniformBuf } },
+      ],
+    });
+  }
+
+  resize(width: number, height: number, dpr = this.dpr): void {
+    this.width = Math.max(2, Math.round(width));
+    this.height = Math.max(2, Math.round(height));
+    this.dpr = clamp(dpr, 1, 4);
+    const pw = Math.max(2, Math.round(this.width * this.dpr));
+    const ph = Math.max(2, Math.round(this.height * this.dpr));
+    if (this.canvas.width !== pw || this.canvas.height !== ph) {
+      this.canvas.width = pw;
+      this.canvas.height = ph;
+    }
+    if (this.device) {
+      this.ensureHdrTarget(pw, ph);
+    }
+  }
+
+  /** Prepares async node assets (e.g. `HtmlSurface`, `VideoPlate`) before deterministic export frames. */
+  async prepareFrame(stage: Stage, t: number): Promise<void> {
+    const tasks: Promise<void>[] = [];
+    stage.traverse((node) => {
+      if (node.prepare) {
+        tasks.push(node.prepare(t));
+      }
+    });
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
+    }
+  }
+
+  /** Flattens visible renderable nodes, computes world/prev matrices, and sorts back-to-front. */
+  private collectRenderables(
+    stage: Stage,
+    t: number,
+    prevT: number,
+    V: Mat4,
+    useLive: boolean
+  ): FlattenedNode[] {
+    const list: FlattenedNode[] = [];
+    const near = stage.camera.near;
+    let orderIndex = 0;
+
+    const walk = (node: Node3D, parentOpacity: number, parentVisible: boolean) => {
+      const vis = parentVisible && (useLive ? node.visible.value : node.visible.at(t));
+      if (!vis) return;
+      const op = parentOpacity * (useLive ? node.opacity.value : node.opacity.at(t));
+      if (op <= 1e-4) return;
+
+      const isRenderable = Boolean(node.renderSurface || node.getTextureSource);
+      if (isRenderable) {
+        const w = useLive ? node.width.value : node.width.at(t);
+        const h = useLive ? node.height.value : node.height.at(t);
+        if (w > 0 && h > 0) {
+          const worldMatrix = useLive ? node.getWorldMatrix() : node.getWorldMatrix(t);
+          const prevWorldMatrix = useLive ? worldMatrix : node.getWorldMatrix(prevT);
+          const mv = mat4Multiply(V, worldMatrix);
+          const hw = w * 0.5;
+          const hh = h * 0.5;
+          const c0 = mat4TransformPoint(mv, -hw, hh, 0);
+          const c1 = mat4TransformPoint(mv, hw, hh, 0);
+          const c2 = mat4TransformPoint(mv, hw, -hh, 0);
+          const c3 = mat4TransformPoint(mv, -hw, -hh, 0);
+          // Cull only when all 4 corners are behind the near plane
+          if (c0[2] <= -near || c1[2] <= -near || c2[2] <= -near || c3[2] <= -near) {
+            const center = mat4TransformPoint(mv, 0, 0, 0);
+            list.push({
+              node,
+              worldMatrix,
+              prevWorldMatrix,
+              worldOpacity: clamp(op, 0, 1),
+              viewDepth: -center[2],
+              width: w,
+              height: h,
+              emissive: Math.max(0, useLive ? node.emissive.value : node.emissive.at(t)),
+              orderIndex: orderIndex++,
+            });
+          }
+        }
+      }
+
+      for (const child of node.children) {
+        walk(child, op, vis);
+      }
+    };
+
+    walk(stage.root, 1, true);
+
+    list.sort((a, b) => {
+      if (a.node.renderOrder !== b.node.renderOrder) {
+        return a.node.renderOrder - b.node.renderOrder;
+      }
+      if (Math.abs(b.viewDepth - a.viewDepth) > 1e-3) {
+        return b.viewDepth - a.viewDepth;
+      }
+      return a.orderIndex - b.orderIndex;
+    });
+
+    return list;
+  }
+
+  /** Renders `stage` at time `t` (or current live state when `opts.skipSeek === true`). */
+  render(stage: Stage, t: number, opts: RenderStageOptions = {}): void {
+    const useLive = opts.skipSeek === true;
+    if (!useLive) {
+      stage.seek(t);
+    }
+
+    const dt = opts.dt ?? 1 / Math.max(24, stage.fps);
+    const shutter = useLive ? stage.camera.shutterAngle.value : stage.camera.shutterAngle.at(t);
+    const shutterSec = (clamp(shutter, 0, 360) / 360) * dt;
+    const prevT = Math.max(0, t - shutterSec);
+    const frameIndex = opts.frameIndex ?? this.frameCounter++;
+
+    const evalT = useLive ? undefined : t;
+    const aspect = this.width / Math.max(1, this.height);
+    const V = stage.camera.getViewMatrix(evalT);
+    const P = stage.camera.getProjectionMatrix(aspect, evalT);
+    const VP = mat4Multiply(P, V);
+    const prevVP = useLive
+      ? VP
+      : stage.camera.getViewProjectionMatrix(aspect, prevT);
+
+    const items = this.collectRenderables(stage, t, prevT, V, useLive);
+
+    if (!this.device || !this.gpuCtx) {
+      this.renderCanvas2DFallback(stage, items, evalT, t);
+      return;
+    }
+
+    this.ensureHdrTarget(this.canvas.width, this.canvas.height);
+    const dev = this.device;
+
+    // 1. Upload/update dirty textures and build linear mipmap pyramids
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const mipJobs: NodeGpuCacheEntry[] = [];
+    for (const item of items) {
+      const entry = this.ensureNodeGpuTexture(item, t);
+      if (entry.needsMip) {
+        mipJobs.push(entry.cache);
+      }
+    }
+
+    const encoder = dev.createCommandEncoder();
+
+    for (const cache of mipJobs) {
+      this.encodeMipChain(encoder, cache);
+    }
+
+    // 2. Render Linear HDR stage (background clear + optional studio floor + sorted 3D quads)
+    const bgHex = useLive ? stage.background.value : stage.background.at(t);
+    const [bgSr, bgSg, bgSb] = parseHexRgb01(bgHex);
+    const bgR = srgbChannelToLinear(bgSr);
+    const bgG = srgbChannelToLinear(bgSg);
+    const bgB = srgbChannelToLinear(bgSb);
+
+    const stagePass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: this.hdrView,
+          clearValue: { r: bgR, g: bgG, b: bgB, a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
+      ],
+    });
+
+    if (this.floorOpts) {
+      this.encodeFloor(stagePass, stage, items, VP, [bgR, bgG, bgB], evalT);
+    }
+
+    const focusDist = stage.camera.getEffectiveFocusDistance(evalT);
+    const aperture = useLive ? stage.camera.aperture.value : stage.camera.aperture.at(t);
+    const velScale = shutterSec > 0 && !useLive ? 1 : 0;
+
+    stagePass.setPipeline(this.quadPipeline);
+    for (const item of items) {
+      const cache = this.gpuCache.get(item.node.id);
+      if (!cache) continue;
+      const currMVP = mat4Multiply(VP, item.worldMatrix);
+      const prevMVP = mat4Multiply(prevVP, item.prevWorldMatrix);
+      const modelView = mat4Multiply(V, item.worldMatrix);
+
+      const uData = new Float32Array(64);
+      uData.set(currMVP, 0);
+      uData.set(prevMVP, 16);
+      uData.set(modelView, 32);
+      uData[48] = item.width * 0.5;
+      uData[49] = item.height * 0.5;
+      uData[50] = item.worldOpacity;
+      uData[51] = 1 + item.emissive;
+      uData[52] = focusDist;
+      uData[53] = aperture;
+      uData[54] = frameIndex;
+      uData[55] = Math.max(0, cache.mipLevels - 1);
+      uData[56] = this.canvas.width;
+      uData[57] = this.canvas.height;
+      uData[58] = cache.texW;
+      uData[59] = cache.texH;
+      uData[60] = Math.max(0.1, stage.camera.near);
+      uData[61] = velScale;
+
+      dev.queue.writeBuffer(cache.uniformBuf, 0, uData);
+      stagePass.setBindGroup(0, cache.quadBindGroup);
+      stagePass.draw(6);
+    }
+    stagePass.end();
+
+    // 3. Tone-map Linear HDR -> swapchain sRGB + IGN dither
+    const toneMode = this.toneMap === 'agx' ? 1 : this.toneMap === 'aces' ? 2 : 0;
+    dev.queue.writeBuffer(this.toneUniformBuf, 0, new Float32Array([toneMode, frameIndex, 0, 0]));
+    const swapView = this.gpuCtx.getCurrentTexture().createView();
+    const outPass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: swapView,
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
+      ],
+    });
+    outPass.setPipeline(this.tonePipeline);
+    outPass.setBindGroup(0, this.toneBindGroup);
+    outPass.draw(3);
+    outPass.end();
+
+    dev.queue.submit([encoder.finish()]);
+  }
+
+  private ensureNodeGpuTexture(
+    item: FlattenedNode,
+    t: number
+  ): { cache: NodeGpuCacheEntry; needsMip: boolean } {
+    const dev = this.device;
+    const node = item.node;
+    const hash = node.getDirtyHash ? node.getDirtyHash(t) : null;
+    const directSrc = node.getTextureSource ? node.getTextureSource(t) : null;
+
+    let src: RenderAssetSource | null = directSrc;
+    let texW = 0;
+    let texH = 0;
+
+    if (directSrc) {
+      const rawW =
+        'videoWidth' in directSrc
+          ? directSrc.videoWidth
+          : 'naturalWidth' in directSrc
+            ? directSrc.naturalWidth
+            : directSrc.width;
+      const rawH =
+        'videoHeight' in directSrc
+          ? directSrc.videoHeight
+          : 'naturalHeight' in directSrc
+            ? directSrc.naturalHeight
+            : directSrc.height;
+      if (rawW <= 0 || rawH <= 0) {
+        src = null;
+      } else {
+        texW = rawW;
+        texH = rawH;
+      }
+    }
+    if (!src) {
+      const nodeDpr = clamp(node.dpr || 2, 1, 4);
+      texW = clamp(Math.round(item.width * nodeDpr), 2, this.maxTextureDim);
+      texH = clamp(Math.round(item.height * nodeDpr), 2, this.maxTextureDim);
+    }
+    texW = Math.max(2, texW);
+    texH = Math.max(2, texH);
+
+    let cache = this.gpuCache.get(node.id);
+    if (
+      cache &&
+      hash !== null &&
+      cache.hash === hash &&
+      cache.texW === texW &&
+      cache.texH === texH
+    ) {
+      return { cache, needsMip: false };
+    }
+
+    if (!src && node.renderSurface) {
+      if (!this.scratchCanvas) {
+        this.scratchCanvas = document.createElement('canvas');
+        this.scratchCtx = this.scratchCanvas.getContext('2d');
+      }
+      if (this.scratchCanvas && this.scratchCtx) {
+        if (this.scratchCanvas.width !== texW || this.scratchCanvas.height !== texH) {
+          this.scratchCanvas.width = texW;
+          this.scratchCanvas.height = texH;
+        }
+        const sctx = this.scratchCtx;
+        sctx.save();
+        sctx.setTransform(1, 0, 0, 1, 0, 0);
+        sctx.clearRect(0, 0, texW, texH);
+        sctx.scale(texW / item.width, texH / item.height);
+        node.renderSurface(sctx, item.width, item.height, t);
+        sctx.restore();
+        src = this.scratchCanvas;
+      }
+    }
+
+    const effectiveHash = src ? hash : null;
+    const mipLevels = Math.min(
+      MAX_MIP_LEVELS,
+      Math.max(1, Math.floor(Math.log2(Math.max(texW, texH))) + 1)
+    );
+
+    if (!cache || cache.texW !== texW || cache.texH !== texH) {
+      cache?.rgbaTex?.destroy?.();
+      cache?.mipTex?.destroy?.();
+      const rgbaTex = dev.createTexture({
+        size: [texW, texH, 1],
+        format: 'rgba8unorm',
+        usage: TEX_TEXTURE_BINDING | TEX_COPY_DST | TEX_RENDER_ATTACHMENT,
+      });
+      const mipTex = dev.createTexture({
+        size: [texW, texH, 1],
+        mipLevelCount: mipLevels,
+        format: this.stageFormat,
+        usage: TEX_TEXTURE_BINDING | TEX_RENDER_ATTACHMENT,
+      });
+      const uniformBuf =
+        cache?.uniformBuf ?? dev.createBuffer({ size: 256, usage: BUF_UNIFORM | BUF_COPY_DST });
+      const quadBindGroup = dev.createBindGroup({
+        layout: this.quadPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: this.sampler },
+          { binding: 1, resource: mipTex.createView() },
+          { binding: 2, resource: { buffer: uniformBuf } },
+        ],
+      });
+      cache = { hash: effectiveHash, texW, texH, mipLevels, rgbaTex, mipTex, uniformBuf, quadBindGroup };
+      this.gpuCache.set(node.id, cache);
+    } else {
+      cache.hash = effectiveHash;
+    }
+
+    if (!src) {
+      return { cache, needsMip: false };
+    }
+
+    dev.queue.copyExternalImageToTexture(
+      { source: src },
+      { texture: cache.rgbaTex },
+      [texW, texH]
+    );
+
+    return { cache, needsMip: true };
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private encodeMipChain(encoder: any, cache: NodeGpuCacheEntry): void {
+    const dev = this.device;
+    // Level 0: sRGB rgba8 -> Linear premultiplied rgba16float
+    const bg0 = dev.createBindGroup({
+      layout: this.convertPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: cache.rgbaTex.createView() },
+      ],
+    });
+    const p0 = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: cache.mipTex.createView({ baseMipLevel: 0, mipLevelCount: 1 }),
+          clearValue: { r: 0, g: 0, b: 0, a: 0 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
+      ],
+    });
+    p0.setPipeline(this.convertPipeline);
+    p0.setBindGroup(0, bg0);
+    p0.draw(3);
+    p0.end();
+
+    for (let lvl = 1; lvl < cache.mipLevels; lvl++) {
+      const bg = dev.createBindGroup({
+        layout: this.downPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: this.sampler },
+          { binding: 1, resource: cache.mipTex.createView({ baseMipLevel: lvl - 1, mipLevelCount: 1 }) },
+        ],
+      });
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: cache.mipTex.createView({ baseMipLevel: lvl, mipLevelCount: 1 }),
+            clearValue: { r: 0, g: 0, b: 0, a: 0 },
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+      });
+      pass.setPipeline(this.downPipeline);
+      pass.setBindGroup(0, bg);
+      pass.draw(3);
+      pass.end();
+    }
+  }
+
+  private encodeFloor(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    pass: any,
+    stage: Stage,
+    items: FlattenedNode[],
+    VP: Mat4,
+    bgLin: [number, number, number],
+    evalT?: number
+  ): void {
+    const f = this.floorOpts!;
+    const floorY = f.y ?? -320;
+    const isLightBg = bgLin[0] * 0.2126 + bgLin[1] * 0.7152 + bgLin[2] * 0.0722 > 0.35;
+    const [fr, fg, fb] = f.color
+      ? parseHexRgb01(f.color).map(srgbChannelToLinear)
+      : bgLin;
+    const [gr, gg, gb] = parseHexRgb01(f.gridColor ?? (isLightBg ? '#CBD5E1' : '#27272A')).map(
+      srgbChannelToLinear
+    );
+    const camPos = evalT !== undefined ? stage.camera.position.at(evalT) : stage.camera.position.value;
+
+    const data = new Float32Array(160);
+    data.set(VP, 0);
+    data[16] = floorY;
+    data[17] = f.gridSpacing ?? 120;
+    data[18] = f.fadeRadius ?? 2400;
+    data[19] = f.shadowOpacity ?? 0.34;
+    data[20] = fr;
+    data[21] = fg;
+    data[22] = fb;
+
+    let casterCount = 0;
+    for (const item of items) {
+      if (!item.node.castShadow || casterCount >= MAX_SHADOW_CASTERS) continue;
+      const m = item.worldMatrix;
+      const cx = m[12];
+      const cy = m[13];
+      const cz = m[14];
+      const elev = cy - item.height * 0.5 - floorY;
+      const off = 32 + casterCount * 8;
+      data[off] = cx;
+      data[off + 1] = Math.max(0, elev);
+      data[off + 2] = cz;
+      data[off + 3] = item.width * 0.5;
+      data[off + 4] = Math.max(40, item.height * 0.25);
+      data[off + 5] = item.worldOpacity;
+      casterCount++;
+    }
+    data[23] = casterCount;
+    data[24] = gr;
+    data[25] = gg;
+    data[26] = gb;
+    data[27] = bgLin[0];
+    data[28] = bgLin[1];
+    data[29] = bgLin[2];
+    data[30] = camPos[0];
+    data[31] = camPos[2];
+
+    this.device.queue.writeBuffer(this.floorUniformBuf, 0, data);
+    pass.setPipeline(this.floorPipeline);
+    pass.setBindGroup(0, this.floorBindGroup);
+    pass.draw(6);
+  }
+
+  private renderCanvas2DFallback(
+    stage: Stage,
+    items: FlattenedNode[],
+    evalT: number | undefined,
+    t: number
+  ): void {
+    const ctx = this.ctx2d;
+    if (!ctx) return;
+    const cw = this.canvas.width;
+    const ch = this.canvas.height;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = evalT !== undefined ? stage.background.at(evalT) : stage.background.value;
+    ctx.fillRect(0, 0, cw, ch);
+
+    for (const item of items) {
+      const m = item.worldMatrix;
+      const center = stage.camera.projectPoint([m[12], m[13], m[14]], cw, ch, evalT);
+      if (!center.visible) continue;
+      const rightPt = stage.camera.projectPoint(
+        [m[12] + m[0] * item.width * 0.5, m[13] + m[1] * item.width * 0.5, m[14] + m[2] * item.width * 0.5],
+        cw,
+        ch,
+        evalT
+      );
+      const upPt = stage.camera.projectPoint(
+        [m[12] + m[4] * item.height * 0.5, m[13] + m[5] * item.height * 0.5, m[14] + m[6] * item.height * 0.5],
+        cw,
+        ch,
+        evalT
+      );
+      const drawW = Math.max(2, Math.hypot(rightPt.x - center.x, rightPt.y - center.y) * 2);
+      const drawH = Math.max(2, Math.hypot(upPt.x - center.x, upPt.y - center.y) * 2);
+
+      const hash = item.node.getDirtyHash ? item.node.getDirtyHash(t) : null;
+      const directSrc = item.node.getTextureSource ? item.node.getTextureSource(t) : null;
+      let drawSource: RenderAssetSource | null = directSrc;
+
+      if (!drawSource && item.node.renderSurface) {
+        let entry = this.cache2d.get(item.node.id);
+        const targetW = Math.max(2, Math.round(item.width));
+        const targetH = Math.max(2, Math.round(item.height));
+        const needDraw =
+          !entry ||
+          hash === null ||
+          entry.hash !== hash ||
+          entry.canvas.width !== targetW ||
+          entry.canvas.height !== targetH;
+        if (!entry && typeof document !== 'undefined') {
+          const c = document.createElement('canvas');
+          c.width = targetW;
+          c.height = targetH;
+          const c2 = c.getContext('2d');
+          if (c2) {
+            entry = { hash: null, canvas: c, ctx: c2 };
+            this.cache2d.set(item.node.id, entry);
+          }
+        }
+        if (entry && needDraw) {
+          if (entry.canvas.width !== targetW || entry.canvas.height !== targetH) {
+            entry.canvas.width = targetW;
+            entry.canvas.height = targetH;
+          }
+          entry.ctx.clearRect(0, 0, entry.canvas.width, entry.canvas.height);
+          item.node.renderSurface(entry.ctx, item.width, item.height, t);
+          entry.hash = hash;
+        } else if (!entry) {
+          // Headless Node mock canvas path (no `document`): invoke renderSurface directly on ctx
+          ctx.save();
+          ctx.globalAlpha = item.worldOpacity;
+          ctx.translate(center.x - drawW * 0.5, center.y - drawH * 0.5);
+          item.node.renderSurface(ctx, item.width, item.height, t);
+          ctx.restore();
+          continue;
+        }
+        drawSource = entry.canvas;
+      }
+
+      if (drawSource) {
+        ctx.save();
+        ctx.globalAlpha = item.worldOpacity;
+        ctx.drawImage(
+          drawSource as CanvasImageSource,
+          center.x - drawW * 0.5,
+          center.y - drawH * 0.5,
+          drawW,
+          drawH
+        );
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+  }
+
+  dispose(): void {
+    this.hdrTex?.destroy?.();
+    this.floorUniformBuf?.destroy?.();
+    this.toneUniformBuf?.destroy?.();
+    for (const c of this.gpuCache.values()) {
+      c.rgbaTex?.destroy?.();
+      c.mipTex?.destroy?.();
+      c.uniformBuf?.destroy?.();
+    }
+    this.gpuCache.clear();
+    this.cache2d.clear();
+  }
+}

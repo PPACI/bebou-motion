@@ -1,5 +1,7 @@
-import { compileAct, createAllAction, createDeferredAction, Prop, resolveEaseDuration, } from './reactive.js';
+import { Camera3D } from './camera3d.js';
+import { compileAct, createAllAction, Prop, } from './reactive.js';
 import { createSoundtrackHandle, } from './soundtrack.js';
+export { Camera3D as CameraProxy } from './camera3d.js';
 export function mat4Identity() {
     const m = new Float32Array(16);
     m[0] = 1;
@@ -63,10 +65,19 @@ export function mat4FromTRS(tx, ty, tz, rotXDeg, rotYDeg, rotZDeg, sx, sy, sz) {
     m[15] = 1;
     return m;
 }
-function unpackVec3(v) {
+/** Transforms a 3D point `(x, y, z, 1)` by column-major `Mat4`, returning `[x, y, z, w]`. */
+export function mat4TransformPoint(m, x, y, z) {
+    return [
+        m[0] * x + m[4] * y + m[8] * z + m[12],
+        m[1] * x + m[5] * y + m[9] * z + m[13],
+        m[2] * x + m[6] * y + m[10] * z + m[14],
+        m[3] * x + m[7] * y + m[11] * z + m[15],
+    ];
+}
+export function unpackVec3(v) {
     return Array.isArray(v) ? [v[0], v[1], v[2]] : [v.x, v.y, v.z];
 }
-function createVec3Proxy(px, py, pz) {
+export function createVec3Proxy(px, py, pz) {
     return {
         get value() {
             return [px.value, py.value, pz.value];
@@ -163,6 +174,9 @@ export class Node3D {
     position;
     rotation;
     scale;
+    renderOrder;
+    castShadow;
+    dpr;
     parent = null;
     _children = [];
     constructor(opts = {}) {
@@ -187,6 +201,9 @@ export class Node3D {
         this.position = createVec3Proxy(this.x, this.y, this.z);
         this.rotation = createVec3Proxy(this.rotX, this.rotY, this.rotZ);
         this.scale = createScaleProxy(this.scaleX, this.scaleY, this.scaleZ);
+        this.renderOrder = opts.renderOrder ?? 0;
+        this.castShadow = opts.castShadow ?? false;
+        this.dpr = opts.dpr ?? 2;
     }
     get children() {
         return this._children;
@@ -260,72 +277,6 @@ export class Group3D extends Node3D {
     type = 'group';
 }
 /**
- * Reactive 3D camera rig attached to `Stage`, ready for Epic 2's full `Camera3D` projection pipeline.
- */
-export class CameraProxy {
-    x = new Prop(0, 'number');
-    y = new Prop(0, 'number');
-    z = new Prop(1000, 'number');
-    targetX = new Prop(0, 'number');
-    targetY = new Prop(0, 'number');
-    targetZ = new Prop(0, 'number');
-    fov = new Prop(45, 'number');
-    roll = new Prop(0, 'number');
-    focusDistance = new Prop(1000, 'number');
-    aperture = new Prop(0, 'number');
-    position;
-    target;
-    constructor() {
-        this.position = createVec3Proxy(this.x, this.y, this.z);
-        this.target = createVec3Proxy(this.targetX, this.targetY, this.targetZ);
-    }
-    flyTo(pose, opts = {}) {
-        return createDeferredAction((startTime) => {
-            const actions = [];
-            if (pose.position !== undefined) {
-                actions.push(this.position.to(pose.position, opts));
-            }
-            else {
-                if (pose.x !== undefined)
-                    actions.push(this.x.to(pose.x, opts));
-                if (pose.y !== undefined)
-                    actions.push(this.y.to(pose.y, opts));
-                if (pose.z !== undefined)
-                    actions.push(this.z.to(pose.z, opts));
-            }
-            if (pose.lookAt !== undefined) {
-                const endTime = startTime + Math.max(0, opts.delay ?? 0) + resolveEaseDuration(opts.ease, opts.duration);
-                const pt = pose.lookAt instanceof Node3D ? pose.lookAt.getWorldPosition(endTime) : pose.lookAt;
-                actions.push(this.target.to(pt, opts));
-            }
-            if (pose.fov !== undefined)
-                actions.push(this.fov.to(pose.fov, opts));
-            if (pose.roll !== undefined)
-                actions.push(this.roll.to(pose.roll, opts));
-            if (pose.focusDistance !== undefined)
-                actions.push(this.focusDistance.to(pose.focusDistance, opts));
-            if (pose.aperture !== undefined)
-                actions.push(this.aperture.to(pose.aperture, opts));
-            return { kind: 'all', actions };
-        });
-    }
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    getProps() {
-        return [
-            this.x,
-            this.y,
-            this.z,
-            this.targetX,
-            this.targetY,
-            this.targetZ,
-            this.fov,
-            this.roll,
-            this.focusDistance,
-            this.aperture,
-        ];
-    }
-}
-/**
  * Root reactive TypeScript scene graph supporting both 0.000-drift deterministic `seek(t)`
  * and live 120 Hz imperative mutation (`stepLive(dt)`).
  */
@@ -349,7 +300,7 @@ export class Stage {
         this.background = new Prop(opts.background ?? '#09090b', 'color');
         this.look = opts.look;
         this.root = new Group3D({ id: 'stage-root' });
-        this.camera = new CameraProxy();
+        this.camera = new Camera3D();
     }
     get duration() {
         return this.explicitDuration ?? Math.max(0, this.getCompiledDuration());

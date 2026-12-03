@@ -1,12 +1,18 @@
+import { Camera3D } from './camera3d.js';
 import { Prop, type ActHelpers, type Action, type SpringSpec, type TweenOptions, type Vec3 } from './reactive.js';
 import { type SoundtrackHandle, type SoundtrackOptions, type SoundtrackSource } from './soundtrack.js';
-import type { SpringConfig } from './types.js';
+import type { RenderAssetSource, SpringConfig } from './types.js';
+export type { CameraFlyToTarget } from './camera3d.js';
+export { Camera3D as CameraProxy } from './camera3d.js';
 /** 16-element column-major 4x4 transformation matrix (WGSL `mat4x4<f32>` compatible). */
 export type Mat4 = Float32Array;
 export declare function mat4Identity(): Mat4;
 export declare function mat4Multiply(a: Mat4, b: Mat4): Mat4;
 /** Builds column-major `T(x, y, z) * Rz(rotZ) * Ry(rotY) * Rx(rotX) * S(sx, sy, sz)` (angles in degrees). */
 export declare function mat4FromTRS(tx: number, ty: number, tz: number, rotXDeg: number, rotYDeg: number, rotZDeg: number, sx: number, sy: number, sz: number): Mat4;
+/** Transforms a 3D point `(x, y, z, 1)` by column-major `Mat4`, returning `[x, y, z, w]`. */
+export declare function mat4TransformPoint(m: Mat4, x: number, y: number, z: number): [number, number, number, number];
+export declare function unpackVec3(v: Vec3): [number, number, number];
 export interface Vec3PropProxy {
     readonly value: [number, number, number];
     at(t: number): [number, number, number];
@@ -23,6 +29,7 @@ export interface ScalePropProxy {
     set(value: number | Vec3): void;
     springTo(target: number | Vec3, cfg?: SpringConfig | SpringSpec): void;
 }
+export declare function createVec3Proxy(px: Prop<number>, py: Prop<number>, pz: Prop<number>): Vec3PropProxy;
 export interface Node3DOptions {
     id?: string;
     x?: number;
@@ -42,6 +49,12 @@ export interface Node3DOptions {
     emissive?: number;
     width?: number;
     height?: number;
+    /** Explicit painter-order bias (default 0; higher renders on top, e.g. Cursor3D = 100) */
+    renderOrder?: number;
+    /** Whether this node casts an analytical shadow onto the studio floor (default false on base/group) */
+    castShadow?: boolean;
+    /** Preferred rasterization DPR for Canvas2D-backed nodes (default 2) */
+    dpr?: number;
 }
 /**
  * Base composable 3D scene-graph node with reactive `Prop<T>` transforms and world-matrix inheritance.
@@ -66,9 +79,22 @@ export declare class Node3D {
     readonly position: Vec3PropProxy;
     readonly rotation: Vec3PropProxy;
     readonly scale: ScalePropProxy;
+    renderOrder: number;
+    castShadow: boolean;
+    dpr: number;
     parent: Node3D | null;
     private readonly _children;
     constructor(opts?: Node3DOptions);
+    /** Optional dirty-hash cache key for GPU texture reuse (`null` = upload every frame). */
+    getDirtyHash?(t: number): string | null;
+    /** Optional zero-copy GPU texture source (e.g. HTMLVideoElement, ImageBitmap). */
+    getTextureSource?(t: number): RenderAssetSource | null;
+    /** Optional HiDPI Canvas 2D surface renderer for vector/UI/code nodes. */
+    renderSurface?(ctx: CanvasRenderingContext2D, width: number, height: number, t: number): void;
+    /** Optional async frame preparation hook (e.g. video seek or SVG/HTML rasterization). */
+    prepare?(t: number): Promise<void>;
+    /** Optional resource cleanup hook. */
+    dispose?(): void;
     get children(): readonly Node3D[];
     add(...nodes: Node3D[]): this;
     remove(...nodes: Node3D[]): this;
@@ -82,37 +108,6 @@ export declare class Node3D {
 }
 export declare class Group3D extends Node3D {
     readonly type = "group";
-}
-export interface CameraFlyToTarget {
-    x?: number;
-    y?: number;
-    z?: number;
-    position?: Vec3;
-    lookAt?: Vec3 | Node3D;
-    fov?: number;
-    roll?: number;
-    focusDistance?: number;
-    aperture?: number;
-}
-/**
- * Reactive 3D camera rig attached to `Stage`, ready for Epic 2's full `Camera3D` projection pipeline.
- */
-export declare class CameraProxy {
-    readonly x: Prop<number>;
-    readonly y: Prop<number>;
-    readonly z: Prop<number>;
-    readonly targetX: Prop<number>;
-    readonly targetY: Prop<number>;
-    readonly targetZ: Prop<number>;
-    readonly fov: Prop<number>;
-    readonly roll: Prop<number>;
-    readonly focusDistance: Prop<number>;
-    readonly aperture: Prop<number>;
-    readonly position: Vec3PropProxy;
-    readonly target: Vec3PropProxy;
-    constructor();
-    flyTo(pose: CameraFlyToTarget, opts?: TweenOptions): Action;
-    getProps(): Prop<any>[];
 }
 export interface StageOptions {
     width?: number;
@@ -133,7 +128,7 @@ export declare class Stage {
     readonly background: Prop<string>;
     look?: string | Record<string, unknown>;
     readonly root: Group3D;
-    readonly camera: CameraProxy;
+    readonly camera: Camera3D;
     private explicitDuration?;
     private compiledEnd;
     private _currentTime;

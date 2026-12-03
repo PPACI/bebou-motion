@@ -1449,6 +1449,390 @@ function compileAct(fn, startTime = 0) {
   return maxEnd;
 }
 
+// dist/camera3d.js
+function normalize3(x, y, z) {
+  const len = Math.hypot(x, y, z);
+  if (len < 1e-6)
+    return [0, 0, -1];
+  return [x / len, y / len, z / len];
+}
+function cross3(ax, ay, az, bx, by, bz) {
+  return [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx];
+}
+function mat4LookAt(eye, target, up) {
+  const fx = target[0] - eye[0];
+  const fy = target[1] - eye[1];
+  const fz = target[2] - eye[2];
+  const [fwdX, fwdY, fwdZ] = normalize3(fx, fy, fz);
+  const zx = -fwdX;
+  const zy = -fwdY;
+  const zz = -fwdZ;
+  let [rx, ry, rz] = cross3(up[0], up[1], up[2], zx, zy, zz);
+  if (Math.hypot(rx, ry, rz) < 1e-5) {
+    const altUp = Math.abs(zy) > 0.9 ? [0, 0, -1] : [0, 1, 0];
+    [rx, ry, rz] = cross3(altUp[0], altUp[1], altUp[2], zx, zy, zz);
+  }
+  [rx, ry, rz] = normalize3(rx, ry, rz);
+  const [ux, uy, uz] = cross3(zx, zy, zz, rx, ry, rz);
+  const m = new Float32Array(16);
+  m[0] = rx;
+  m[1] = ux;
+  m[2] = zx;
+  m[3] = 0;
+  m[4] = ry;
+  m[5] = uy;
+  m[6] = zy;
+  m[7] = 0;
+  m[8] = rz;
+  m[9] = uz;
+  m[10] = zz;
+  m[11] = 0;
+  m[12] = -(rx * eye[0] + ry * eye[1] + rz * eye[2]);
+  m[13] = -(ux * eye[0] + uy * eye[1] + uz * eye[2]);
+  m[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+  m[15] = 1;
+  return m;
+}
+function mat4PerspectiveWebGPU(fovDeg, aspect, near, far) {
+  const safeAspect = Math.max(0.1, Number.isFinite(aspect) ? aspect : 16 / 9);
+  const safeNear = Math.max(0.1, near);
+  const safeFar = Math.max(safeNear + 1, far);
+  const f = 1 / Math.tan(clamp(fovDeg, 5, 160) * Math.PI / 360);
+  const nf = 1 / (safeNear - safeFar);
+  const m = new Float32Array(16);
+  m[0] = f / safeAspect;
+  m[5] = f;
+  m[10] = safeFar * nf;
+  m[11] = -1;
+  m[14] = safeFar * safeNear * nf;
+  m[15] = 0;
+  return m;
+}
+function mat4ViewRollAndOffset(rollDeg, ox, oy) {
+  const rad = rollDeg * Math.PI / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const m = new Float32Array(16);
+  m[0] = c;
+  m[1] = s;
+  m[4] = -s;
+  m[5] = c;
+  m[10] = 1;
+  m[12] = ox;
+  m[13] = oy;
+  m[15] = 1;
+  return m;
+}
+function evalEaseScalar(u, elapsed, ease) {
+  if (!ease)
+    return applyEasing(u, "easeInOutCubic", elapsed);
+  if (typeof ease === "object" && !Array.isArray(ease) && ease.kind === "spring") {
+    return solveSpring(elapsed, ease);
+  }
+  if (Array.isArray(ease)) {
+    return applyEasing(u, "linear", elapsed, void 0, ease);
+  }
+  if (typeof ease === "string" && ease.startsWith("spring")) {
+    const preset = SPRING_PRESETS[ease] ?? SPRING_PRESETS.spring;
+    return solveSpring(elapsed, preset);
+  }
+  return applyEasing(u, ease, elapsed);
+}
+var Camera3D = class {
+  x = new Prop(0, "number");
+  y = new Prop(0, "number");
+  z = new Prop(1e3, "number");
+  targetX = new Prop(0, "number");
+  targetY = new Prop(0, "number");
+  targetZ = new Prop(0, "number");
+  fov = new Prop(45, "number");
+  roll = new Prop(0, "number");
+  focusDistance = new Prop(1e3, "number");
+  aperture = new Prop(0, "number");
+  shutterAngle = new Prop(180, "number");
+  position;
+  target;
+  up = [0, 1, 0];
+  near = 10;
+  far = 12e3;
+  focusTarget = null;
+  shakeSpec = null;
+  constructor() {
+    this.position = createVec3Proxy(this.x, this.y, this.z);
+    this.target = createVec3Proxy(this.targetX, this.targetY, this.targetZ);
+  }
+  evalProp(p, t) {
+    return t !== void 0 ? p.at(t) : p.value;
+  }
+  resolvePoint(nodeOrPoint, t) {
+    return nodeOrPoint instanceof Node3D ? nodeOrPoint.getWorldPosition(t) : unpackVec3(nodeOrPoint);
+  }
+  /** Animates camera pose/lens smoothly to `pose` (`lookAt` resolves moving nodes at destination time). */
+  flyTo(pose, opts = {}) {
+    return createDeferredAction((startTime) => {
+      const actions = [];
+      if (pose.position !== void 0) {
+        actions.push(this.position.to(pose.position, opts));
+      } else {
+        if (pose.x !== void 0)
+          actions.push(this.x.to(pose.x, opts));
+        if (pose.y !== void 0)
+          actions.push(this.y.to(pose.y, opts));
+        if (pose.z !== void 0)
+          actions.push(this.z.to(pose.z, opts));
+      }
+      if (pose.lookAt !== void 0) {
+        const endTime = startTime + Math.max(0, opts.delay ?? 0) + resolveEaseDuration(opts.ease, opts.duration);
+        const pt = this.resolvePoint(pose.lookAt, endTime);
+        actions.push(this.target.to(pt, opts));
+      }
+      if (pose.fov !== void 0)
+        actions.push(this.fov.to(pose.fov, opts));
+      if (pose.roll !== void 0)
+        actions.push(this.roll.to(pose.roll, opts));
+      if (pose.focusDistance !== void 0)
+        actions.push(this.focusDistance.to(pose.focusDistance, opts));
+      if (pose.aperture !== void 0)
+        actions.push(this.aperture.to(pose.aperture, opts));
+      if (pose.shutterAngle !== void 0)
+        actions.push(this.shutterAngle.to(pose.shutterAngle, opts));
+      return { kind: "all", actions };
+    });
+  }
+  /**
+   * Orbits smoothly along a constant-radius (or interpolated-radius) spherical arc around `nodeOrPoint`.
+   * Compiles to deterministic piecewise segments on `x/y/z` so it composes cleanly with `flyTo()` and `seek(t)`.
+   */
+  orbitAround(nodeOrPoint, opts) {
+    return createDeferredAction((startTime) => {
+      const delay = Math.max(0, opts.delay ?? 0);
+      const t0 = startTime + delay;
+      const dur = resolveEaseDuration(opts.ease, opts.duration);
+      const center = this.resolvePoint(nodeOrPoint, t0 + dur);
+      const curPos = this.position.at(t0);
+      const dx = curPos[0] - center[0];
+      const dy = curPos[1] - center[1];
+      const dz = curPos[2] - center[2];
+      const curDist = Math.max(1e-3, Math.hypot(dx, dy, dz));
+      const curYaw = Math.atan2(dx, dz) * 180 / Math.PI;
+      const curPitch = Math.asin(clamp(dy / curDist, -1, 1)) * 180 / Math.PI;
+      const isRel = opts.relative !== false;
+      const targetYaw = isRel ? curYaw + opts.yaw : opts.yaw;
+      const targetPitch = clamp(opts.pitch !== void 0 ? isRel ? curPitch + opts.pitch : opts.pitch : curPitch, -85, 85);
+      const targetDist = Math.max(this.near + 10, opts.distance ?? curDist);
+      const steps = dur <= 0 ? 1 : clamp(Math.ceil(dur * 30), 12, 60);
+      const stepDur = dur <= 0 ? 0 : dur / steps;
+      const deg = Math.PI / 180;
+      const xChain = [];
+      const yChain = [];
+      const zChain = [];
+      for (let i = 1; i <= steps; i++) {
+        const u = i / steps;
+        const e = i === steps ? 1 : evalEaseScalar(u, u * dur, opts.ease);
+        const yawRad = lerp(curYaw, targetYaw, e) * deg;
+        const pitchRad = clamp(lerp(curPitch, targetPitch, e), -85, 85) * deg;
+        const dist = lerp(curDist, targetDist, e);
+        const cosP = Math.cos(pitchRad);
+        const px = center[0] + dist * cosP * Math.sin(yawRad);
+        const py = center[1] + dist * Math.sin(pitchRad);
+        const pz = center[2] + dist * cosP * Math.cos(yawRad);
+        const segOpts = {
+          duration: stepDur,
+          ease: "linear",
+          delay: i === 1 ? delay : 0
+        };
+        xChain.push(this.x.to(px, segOpts));
+        yChain.push(this.y.to(py, segOpts));
+        zChain.push(this.z.to(pz, segOpts));
+      }
+      return {
+        kind: "all",
+        actions: [
+          { kind: "chain", actions: xChain },
+          { kind: "chain", actions: yChain },
+          { kind: "chain", actions: zChain },
+          this.target.to(center, { duration: dur, ease: opts.ease, delay })
+        ]
+      };
+    });
+  }
+  /**
+   * Dives through a foreground `portalNode` along its world `-Z` normal and settles in front of `nextTarget`.
+   */
+  flyThrough(portalNode, nextTarget, opts = {}) {
+    return createDeferredAction((startTime) => {
+      const delay = Math.max(0, opts.delay ?? 0);
+      const dur = resolveEaseDuration(opts.ease, opts.duration ?? 1.4);
+      const tMid = startTime + delay + dur * 0.48;
+      const tEnd = startTime + delay + dur;
+      const wm = portalNode.getWorldMatrix(tMid);
+      const portalPos = [wm[12], wm[13], wm[14]];
+      const [nx, ny, nz] = normalize3(-wm[8], -wm[9], -wm[10]);
+      const overshoot = opts.overshoot ?? 240;
+      const midPos = [
+        portalPos[0] + nx * overshoot,
+        portalPos[1] + ny * overshoot,
+        portalPos[2] + nz * overshoot
+      ];
+      const destTarget = this.resolvePoint(nextTarget, tEnd);
+      const exitDist = opts.exitDistance ?? 900;
+      const endPos = [
+        destTarget[0] - nx * exitDist,
+        destTarget[1] - ny * exitDist,
+        destTarget[2] - nz * exitDist
+      ];
+      return {
+        kind: "chain",
+        actions: [
+          {
+            kind: "all",
+            actions: [
+              this.position.to(midPos, { duration: dur * 0.48, ease: "easeInCubic", delay }),
+              this.target.to(destTarget, { duration: dur * 0.48, ease: "easeInOutCubic", delay })
+            ]
+          },
+          {
+            kind: "all",
+            actions: [
+              this.position.to(endPos, { duration: dur * 0.52, ease: opts.ease ?? "easeOutCubic" }),
+              this.target.to(destTarget, { duration: dur * 0.52, ease: opts.ease ?? "easeOutCubic" })
+            ]
+          }
+        ]
+      };
+    });
+  }
+  /** Automatically tracks `focusDistance` to a static point or moving `Node3D` (pass `null` to disable). */
+  focusOn(nodeOrPoint) {
+    this.focusTarget = nodeOrPoint;
+    return this;
+  }
+  /** Evaluates effective optical focus distance along camera forward axis at time `t`. */
+  getEffectiveFocusDistance(t) {
+    if (!this.focusTarget) {
+      return clamp(this.evalProp(this.focusDistance, t), this.near, this.far);
+    }
+    const eye = [
+      this.evalProp(this.x, t),
+      this.evalProp(this.y, t),
+      this.evalProp(this.z, t)
+    ];
+    const tgt = [
+      this.evalProp(this.targetX, t),
+      this.evalProp(this.targetY, t),
+      this.evalProp(this.targetZ, t)
+    ];
+    const [fx, fy, fz] = normalize3(tgt[0] - eye[0], tgt[1] - eye[1], tgt[2] - eye[2]);
+    const focusPt = this.resolvePoint(this.focusTarget, t);
+    const proj = (focusPt[0] - eye[0]) * fx + (focusPt[1] - eye[1]) * fy + (focusPt[2] - eye[2]) * fz;
+    return clamp(proj, this.near, this.far);
+  }
+  /** Adds a deterministic exponentially-decayed procedural camera shake starting at `opts.start`. */
+  shake(opts) {
+    this.shakeSpec = {
+      trauma: clamp(opts.trauma, 0, 1),
+      decay: Math.max(0.05, opts.decay ?? 3.5),
+      seed: opts.seed ?? 1,
+      start: opts.start ?? 0,
+      maxOffsetPx: opts.maxOffsetPx ?? 24,
+      maxRollDeg: opts.maxRollDeg ?? 2.5
+    };
+    return this;
+  }
+  clearShake() {
+    this.shakeSpec = null;
+    return this;
+  }
+  evalShake(t) {
+    if (!this.shakeSpec || t === void 0)
+      return [0, 0, 0];
+    const dt = t - this.shakeSpec.start;
+    if (dt < 0 || dt > 10 / this.shakeSpec.decay)
+      return [0, 0, 0];
+    const amp = this.shakeSpec.trauma * this.shakeSpec.trauma * Math.exp(-this.shakeSpec.decay * dt);
+    if (amp < 1e-5)
+      return [0, 0, 0];
+    const s = this.shakeSpec.seed * 13.37;
+    const nx = Math.sin(dt * 37.1 + s) * 0.65 + Math.cos(dt * 71.3 + s * 2.1) * 0.35;
+    const ny = Math.cos(dt * 43.7 + s * 1.7) * 0.65 + Math.sin(dt * 83.9 + s * 3.3) * 0.35;
+    const nr = Math.sin(dt * 29.3 + s * 2.9) * 0.7 + Math.cos(dt * 59.1 + s * 0.7) * 0.3;
+    return [
+      nx * this.shakeSpec.maxOffsetPx * amp,
+      ny * this.shakeSpec.maxOffsetPx * amp,
+      nr * this.shakeSpec.maxRollDeg * amp
+    ];
+  }
+  /** Evaluates the 4x4 column-major view matrix (lookAt + roll + deterministic shake). */
+  getViewMatrix(t) {
+    const eye = [
+      this.evalProp(this.x, t),
+      this.evalProp(this.y, t),
+      this.evalProp(this.z, t)
+    ];
+    const tgt = [
+      this.evalProp(this.targetX, t),
+      this.evalProp(this.targetY, t),
+      this.evalProp(this.targetZ, t)
+    ];
+    const baseView = mat4LookAt(eye, tgt, this.up);
+    const rollDeg = this.evalProp(this.roll, t);
+    const [sx, sy, sRoll] = this.evalShake(t);
+    const totalRoll = rollDeg + sRoll;
+    if (Math.abs(totalRoll) < 1e-5 && Math.abs(sx) < 1e-5 && Math.abs(sy) < 1e-5) {
+      return baseView;
+    }
+    return mat4Multiply(mat4ViewRollAndOffset(totalRoll, sx, sy), baseView);
+  }
+  /** Evaluates the 4x4 column-major WebGPU perspective projection matrix (Z in [0, 1]). */
+  getProjectionMatrix(aspect, t) {
+    return mat4PerspectiveWebGPU(this.evalProp(this.fov, t), aspect, this.near, this.far);
+  }
+  /** Evaluates combined `P * V` matrix. */
+  getViewProjectionMatrix(aspect, t) {
+    return mat4Multiply(this.getProjectionMatrix(aspect, t), this.getViewMatrix(t));
+  }
+  /** Projects a 3D world point into 2D screen pixels (`+X` right, `+Y` down) + view depth + WebGPU `ndcZ`. */
+  projectPoint(worldPos, width, height, t) {
+    const [wx, wy, wz] = unpackVec3(worldPos);
+    const aspect = width / Math.max(1, height);
+    const V = this.getViewMatrix(t);
+    const P = this.getProjectionMatrix(aspect, t);
+    const [, , vz] = mat4TransformPoint(V, wx, wy, wz);
+    const depth = -vz;
+    const VP = mat4Multiply(P, V);
+    const [cx, cy, cz, cw] = mat4TransformPoint(VP, wx, wy, wz);
+    if (cw <= 1e-5) {
+      return { x: width * 0.5, y: height * 0.5, depth, ndcZ: -1, visible: false };
+    }
+    const ndcX = cx / cw;
+    const ndcY = cy / cw;
+    const ndcZ = cz / cw;
+    return {
+      x: (ndcX * 0.5 + 0.5) * width,
+      y: (0.5 - ndcY * 0.5) * height,
+      depth,
+      ndcZ,
+      visible: depth >= this.near && depth <= this.far && ndcZ >= 0 && ndcZ <= 1
+    };
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [
+      this.x,
+      this.y,
+      this.z,
+      this.targetX,
+      this.targetY,
+      this.targetZ,
+      this.fov,
+      this.roll,
+      this.focusDistance,
+      this.aperture,
+      this.shutterAngle
+    ];
+  }
+};
+
 // dist/stage.js
 function mat4Identity() {
   const m = new Float32Array(16);
@@ -1510,6 +1894,14 @@ function mat4FromTRS(tx, ty, tz, rotXDeg, rotYDeg, rotZDeg, sx, sy, sz) {
   m[14] = tz;
   m[15] = 1;
   return m;
+}
+function mat4TransformPoint(m, x, y, z) {
+  return [
+    m[0] * x + m[4] * y + m[8] * z + m[12],
+    m[1] * x + m[5] * y + m[9] * z + m[13],
+    m[2] * x + m[6] * y + m[10] * z + m[14],
+    m[3] * x + m[7] * y + m[11] * z + m[15]
+  ];
 }
 function unpackVec3(v) {
   return Array.isArray(v) ? [v[0], v[1], v[2]] : [v.x, v.y, v.z];
@@ -1608,6 +2000,9 @@ var Node3D = class {
   position;
   rotation;
   scale;
+  renderOrder;
+  castShadow;
+  dpr;
   parent = null;
   _children = [];
   constructor(opts = {}) {
@@ -1632,6 +2027,9 @@ var Node3D = class {
     this.position = createVec3Proxy(this.x, this.y, this.z);
     this.rotation = createVec3Proxy(this.rotX, this.rotY, this.rotZ);
     this.scale = createScaleProxy(this.scaleX, this.scaleY, this.scaleZ);
+    this.renderOrder = opts.renderOrder ?? 0;
+    this.castShadow = opts.castShadow ?? false;
+    this.dpr = opts.dpr ?? 2;
   }
   get children() {
     return this._children;
@@ -1704,68 +2102,6 @@ var Node3D = class {
 var Group3D = class extends Node3D {
   type = "group";
 };
-var CameraProxy = class {
-  x = new Prop(0, "number");
-  y = new Prop(0, "number");
-  z = new Prop(1e3, "number");
-  targetX = new Prop(0, "number");
-  targetY = new Prop(0, "number");
-  targetZ = new Prop(0, "number");
-  fov = new Prop(45, "number");
-  roll = new Prop(0, "number");
-  focusDistance = new Prop(1e3, "number");
-  aperture = new Prop(0, "number");
-  position;
-  target;
-  constructor() {
-    this.position = createVec3Proxy(this.x, this.y, this.z);
-    this.target = createVec3Proxy(this.targetX, this.targetY, this.targetZ);
-  }
-  flyTo(pose, opts = {}) {
-    return createDeferredAction((startTime) => {
-      const actions = [];
-      if (pose.position !== void 0) {
-        actions.push(this.position.to(pose.position, opts));
-      } else {
-        if (pose.x !== void 0)
-          actions.push(this.x.to(pose.x, opts));
-        if (pose.y !== void 0)
-          actions.push(this.y.to(pose.y, opts));
-        if (pose.z !== void 0)
-          actions.push(this.z.to(pose.z, opts));
-      }
-      if (pose.lookAt !== void 0) {
-        const endTime = startTime + Math.max(0, opts.delay ?? 0) + resolveEaseDuration(opts.ease, opts.duration);
-        const pt = pose.lookAt instanceof Node3D ? pose.lookAt.getWorldPosition(endTime) : pose.lookAt;
-        actions.push(this.target.to(pt, opts));
-      }
-      if (pose.fov !== void 0)
-        actions.push(this.fov.to(pose.fov, opts));
-      if (pose.roll !== void 0)
-        actions.push(this.roll.to(pose.roll, opts));
-      if (pose.focusDistance !== void 0)
-        actions.push(this.focusDistance.to(pose.focusDistance, opts));
-      if (pose.aperture !== void 0)
-        actions.push(this.aperture.to(pose.aperture, opts));
-      return { kind: "all", actions };
-    });
-  }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getProps() {
-    return [
-      this.x,
-      this.y,
-      this.z,
-      this.targetX,
-      this.targetY,
-      this.targetZ,
-      this.fov,
-      this.roll,
-      this.focusDistance,
-      this.aperture
-    ];
-  }
-};
 var Stage = class {
   width;
   height;
@@ -1786,7 +2122,7 @@ var Stage = class {
     this.background = new Prop(opts.background ?? "#09090b", "color");
     this.look = opts.look;
     this.root = new Group3D({ id: "stage-root" });
-    this.camera = new CameraProxy();
+    this.camera = new Camera3D();
   }
   get duration() {
     return this.explicitDuration ?? Math.max(0, this.getCompiledDuration());
@@ -1967,865 +2303,6 @@ function alignTo(node, other, anchor, gap = 24) {
       break;
   }
   return node;
-}
-
-// dist/htmlRaster.js
-var DEFAULT_FONT_STACK = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif';
-var BASE_HTML_CSS = `
-*, *::before, *::after { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; background: transparent; }
-.bm-root {
-  width: 100%;
-  height: 100%;
-  font-family: ${DEFAULT_FONT_STACK};
-  -webkit-font-smoothing: antialiased;
-  font-variant-numeric: tabular-nums;
-  color: #18181B;
-}
-`;
-var loadedFontCache = /* @__PURE__ */ new Map();
-function arrayBufferToBase64(buf) {
-  const bytes2 = new Uint8Array(buf);
-  let bin = "";
-  const chunk = 32768;
-  for (let i = 0; i < bytes2.length; i += chunk) {
-    bin += String.fromCharCode(...bytes2.subarray(i, Math.min(bytes2.length, i + chunk)));
-  }
-  return btoa(bin);
-}
-function guessFontFormat(src) {
-  const lower = src.toLowerCase();
-  if (lower.includes(".woff2") || lower.startsWith("data:font/woff2")) {
-    return { mime: "font/woff2", format: "woff2" };
-  }
-  if (lower.includes(".woff") || lower.startsWith("data:font/woff")) {
-    return { mime: "font/woff", format: "woff" };
-  }
-  if (lower.includes(".otf") || lower.startsWith("data:font/otf")) {
-    return { mime: "font/otf", format: "opentype" };
-  }
-  return { mime: "font/ttf", format: "truetype" };
-}
-async function prepareSceneFonts(scene) {
-  if (!scene.fonts || scene.fonts.length === 0 || typeof document === "undefined" || typeof fetch === "undefined") {
-    return "";
-  }
-  const cssBlocks = [];
-  for (const font of scene.fonts) {
-    if (!font.family || !font.src)
-      continue;
-    const cacheKey = `${font.family}|${font.weight ?? ""}|${font.style ?? ""}|${font.src}`;
-    const cached = loadedFontCache.get(cacheKey);
-    if (cached !== void 0) {
-      if (cached)
-        cssBlocks.push(cached);
-      continue;
-    }
-    try {
-      const resp = await fetch(font.src);
-      if (!resp.ok) {
-        loadedFontCache.set(cacheKey, "");
-        continue;
-      }
-      const buf = await resp.arrayBuffer();
-      const { mime, format } = guessFontFormat(font.src);
-      if (typeof FontFace !== "undefined") {
-        const face = new FontFace(font.family, buf, {
-          weight: font.weight ?? "100 900",
-          style: font.style ?? "normal"
-        });
-        await face.load();
-        document.fonts.add(face);
-      }
-      const b64 = arrayBufferToBase64(buf);
-      const css = `@font-face {
-  font-family: '${font.family.replace(/'/g, "\\'")}';
-  font-style: ${font.style ?? "normal"};
-  font-weight: ${font.weight ?? "100 900"};
-  src: url('data:${mime};base64,${b64}') format('${format}');
-}`;
-      loadedFontCache.set(cacheKey, css);
-      cssBlocks.push(css);
-    } catch {
-      loadedFontCache.set(cacheKey, "");
-    }
-  }
-  if (document.fonts && "ready" in document.fonts) {
-    await document.fonts.ready;
-  }
-  return cssBlocks.join("\n");
-}
-function fnv1a32(str) {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(16).padStart(8, "0");
-}
-function htmlLayerCacheKey(layer) {
-  const dpr = layer.dpr ?? 2;
-  return `__html__:${layer.id}:${layer.width}x${layer.height}@${dpr}:${layer.html.length}:${layer.css?.length ?? 0}`;
-}
-function gpuParticleHtmlCacheKey(layerId, target) {
-  const w = Math.max(1, Math.round(target.htmlWidth ?? target.width ?? 760));
-  const h = Math.max(1, Math.round(target.htmlHeight ?? target.height ?? 420));
-  const dpr = Math.min(4, Math.max(1, target.dpr ?? 2));
-  const html = target.html ?? "";
-  const css = target.css ?? "";
-  const hash = fnv1a32(`${html}\0${css}`);
-  return `__gpup_html__:${layerId}:${w}x${h}@${dpr}:${hash}`;
-}
-var MAX_HTML_TEXTURE_DIM = 4096;
-function peakAnimatableAbs(prop, fallback) {
-  if (prop === void 0)
-    return Math.abs(fallback);
-  if (typeof prop === "number")
-    return Number.isFinite(prop) ? Math.abs(prop) : Math.abs(fallback);
-  if (prop.length === 0)
-    return Math.abs(fallback);
-  let peak = 0;
-  for (let i = 0; i < prop.length; i++) {
-    const v = Math.abs(prop[i].value);
-    if (Number.isFinite(v) && v > peak)
-      peak = v;
-  }
-  return peak > 0 ? peak : Math.abs(fallback);
-}
-function peakAnimatableSigned(prop, fallback) {
-  if (prop === void 0)
-    return fallback;
-  if (typeof prop === "number")
-    return Number.isFinite(prop) ? prop : fallback;
-  if (prop.length === 0)
-    return fallback;
-  let peak = prop[0].value;
-  for (let i = 1; i < prop.length; i++) {
-    const v = prop[i].value;
-    if (Number.isFinite(v) && v > peak)
-      peak = v;
-  }
-  return Number.isFinite(peak) ? peak : fallback;
-}
-function peakLayerScaleFactor(layer) {
-  const s = peakAnimatableAbs(layer.scale, 1);
-  const sx = layer.scaleX !== void 0 ? peakAnimatableAbs(layer.scaleX, 1) : s;
-  const sy = layer.scaleY !== void 0 ? peakAnimatableAbs(layer.scaleY, 1) : s;
-  const peakZ = peakAnimatableSigned(layer.z, 0);
-  const persp = Math.max(200, layer.perspective ?? 1200);
-  const zBoost = peakZ > 0 ? persp / Math.max(200, persp - peakZ) : 1;
-  return Math.max(0.1, Math.max(sx, sy) * zBoost);
-}
-function peakSceneCameraZoom(scene) {
-  const kfs = scene.camera;
-  if (!kfs || kfs.length === 0)
-    return 1;
-  let peak = 1;
-  for (let i = 0; i < kfs.length; i++) {
-    const z = kfs[i].zoom;
-    if (Number.isFinite(z) && z > peak)
-      peak = z;
-  }
-  return peak;
-}
-function computeHtmlPeakDpr(scene, layer, ancestorPeakScale = 1, minDpr) {
-  const maxDim = Math.max(1, Math.round(layer.width), Math.round(layer.height));
-  const maxSafeDpr = Math.max(1, MAX_HTML_TEXTURE_DIM / maxDim);
-  if (layer.dpr !== void 0 && Number.isFinite(layer.dpr)) {
-    const pinned = clamp(layer.dpr, 1, 4);
-    return Math.max(1, Math.min(pinned, maxSafeDpr));
-  }
-  const camPeak = layer.fixed ? 1 : peakSceneCameraZoom(scene);
-  const peakScale = peakLayerScaleFactor(layer) * Math.max(0.1, ancestorPeakScale) * camPeak;
-  const baseDpr = clamp(Math.max(2, minDpr ?? 2), 2, 4);
-  const dynamicDpr = clamp(Math.ceil(peakScale * baseDpr), baseDpr, 4);
-  return Math.max(1, Math.min(dynamicDpr, maxSafeDpr));
-}
-function collectHtmlRasterItems(layers, ancestorPeakScale = 1, out = []) {
-  for (const layer of layers) {
-    if (layer.type === "html") {
-      out.push({ key: htmlLayerCacheKey(layer), layer, ancestorPeakScale });
-    } else if (layer.type === "gpuParticles") {
-      const gp = layer;
-      const targets = gp.targets ?? [];
-      for (let ti = 0; ti < targets.length; ti++) {
-        const t = targets[ti];
-        if (t.kind === "html" && t.html) {
-          const w = Math.max(1, Math.round(t.htmlWidth ?? t.width ?? 760));
-          const h = Math.max(1, Math.round(t.htmlHeight ?? t.height ?? 420));
-          const dpr = Math.min(4, Math.max(1, t.dpr ?? 2));
-          out.push({
-            key: gpuParticleHtmlCacheKey(gp.id, t),
-            layer: {
-              id: `${gp.id}__t${ti}`,
-              type: "html",
-              html: t.html,
-              css: t.css,
-              width: w,
-              height: h,
-              dpr
-            },
-            ancestorPeakScale: 1,
-            pinnedDpr: dpr
-          });
-        }
-      }
-    } else if (layer.type === "group" || layer.type === "stack") {
-      const nextScale = ancestorPeakScale * peakLayerScaleFactor(layer);
-      collectHtmlRasterItems(layer.children, nextScale, out);
-    }
-  }
-  return out;
-}
-async function rasterizeHtmlLayer(layer, minDpr, extraCss = "", defaultFontFamily) {
-  const w = Math.max(1, Math.round(layer.width));
-  const h = Math.max(1, Math.round(layer.height));
-  const maxSafeDpr = Math.max(1, MAX_HTML_TEXTURE_DIM / Math.max(w, h));
-  const desiredDpr = layer.dpr !== void 0 && Number.isFinite(layer.dpr) ? clamp(layer.dpr, 1, 4) : clamp(Math.max(2, minDpr ?? 2), 1, 4);
-  const dpr = Math.max(1, Math.min(maxSafeDpr, desiredDpr));
-  const outW = Math.min(MAX_HTML_TEXTURE_DIM, Math.max(1, Math.round(w * dpr)));
-  const outH = Math.min(MAX_HTML_TEXTURE_DIM, Math.max(1, Math.round(h * dpr)));
-  const fontOverride = defaultFontFamily ? `.bm-root { font-family: ${defaultFontFamily}, ${DEFAULT_FONT_STACK}; }` : "";
-  const css = `${extraCss}
-${BASE_HTML_CSS}
-${fontOverride}
-${layer.css ?? ""}`.replaceAll("]]>", "]]]]><![CDATA[>");
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${outW}" height="${outH}" viewBox="0 0 ${w} ${h}">
-  <foreignObject x="0" y="0" width="${w}" height="${h}">
-    <div xmlns="http://www.w3.org/1999/xhtml" class="bm-root">
-      <style><![CDATA[${css}]]></style>
-      ${layer.html}
-    </div>
-  </foreignObject>
-</svg>`;
-  const img = new Image();
-  img.decoding = "async";
-  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-  await img.decode();
-  const canvas = document.createElement("canvas");
-  canvas.width = outW;
-  canvas.height = outH;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-  }
-  if (typeof createImageBitmap === "function") {
-    try {
-      return await createImageBitmap(canvas);
-    } catch {
-      return canvas;
-    }
-  }
-  return canvas;
-}
-async function prepareSceneHtmlAssets(scene, assets, options) {
-  const resolved = assets ?? { images: /* @__PURE__ */ new Map() };
-  if (typeof document === "undefined" || typeof Image === "undefined") {
-    return resolved;
-  }
-  const fontCss = await prepareSceneFonts(scene);
-  const minDpr = options?.minDpr;
-  const htmlItems = collectHtmlRasterItems(scene.layers);
-  const unique = /* @__PURE__ */ new Map();
-  for (const item of htmlItems) {
-    const l = item.layer;
-    const key = item.key;
-    const targetDpr = item.pinnedDpr !== void 0 ? item.pinnedDpr : computeHtmlPeakDpr(scene, l, item.ancestorPeakScale, minDpr);
-    const minNeededW = Math.min(MAX_HTML_TEXTURE_DIM, Math.round(Math.max(1, Math.round(l.width)) * targetDpr)) - 2;
-    const existing = resolved.images.get(key);
-    const existingW = existing && "width" in existing ? existing.width : 0;
-    const queued = unique.get(key);
-    if (!existing || existingW < minNeededW) {
-      if (!queued || targetDpr > queued.targetDpr) {
-        unique.set(key, { layer: l, targetDpr });
-      }
-    }
-  }
-  if (unique.size === 0)
-    return resolved;
-  const entries = [...unique.entries()];
-  const bitmaps = await Promise.all(entries.map(([, entry]) => rasterizeHtmlLayer(entry.layer, entry.targetDpr, fontCss, scene.fontFamily)));
-  for (let i = 0; i < entries.length; i++) {
-    const key = entries[i][0];
-    const prev = resolved.images.get(key);
-    resolved.images.set(key, bitmaps[i]);
-    if (prev && typeof prev.close === "function") {
-      try {
-        prev.close();
-      } catch {
-      }
-    }
-  }
-  return resolved;
-}
-
-// dist/pixelFont.js
-var PIXEL_GLYPHS = {
-  A: [
-    "..###..",
-    ".##.##.",
-    "##...##",
-    "#######",
-    "##...##",
-    "##...##",
-    "##...##"
-  ],
-  B: [
-    "######.",
-    "##...##",
-    "##...##",
-    "######.",
-    "##...##",
-    "##...##",
-    "######."
-  ],
-  C: [
-    ".#####.",
-    "##...##",
-    "##.....",
-    "##.....",
-    "##.....",
-    "##...##",
-    ".#####."
-  ],
-  D: [
-    "#####..",
-    "##..##.",
-    "##...##",
-    "##...##",
-    "##...##",
-    "##..##.",
-    "#####.."
-  ],
-  E: [
-    "#######",
-    "##.....",
-    "##.....",
-    "#####..",
-    "##.....",
-    "##.....",
-    "#######"
-  ],
-  F: [
-    "#######",
-    "##.....",
-    "##.....",
-    "#####..",
-    "##.....",
-    "##.....",
-    "##....."
-  ],
-  G: [
-    ".#####.",
-    "##...##",
-    "##.....",
-    "##..###",
-    "##...##",
-    "##...##",
-    ".#####."
-  ],
-  H: [
-    "##...##",
-    "##...##",
-    "##...##",
-    "#######",
-    "##...##",
-    "##...##",
-    "##...##"
-  ],
-  I: [
-    "####",
-    ".##.",
-    ".##.",
-    ".##.",
-    ".##.",
-    ".##.",
-    "####"
-  ],
-  J: [
-    "..#####",
-    "....##.",
-    "....##.",
-    "....##.",
-    "##..##.",
-    "##..##.",
-    ".####.."
-  ],
-  K: [
-    "##...##",
-    "##..##.",
-    "##.##..",
-    "####...",
-    "##.##..",
-    "##..##.",
-    "##...##"
-  ],
-  L: [
-    "##....",
-    "##....",
-    "##....",
-    "##....",
-    "##....",
-    "##....",
-    "######"
-  ],
-  M: [
-    "##...##",
-    "###.###",
-    "#######",
-    "##.#.##",
-    "##...##",
-    "##...##",
-    "##...##"
-  ],
-  N: [
-    "##...##",
-    "###..##",
-    "####.##",
-    "##.####",
-    "##..###",
-    "##...##",
-    "##...##"
-  ],
-  O: [
-    ".#####.",
-    "##...##",
-    "##...##",
-    "##...##",
-    "##...##",
-    "##...##",
-    ".#####."
-  ],
-  P: [
-    "######.",
-    "##...##",
-    "##...##",
-    "######.",
-    "##.....",
-    "##.....",
-    "##....."
-  ],
-  Q: [
-    ".#####.",
-    "##...##",
-    "##...##",
-    "##...##",
-    "##.#.##",
-    "##..##.",
-    ".####.#"
-  ],
-  R: [
-    "######.",
-    "##...##",
-    "##...##",
-    "######.",
-    "##.##..",
-    "##..##.",
-    "##...##"
-  ],
-  S: [
-    ".#####.",
-    "##...##",
-    "##.....",
-    ".#####.",
-    ".....##",
-    "##...##",
-    ".#####."
-  ],
-  T: [
-    "######",
-    "..##..",
-    "..##..",
-    "..##..",
-    "..##..",
-    "..##..",
-    "..##.."
-  ],
-  U: [
-    "##...##",
-    "##...##",
-    "##...##",
-    "##...##",
-    "##...##",
-    "##...##",
-    ".#####."
-  ],
-  V: [
-    "##...##",
-    "##...##",
-    "##...##",
-    "##...##",
-    ".##.##.",
-    "..###..",
-    "...#..."
-  ],
-  W: [
-    "##...##",
-    "##...##",
-    "##...##",
-    "##.#.##",
-    "#######",
-    "###.###",
-    "##...##"
-  ],
-  X: [
-    "##...##",
-    ".##.##.",
-    "..###..",
-    "..###..",
-    ".##.##.",
-    "##...##",
-    "##...##"
-  ],
-  Y: [
-    "##..##",
-    "##..##",
-    ".####.",
-    "..##..",
-    "..##..",
-    "..##..",
-    "..##.."
-  ],
-  Z: [
-    "#######",
-    "....##.",
-    "...##..",
-    "..##...",
-    ".##....",
-    "##.....",
-    "#######"
-  ],
-  "0": [
-    ".#####.",
-    "##..###",
-    "##.###.",
-    "####.##",
-    "###..##",
-    "##...##",
-    ".#####."
-  ],
-  "1": [
-    "..###.",
-    ".####.",
-    "...##.",
-    "...##.",
-    "...##.",
-    "...##.",
-    ".#####"
-  ],
-  "2": [
-    ".#####.",
-    "##...##",
-    ".....##",
-    "..####.",
-    ".##....",
-    "##.....",
-    "#######"
-  ],
-  "3": [
-    ".#####.",
-    "##...##",
-    ".....##",
-    "..####.",
-    ".....##",
-    "##...##",
-    ".#####."
-  ],
-  "4": [
-    "...###.",
-    "..####.",
-    ".##.##.",
-    "##..##.",
-    "#######",
-    "....##.",
-    "....##."
-  ],
-  "5": [
-    "#######",
-    "##.....",
-    "######.",
-    ".....##",
-    ".....##",
-    "##...##",
-    ".#####."
-  ],
-  "6": [
-    ".#####.",
-    "##.....",
-    "######.",
-    "##...##",
-    "##...##",
-    "##...##",
-    ".#####."
-  ],
-  "7": [
-    "#######",
-    ".....##",
-    "....##.",
-    "...##..",
-    "..##...",
-    "..##...",
-    "..##..."
-  ],
-  "8": [
-    ".#####.",
-    "##...##",
-    "##...##",
-    ".#####.",
-    "##...##",
-    "##...##",
-    ".#####."
-  ],
-  "9": [
-    ".#####.",
-    "##...##",
-    "##...##",
-    ".######",
-    ".....##",
-    "##...##",
-    ".#####."
-  ],
-  " ": [
-    "....",
-    "....",
-    "....",
-    "....",
-    "....",
-    "....",
-    "...."
-  ],
-  ".": [
-    "..",
-    "..",
-    "..",
-    "..",
-    "..",
-    "##",
-    "##"
-  ],
-  ",": [
-    "..",
-    "..",
-    "..",
-    "..",
-    "..",
-    "##",
-    "#."
-  ],
-  ":": [
-    "..",
-    "##",
-    "##",
-    "..",
-    "##",
-    "##",
-    ".."
-  ],
-  "!": [
-    "##",
-    "##",
-    "##",
-    "##",
-    "..",
-    "##",
-    "##"
-  ],
-  "?": [
-    ".####.",
-    "##..##",
-    "...##.",
-    "..##..",
-    "..##..",
-    "......",
-    "..##.."
-  ],
-  "-": [
-    ".....",
-    ".....",
-    ".....",
-    "#####",
-    ".....",
-    ".....",
-    "....."
-  ],
-  "+": [
-    ".....",
-    "..#..",
-    "..#..",
-    "#####",
-    "..#..",
-    "..#..",
-    "....."
-  ],
-  "&": [
-    ".####..",
-    "##..##.",
-    ".####..",
-    "##..##.",
-    "##...##",
-    "##..##.",
-    ".####.#"
-  ],
-  "\xB7": [
-    "..",
-    "..",
-    "##",
-    "##",
-    "..",
-    "..",
-    ".."
-  ],
-  "\u2022": [
-    "..",
-    "..",
-    "##",
-    "##",
-    "..",
-    "..",
-    ".."
-  ],
-  "/": [
-    ".....#",
-    "....##",
-    "...##.",
-    "..##..",
-    ".##...",
-    "##....",
-    "#....."
-  ],
-  "=": [
-    ".....",
-    ".....",
-    "#####",
-    ".....",
-    "#####",
-    ".....",
-    "....."
-  ],
-  '"': [
-    "##.##",
-    "##.##",
-    ".....",
-    ".....",
-    ".....",
-    ".....",
-    "....."
-  ],
-  "'": [
-    "##",
-    "##",
-    "..",
-    "..",
-    "..",
-    "..",
-    ".."
-  ],
-  "[": [
-    "###",
-    "##.",
-    "##.",
-    "##.",
-    "##.",
-    "##.",
-    "###"
-  ],
-  "]": [
-    "###",
-    ".##",
-    ".##",
-    ".##",
-    ".##",
-    ".##",
-    "###"
-  ],
-  "(": [
-    ".##",
-    "##.",
-    "##.",
-    "##.",
-    "##.",
-    "##.",
-    ".##"
-  ],
-  ")": [
-    "##.",
-    ".##",
-    ".##",
-    ".##",
-    ".##",
-    ".##",
-    "##."
-  ],
-  "_": [
-    ".....",
-    ".....",
-    ".....",
-    ".....",
-    ".....",
-    ".....",
-    "#####"
-  ]
-};
-function glyphFor(ch) {
-  const upper = ch.toUpperCase();
-  return PIXEL_GLYPHS[upper] ?? PIXEL_GLYPHS[ch] ?? PIXEL_GLYPHS[" "];
-}
-function measurePixelBitmapText(text, fontSize, letterSpacing = 0) {
-  const cell = fontSize / 7;
-  const gap = cell + letterSpacing;
-  const chars = [...text];
-  let total = 0;
-  for (let i = 0; i < chars.length; i++) {
-    const g = glyphFor(chars[i]);
-    total += (g[0]?.length ?? 4) * cell;
-    if (i < chars.length - 1)
-      total += gap;
-  }
-  return total;
-}
-function drawPixelBitmapText(ctx, text, x, y, fontSize, color, align = "left", baseline = "top", letterSpacing = 0) {
-  const cell = fontSize / 7;
-  const gap = cell + letterSpacing;
-  const chars = [...text];
-  const totalW = measurePixelBitmapText(text, fontSize, letterSpacing);
-  let startX = x;
-  if (align === "center")
-    startX = x - totalW * 0.5;
-  else if (align === "right")
-    startX = x - totalW;
-  let startY = y;
-  if (baseline === "middle")
-    startY = y - fontSize * 0.5;
-  else if (baseline === "alphabetic" || baseline === "bottom")
-    startY = y - fontSize;
-  const shadowOff = Math.max(1, cell * 0.85);
-  const drawPass = (ox, oy, fill) => {
-    ctx.fillStyle = fill;
-    let cx = startX + ox;
-    for (let i = 0; i < chars.length; i++) {
-      const g = glyphFor(chars[i]);
-      const cols = g[0]?.length ?? 4;
-      for (let r = 0; r < g.length; r++) {
-        const row2 = g[r];
-        let c = 0;
-        while (c < row2.length) {
-          if (row2[c] === "#") {
-            let run = 1;
-            while (c + run < row2.length && row2[c + run] === "#")
-              run++;
-            ctx.fillRect(cx + c * cell, startY + oy + r * cell, run * cell + 0.15, cell + 0.15);
-            c += run;
-          } else {
-            c++;
-          }
-        }
-      }
-      cx += cols * cell + gap;
-    }
-  };
-  drawPass(shadowOff, shadowOff, "rgba(6, 5, 12, 0.88)");
-  drawPass(0, 0, color);
-  return totalW;
 }
 
 // dist/webgpu.js
@@ -4841,6 +4318,3002 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
   }
 };
 
+// dist/gpuStage3d.js
+var MAX_MIP_LEVELS = 6;
+var MAX_SHADOW_CASTERS = 16;
+var BUF_UNIFORM = 64;
+var BUF_COPY_DST = 8;
+var TEX_COPY_DST = 2;
+var TEX_TEXTURE_BINDING = 4;
+var TEX_RENDER_ATTACHMENT = 16;
+var MIP_CONVERT_WGSL = (
+  /* wgsl */
+  `
+struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var srcTex: texture_2d<f32>;
+
+@vertex
+fn vs_full(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+fn srgbToLin(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(x / 12.92, pow((x + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), x > vec3<f32>(0.04045));
+}
+
+@fragment
+fn fs_convert(inp: VsOut) -> @location(0) vec4<f32> {
+  let s = textureSampleLevel(srcTex, samp, inp.uv, 0.0);
+  if (s.a <= 1e-4) { return vec4<f32>(0.0); }
+  // copyExternalImageToTexture defaults to straight alpha (premultipliedAlpha: false)
+  let lin = srgbToLin(clamp(s.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
+  return vec4<f32>(lin * s.a, s.a);
+}
+
+@fragment
+fn fs_down(inp: VsOut) -> @location(0) vec4<f32> {
+  let dims = vec2<f32>(textureDimensions(srcTex, 0));
+  let t = vec2<f32>(0.5) / max(dims, vec2<f32>(1.0));
+  let c0 = textureSampleLevel(srcTex, samp, clamp(inp.uv + vec2<f32>(-t.x, -t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  let c1 = textureSampleLevel(srcTex, samp, clamp(inp.uv + vec2<f32>( t.x, -t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  let c2 = textureSampleLevel(srcTex, samp, clamp(inp.uv + vec2<f32>(-t.x,  t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  let c3 = textureSampleLevel(srcTex, samp, clamp(inp.uv + vec2<f32>( t.x,  t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  return (c0 + c1 + c2 + c3) * 0.25;
+}
+`
+);
+var STUDIO_FLOOR_WGSL = (
+  /* wgsl */
+  `
+struct FloorUniforms {
+  vp: mat4x4<f32>,
+  // f0: (floorY, gridSpacing, fadeRadius, shadowOpacity)
+  f0: vec4<f32>,
+  // f1: (floorR, floorG, floorB, casterCount)
+  f1: vec4<f32>,
+  // f2: (gridR, gridG, gridB, bgR)
+  f2: vec4<f32>,
+  // f3: (bgG, bgB, camX, camZ)
+  f3: vec4<f32>,
+  // 16 casters x 2 vec4s: [2*i] = (cx, elevation, cz, halfW), [2*i+1] = (halfD, opacity, 0, 0)
+  casters: array<vec4<f32>, 32>,
+};
+
+@group(0) @binding(0) var<uniform> u: FloorUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) worldPos: vec3<f32>,
+};
+
+@vertex
+fn vs_floor(@builtin(vertex_index) vid: u32) -> VsOut {
+  let extent = max(2400.0, u.f0.z * 2.2);
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
+  );
+  let c = corners[vid];
+  let wp = vec3<f32>(u.f3.z + c.x * extent, u.f0.x, u.f3.w + c.y * extent);
+  var out: VsOut;
+  out.pos = u.vp * vec4<f32>(wp, 1.0);
+  out.worldPos = wp;
+  return out;
+}
+
+@fragment
+fn fs_floor(inp: VsOut) -> @location(0) vec4<f32> {
+  let spacing = max(16.0, u.f0.y);
+  let fadeR = max(200.0, u.f0.z);
+  let shadowOp = u.f0.w;
+  let floorCol = u.f1.rgb;
+  let count = i32(u.f1.w + 0.5);
+  let gridCol = u.f2.rgb;
+  let bgCol = vec3<f32>(u.f2.w, u.f3.x, u.f3.y);
+
+  let coord = inp.worldPos.xz / spacing;
+  let gridUv = abs(fract(coord - 0.5) - 0.5) / max(fwidth(coord), vec2<f32>(0.002));
+  let line = 1.0 - min(min(gridUv.x, gridUv.y), 1.0);
+
+  let distCam = length(inp.worldPos.xz - vec2<f32>(u.f3.z, u.f3.w));
+  let fade = 1.0 - smoothstep(fadeR * 0.35, fadeR, distCam);
+  var col = mix(floorCol, gridCol, line * 0.22 * fade);
+
+  var shadow = 0.0;
+  for (var i: i32 = 0; i < 16; i = i + 1) {
+    if (i >= count) { break; }
+    let c0 = u.casters[i * 2];
+    let c1 = u.casters[i * 2 + 1];
+    let elev = max(0.0, c0.y);
+    let halfW = max(12.0, c0.w);
+    let halfD = max(12.0, c1.x);
+    let op = c1.y;
+    let dx = abs(inp.worldPos.x - c0.x) - halfW * 0.78;
+    let dz = abs(inp.worldPos.z - c0.z) - halfD * 0.78;
+    let dBox = length(max(vec2<f32>(dx, dz), vec2<f32>(0.0)));
+    let spread = 24.0 + elev * 0.42;
+    let contact = exp(-dBox * dBox / max(100.0, spread * spread * 0.35)) * (1.0 / (1.0 + elev * 0.0055));
+    let ambient = exp(-dBox / max(32.0, spread * 1.45)) * 0.45 * (1.0 / (1.0 + elev * 0.0028));
+    shadow = max(shadow, (contact * 0.65 + ambient) * op);
+  }
+
+  col = col * (1.0 - clamp(shadow * shadowOp, 0.0, 0.65) * fade);
+  let outCol = mix(bgCol, col, fade);
+  return vec4<f32>(outCol, 1.0);
+}
+`
+);
+var STAGE3D_QUAD_WGSL = (
+  /* wgsl */
+  `
+struct QuadUniforms {
+  currMVP: mat4x4<f32>,
+  prevMVP: mat4x4<f32>,
+  modelView: mat4x4<f32>,
+  // q0: (halfW, halfH, opacity, emissiveGain)
+  q0: vec4<f32>,
+  // q1: (focusDistance, aperture, frameIndex, maxMip)
+  q1: vec4<f32>,
+  // q2: (outW, outH, texW, texH)
+  q2: vec4<f32>,
+  // q3: (nearPlane, velocityScale, 0, 0)
+  q3: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var quadTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> u: QuadUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) viewDepth: f32,
+  @location(2) velUv: vec2<f32>,
+};
+
+@vertex
+fn vs_quad(@builtin(vertex_index) vid: u32) -> VsOut {
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0,  1.0), vec2<f32>( 1.0, -1.0),
+    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0, -1.0), vec2<f32>(-1.0, -1.0)
+  );
+  let c = corners[vid];
+  let localPos = vec4<f32>(c.x * u.q0.x, c.y * u.q0.y, 0.0, 1.0);
+  let currClip = u.currMVP * localPos;
+  let prevClip = u.prevMVP * localPos;
+  let viewPos = u.modelView * localPos;
+  let vDepth = -viewPos.z;
+
+  // Screen-space velocity with smooth near-plane guard to avoid NaN/streaks on fly-throughs
+  let currNdc = currClip.xy / max(currClip.w, 1e-3);
+  let prevNdc = prevClip.xy / max(prevClip.w, 1e-3);
+  let nearFade = smoothstep(u.q3.x, u.q3.x * 4.0, vDepth);
+  let rawPx = (currNdc - prevNdc) * 0.5 * u.q2.xy * u.q3.y * nearFade;
+  let pxLen = length(rawPx);
+  let clampedPx = select(rawPx, rawPx * (96.0 / max(pxLen, 1e-4)), pxLen > 96.0);
+  // NDC is +Y up while texture UV is +V down, so negate Y for screen-space velocity
+  let velUv = vec2<f32>(clampedPx.x, -clampedPx.y) / max(u.q2.zw, vec2<f32>(1.0));
+
+  var out: VsOut;
+  out.pos = currClip;
+  out.uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+  out.viewDepth = vDepth;
+  out.velUv = velUv;
+  return out;
+}
+
+fn ignQ(px: vec2<f32>, frame: f32) -> f32 {
+  let p = px + vec2<f32>(frame * 5.588238, frame * 2.138923);
+  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+@fragment
+fn fs_quad(inp: VsOut) -> @location(0) vec4<f32> {
+  let op = u.q0.z;
+  let emGain = u.q0.w;
+  let focusDist = u.q1.x;
+  let aperture = u.q1.y;
+  let frame = u.q1.z;
+  let maxMip = u.q1.w;
+  let texSize = max(u.q2.zw, vec2<f32>(1.0));
+
+  let cocPx = clamp(abs(inp.viewDepth - focusDist) * aperture * 0.055, 0.0, 44.0);
+  let velPx = length(inp.velUv * texSize);
+  var sampleCol = vec4<f32>(0.0);
+
+  if (cocPx < 0.45 && velPx < 0.75) {
+    sampleCol = textureSampleLevel(quadTex, samp, inp.uv, 0.0);
+  } else if (velPx >= 0.75) {
+    let n = ignQ(inp.pos.xy, frame);
+    let halfTaps = select(4, 8, velPx > 8.0);
+    let invN = 1.0 / f32(halfTaps);
+    let mip = clamp(log2(max(1.0, cocPx * 0.45)), 0.0, maxMip);
+    var acc = vec4<f32>(0.0);
+    var wSum = 0.0;
+    for (var i: i32 = -halfTaps; i <= halfTaps; i = i + 1) {
+      let f = (f32(i) + (n - 0.5)) * invN;
+      let w = 1.0 - abs(f) * 0.45;
+      let suv = inp.uv - inp.velUv * f * 0.5;
+      if (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0) {
+        acc = acc + textureSampleLevel(quadTex, samp, suv, mip) * w;
+      }
+      wSum = wSum + w;
+    }
+    sampleCol = acc / max(wSum, 1e-4);
+  } else {
+    let n = ignQ(inp.pos.xy, frame);
+    let baseAngle = n * 6.2831853;
+    let mip = clamp(log2(max(1.0, cocPx * 0.28)), 0.0, maxMip);
+    let radiusUv = vec2<f32>(cocPx) / texSize;
+    var acc = vec4<f32>(0.0);
+    var wSum = 0.0;
+    for (var k: i32 = 0; k < 20; k = k + 1) {
+      let fk = f32(k);
+      let r = sqrt((fk + 0.5) / 20.0);
+      let theta = fk * 2.3999632 + baseAngle;
+      let off = vec2<f32>(cos(theta), sin(theta)) * r * radiusUv;
+      let suv = inp.uv + off;
+      if (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0) {
+        acc = acc + textureSampleLevel(quadTex, samp, suv, mip);
+      }
+      wSum = wSum + 1.0;
+    }
+    sampleCol = acc / max(wSum, 1e-4);
+  }
+
+  let a = sampleCol.a * op;
+  if (a <= 1e-4) { discard; }
+  return vec4<f32>(sampleCol.rgb * op * emGain, a);
+}
+`
+);
+var TONEMAP_WGSL = (
+  /* wgsl */
+  `
+struct ToneUniforms {
+  // t0: (toneMapMode: 0=none, 1=agx, 2=aces; frameIndex; 0; 0)
+  t0: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var hdrTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> u: ToneUniforms;
+
+struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+
+@vertex
+fn vs_tone(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+fn linToSrgb(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(x * 12.92, 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), x > vec3<f32>(0.0031308));
+}
+
+fn ignT(px: vec2<f32>, frame: f32) -> f32 {
+  let p = px + vec2<f32>(frame * 5.588238, frame * 2.138923);
+  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+fn toneMapHighlight(colIn: vec3<f32>, mode: f32) -> vec3<f32> {
+  let col = max(colIn, vec3<f32>(0.0));
+  let maxC = max(col.r, max(col.g, col.b));
+  if (mode < 0.5 || maxC <= 1.0) { return clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)); }
+  let excess = maxC - 1.0;
+  let normCol = col / maxC;
+  if (mode < 1.5) {
+    let agx = mat3x3<f32>(
+      vec3<f32>(0.84247906, 0.04232824, 0.04237565),
+      vec3<f32>(0.07843360, 0.87846864, 0.07843360),
+      vec3<f32>(0.07922375, 0.07916613, 0.87914297)
+    );
+    let rot = agx * col;
+    let rMax = max(rot.r, max(rot.g, rot.b));
+    let hue = mix(normCol, rot / max(rMax, 1e-5), 1.0 - exp(-excess * 0.72));
+    return clamp(mix(hue, vec3<f32>(1.0), 1.0 - exp(-excess * 0.44)), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+  let aces = mat3x3<f32>(
+    vec3<f32>(0.790, 0.070, 0.045),
+    vec3<f32>(0.155, 0.845, 0.115),
+    vec3<f32>(0.055, 0.085, 0.840)
+  );
+  let rot = aces * col;
+  let rMax = max(rot.r, max(rot.g, rot.b));
+  let hue = mix(normCol, rot / max(rMax, 1e-5), 1.0 - exp(-excess * 0.88));
+  return clamp(mix(hue, vec3<f32>(1.0), 1.0 - 1.0 / (1.0 + excess * 0.62)), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@fragment
+fn fs_tone(inp: VsOut) -> @location(0) vec4<f32> {
+  let raw = textureSampleLevel(hdrTex, samp, inp.uv, 0.0).rgb;
+  let mapped = toneMapHighlight(raw, u.t0.x);
+  let srgb = linToSrgb(mapped);
+  let dither = (ignT(inp.pos.xy, u.t0.y) - 0.5) / 255.0;
+  return vec4<f32>(clamp(srgb + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+`
+);
+var GpuStage3D = class _GpuStage3D {
+  canvas;
+  usedWebGPU;
+  width;
+  height;
+  dpr;
+  toneMap;
+  floorOpts;
+  maxTextureDim;
+  // WebGPU resources (null in Canvas 2D fallback mode)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  device = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  gpuCtx = null;
+  swapFormat = "bgra8unorm";
+  stageFormat = "rgba16float";
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  sampler = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  hdrTex = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  hdrView = null;
+  hdrW = 0;
+  hdrH = 0;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  floorPipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  floorUniformBuf = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  floorBindGroup = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  quadPipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  convertPipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  downPipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  tonePipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  toneUniformBuf = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  toneBindGroup = null;
+  gpuCache = /* @__PURE__ */ new Map();
+  scratchCanvas = null;
+  scratchCtx = null;
+  // Canvas 2D fallback
+  ctx2d = null;
+  cache2d = /* @__PURE__ */ new Map();
+  frameCounter = 0;
+  constructor(canvas, device, opts) {
+    this.canvas = canvas;
+    this.width = opts.width ?? (canvas.width || 1280);
+    this.height = opts.height ?? (canvas.height || 720);
+    const defaultDpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    this.dpr = clamp(opts.dpr ?? defaultDpr, 1, 4);
+    this.toneMap = opts.toneMap ?? "agx";
+    this.maxTextureDim = clamp(opts.maxTextureDim ?? 4096, 256, 4096);
+    this.floorOpts = opts.floor === true ? {} : opts.floor && typeof opts.floor === "object" ? opts.floor : null;
+    if (device) {
+      this.device = device;
+      this.initWebGPU();
+    } else {
+      this.ctx2d = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+    }
+    this.usedWebGPU = this.device !== null && this.gpuCtx !== null;
+    this.resize(this.width, this.height, this.dpr);
+  }
+  static async create(canvas, opts = {}) {
+    let device = null;
+    if (opts.preferWebGPU !== false && typeof navigator !== "undefined" && "gpu" in navigator) {
+      device = await getSharedWebGPUDevice();
+    }
+    return new _GpuStage3D(canvas, device, opts);
+  }
+  initWebGPU() {
+    const dev = this.device;
+    const navGpu = navigator.gpu;
+    this.swapFormat = navGpu?.getPreferredCanvasFormat?.() ?? "bgra8unorm";
+    this.gpuCtx = this.canvas.getContext("webgpu");
+    if (!this.gpuCtx) {
+      this.device = null;
+      this.ctx2d = this.canvas.getContext("2d");
+      return;
+    }
+    this.gpuCtx.configure({
+      device: dev,
+      format: this.swapFormat,
+      alphaMode: "opaque"
+    });
+    this.sampler = dev.createSampler({
+      magFilter: "linear",
+      minFilter: "linear",
+      mipmapFilter: "linear",
+      addressModeU: "clamp-to-edge",
+      addressModeV: "clamp-to-edge"
+    });
+    const mipMod = dev.createShaderModule({ code: MIP_CONVERT_WGSL });
+    this.convertPipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: mipMod, entryPoint: "vs_full" },
+      fragment: {
+        module: mipMod,
+        entryPoint: "fs_convert",
+        targets: [{ format: this.stageFormat }]
+      },
+      primitive: { topology: "triangle-list" }
+    });
+    this.downPipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: mipMod, entryPoint: "vs_full" },
+      fragment: {
+        module: mipMod,
+        entryPoint: "fs_down",
+        targets: [{ format: this.stageFormat }]
+      },
+      primitive: { topology: "triangle-list" }
+    });
+    const floorMod = dev.createShaderModule({ code: STUDIO_FLOOR_WGSL });
+    this.floorPipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: floorMod, entryPoint: "vs_floor" },
+      fragment: {
+        module: floorMod,
+        entryPoint: "fs_floor",
+        targets: [{ format: this.stageFormat }]
+      },
+      primitive: { topology: "triangle-list" }
+    });
+    this.floorUniformBuf = dev.createBuffer({
+      size: 640,
+      usage: BUF_UNIFORM | BUF_COPY_DST
+    });
+    this.floorBindGroup = dev.createBindGroup({
+      layout: this.floorPipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: this.floorUniformBuf } }]
+    });
+    const quadMod = dev.createShaderModule({ code: STAGE3D_QUAD_WGSL });
+    this.quadPipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: quadMod, entryPoint: "vs_quad" },
+      fragment: {
+        module: quadMod,
+        entryPoint: "fs_quad",
+        targets: [
+          {
+            format: this.stageFormat,
+            blend: {
+              color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" }
+            }
+          }
+        ]
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" }
+    });
+    const toneMod = dev.createShaderModule({ code: TONEMAP_WGSL });
+    this.tonePipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: toneMod, entryPoint: "vs_tone" },
+      fragment: {
+        module: toneMod,
+        entryPoint: "fs_tone",
+        targets: [{ format: this.swapFormat }]
+      },
+      primitive: { topology: "triangle-list" }
+    });
+    this.toneUniformBuf = dev.createBuffer({
+      size: 16,
+      usage: BUF_UNIFORM | BUF_COPY_DST
+    });
+  }
+  ensureHdrTarget(w, h) {
+    if (!this.device || this.hdrW === w && this.hdrH === h && this.hdrTex)
+      return;
+    this.hdrTex?.destroy?.();
+    this.hdrTex = this.device.createTexture({
+      size: [w, h, 1],
+      format: this.stageFormat,
+      usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING
+    });
+    this.hdrView = this.hdrTex.createView();
+    this.hdrW = w;
+    this.hdrH = h;
+    this.toneBindGroup = this.device.createBindGroup({
+      layout: this.tonePipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: this.hdrView },
+        { binding: 2, resource: { buffer: this.toneUniformBuf } }
+      ]
+    });
+  }
+  resize(width, height, dpr = this.dpr) {
+    this.width = Math.max(2, Math.round(width));
+    this.height = Math.max(2, Math.round(height));
+    this.dpr = clamp(dpr, 1, 4);
+    const pw = Math.max(2, Math.round(this.width * this.dpr));
+    const ph = Math.max(2, Math.round(this.height * this.dpr));
+    if (this.canvas.width !== pw || this.canvas.height !== ph) {
+      this.canvas.width = pw;
+      this.canvas.height = ph;
+    }
+    if (this.device) {
+      this.ensureHdrTarget(pw, ph);
+    }
+  }
+  /** Prepares async node assets (e.g. `HtmlSurface`, `VideoPlate`) before deterministic export frames. */
+  async prepareFrame(stage, t) {
+    const tasks = [];
+    stage.traverse((node) => {
+      if (node.prepare) {
+        tasks.push(node.prepare(t));
+      }
+    });
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
+    }
+  }
+  /** Flattens visible renderable nodes, computes world/prev matrices, and sorts back-to-front. */
+  collectRenderables(stage, t, prevT, V, useLive) {
+    const list = [];
+    const near = stage.camera.near;
+    let orderIndex = 0;
+    const walk = (node, parentOpacity, parentVisible) => {
+      const vis = parentVisible && (useLive ? node.visible.value : node.visible.at(t));
+      if (!vis)
+        return;
+      const op = parentOpacity * (useLive ? node.opacity.value : node.opacity.at(t));
+      if (op <= 1e-4)
+        return;
+      const isRenderable = Boolean(node.renderSurface || node.getTextureSource);
+      if (isRenderable) {
+        const w = useLive ? node.width.value : node.width.at(t);
+        const h = useLive ? node.height.value : node.height.at(t);
+        if (w > 0 && h > 0) {
+          const worldMatrix = useLive ? node.getWorldMatrix() : node.getWorldMatrix(t);
+          const prevWorldMatrix = useLive ? worldMatrix : node.getWorldMatrix(prevT);
+          const mv = mat4Multiply(V, worldMatrix);
+          const hw = w * 0.5;
+          const hh = h * 0.5;
+          const c0 = mat4TransformPoint(mv, -hw, hh, 0);
+          const c1 = mat4TransformPoint(mv, hw, hh, 0);
+          const c2 = mat4TransformPoint(mv, hw, -hh, 0);
+          const c3 = mat4TransformPoint(mv, -hw, -hh, 0);
+          if (c0[2] <= -near || c1[2] <= -near || c2[2] <= -near || c3[2] <= -near) {
+            const center = mat4TransformPoint(mv, 0, 0, 0);
+            list.push({
+              node,
+              worldMatrix,
+              prevWorldMatrix,
+              worldOpacity: clamp(op, 0, 1),
+              viewDepth: -center[2],
+              width: w,
+              height: h,
+              emissive: Math.max(0, useLive ? node.emissive.value : node.emissive.at(t)),
+              orderIndex: orderIndex++
+            });
+          }
+        }
+      }
+      for (const child of node.children) {
+        walk(child, op, vis);
+      }
+    };
+    walk(stage.root, 1, true);
+    list.sort((a, b) => {
+      if (a.node.renderOrder !== b.node.renderOrder) {
+        return a.node.renderOrder - b.node.renderOrder;
+      }
+      if (Math.abs(b.viewDepth - a.viewDepth) > 1e-3) {
+        return b.viewDepth - a.viewDepth;
+      }
+      return a.orderIndex - b.orderIndex;
+    });
+    return list;
+  }
+  /** Renders `stage` at time `t` (or current live state when `opts.skipSeek === true`). */
+  render(stage, t, opts = {}) {
+    const useLive = opts.skipSeek === true;
+    if (!useLive) {
+      stage.seek(t);
+    }
+    const dt = opts.dt ?? 1 / Math.max(24, stage.fps);
+    const shutter = useLive ? stage.camera.shutterAngle.value : stage.camera.shutterAngle.at(t);
+    const shutterSec = clamp(shutter, 0, 360) / 360 * dt;
+    const prevT = Math.max(0, t - shutterSec);
+    const frameIndex = opts.frameIndex ?? this.frameCounter++;
+    const evalT = useLive ? void 0 : t;
+    const aspect = this.width / Math.max(1, this.height);
+    const V = stage.camera.getViewMatrix(evalT);
+    const P = stage.camera.getProjectionMatrix(aspect, evalT);
+    const VP = mat4Multiply(P, V);
+    const prevVP = useLive ? VP : stage.camera.getViewProjectionMatrix(aspect, prevT);
+    const items = this.collectRenderables(stage, t, prevT, V, useLive);
+    if (!this.device || !this.gpuCtx) {
+      this.renderCanvas2DFallback(stage, items, evalT, t);
+      return;
+    }
+    this.ensureHdrTarget(this.canvas.width, this.canvas.height);
+    const dev = this.device;
+    const mipJobs = [];
+    for (const item of items) {
+      const entry = this.ensureNodeGpuTexture(item, t);
+      if (entry.needsMip) {
+        mipJobs.push(entry.cache);
+      }
+    }
+    const encoder = dev.createCommandEncoder();
+    for (const cache of mipJobs) {
+      this.encodeMipChain(encoder, cache);
+    }
+    const bgHex = useLive ? stage.background.value : stage.background.at(t);
+    const [bgSr, bgSg, bgSb] = parseHexRgb01(bgHex);
+    const bgR = srgbChannelToLinear(bgSr);
+    const bgG = srgbChannelToLinear(bgSg);
+    const bgB = srgbChannelToLinear(bgSb);
+    const stagePass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: this.hdrView,
+          clearValue: { r: bgR, g: bgG, b: bgB, a: 1 },
+          loadOp: "clear",
+          storeOp: "store"
+        }
+      ]
+    });
+    if (this.floorOpts) {
+      this.encodeFloor(stagePass, stage, items, VP, [bgR, bgG, bgB], evalT);
+    }
+    const focusDist = stage.camera.getEffectiveFocusDistance(evalT);
+    const aperture = useLive ? stage.camera.aperture.value : stage.camera.aperture.at(t);
+    const velScale = shutterSec > 0 && !useLive ? 1 : 0;
+    stagePass.setPipeline(this.quadPipeline);
+    for (const item of items) {
+      const cache = this.gpuCache.get(item.node.id);
+      if (!cache)
+        continue;
+      const currMVP = mat4Multiply(VP, item.worldMatrix);
+      const prevMVP = mat4Multiply(prevVP, item.prevWorldMatrix);
+      const modelView = mat4Multiply(V, item.worldMatrix);
+      const uData = new Float32Array(64);
+      uData.set(currMVP, 0);
+      uData.set(prevMVP, 16);
+      uData.set(modelView, 32);
+      uData[48] = item.width * 0.5;
+      uData[49] = item.height * 0.5;
+      uData[50] = item.worldOpacity;
+      uData[51] = 1 + item.emissive;
+      uData[52] = focusDist;
+      uData[53] = aperture;
+      uData[54] = frameIndex;
+      uData[55] = Math.max(0, cache.mipLevels - 1);
+      uData[56] = this.canvas.width;
+      uData[57] = this.canvas.height;
+      uData[58] = cache.texW;
+      uData[59] = cache.texH;
+      uData[60] = Math.max(0.1, stage.camera.near);
+      uData[61] = velScale;
+      dev.queue.writeBuffer(cache.uniformBuf, 0, uData);
+      stagePass.setBindGroup(0, cache.quadBindGroup);
+      stagePass.draw(6);
+    }
+    stagePass.end();
+    const toneMode = this.toneMap === "agx" ? 1 : this.toneMap === "aces" ? 2 : 0;
+    dev.queue.writeBuffer(this.toneUniformBuf, 0, new Float32Array([toneMode, frameIndex, 0, 0]));
+    const swapView = this.gpuCtx.getCurrentTexture().createView();
+    const outPass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: swapView,
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          loadOp: "clear",
+          storeOp: "store"
+        }
+      ]
+    });
+    outPass.setPipeline(this.tonePipeline);
+    outPass.setBindGroup(0, this.toneBindGroup);
+    outPass.draw(3);
+    outPass.end();
+    dev.queue.submit([encoder.finish()]);
+  }
+  ensureNodeGpuTexture(item, t) {
+    const dev = this.device;
+    const node = item.node;
+    const hash = node.getDirtyHash ? node.getDirtyHash(t) : null;
+    const directSrc = node.getTextureSource ? node.getTextureSource(t) : null;
+    let src = directSrc;
+    let texW = 0;
+    let texH = 0;
+    if (directSrc) {
+      const rawW = "videoWidth" in directSrc ? directSrc.videoWidth : "naturalWidth" in directSrc ? directSrc.naturalWidth : directSrc.width;
+      const rawH = "videoHeight" in directSrc ? directSrc.videoHeight : "naturalHeight" in directSrc ? directSrc.naturalHeight : directSrc.height;
+      if (rawW <= 0 || rawH <= 0) {
+        src = null;
+      } else {
+        texW = rawW;
+        texH = rawH;
+      }
+    }
+    if (!src) {
+      const nodeDpr = clamp(node.dpr || 2, 1, 4);
+      texW = clamp(Math.round(item.width * nodeDpr), 2, this.maxTextureDim);
+      texH = clamp(Math.round(item.height * nodeDpr), 2, this.maxTextureDim);
+    }
+    texW = Math.max(2, texW);
+    texH = Math.max(2, texH);
+    let cache = this.gpuCache.get(node.id);
+    if (cache && hash !== null && cache.hash === hash && cache.texW === texW && cache.texH === texH) {
+      return { cache, needsMip: false };
+    }
+    if (!src && node.renderSurface) {
+      if (!this.scratchCanvas) {
+        this.scratchCanvas = document.createElement("canvas");
+        this.scratchCtx = this.scratchCanvas.getContext("2d");
+      }
+      if (this.scratchCanvas && this.scratchCtx) {
+        if (this.scratchCanvas.width !== texW || this.scratchCanvas.height !== texH) {
+          this.scratchCanvas.width = texW;
+          this.scratchCanvas.height = texH;
+        }
+        const sctx = this.scratchCtx;
+        sctx.save();
+        sctx.setTransform(1, 0, 0, 1, 0, 0);
+        sctx.clearRect(0, 0, texW, texH);
+        sctx.scale(texW / item.width, texH / item.height);
+        node.renderSurface(sctx, item.width, item.height, t);
+        sctx.restore();
+        src = this.scratchCanvas;
+      }
+    }
+    const effectiveHash = src ? hash : null;
+    const mipLevels = Math.min(MAX_MIP_LEVELS, Math.max(1, Math.floor(Math.log2(Math.max(texW, texH))) + 1));
+    if (!cache || cache.texW !== texW || cache.texH !== texH) {
+      cache?.rgbaTex?.destroy?.();
+      cache?.mipTex?.destroy?.();
+      const rgbaTex = dev.createTexture({
+        size: [texW, texH, 1],
+        format: "rgba8unorm",
+        usage: TEX_TEXTURE_BINDING | TEX_COPY_DST | TEX_RENDER_ATTACHMENT
+      });
+      const mipTex = dev.createTexture({
+        size: [texW, texH, 1],
+        mipLevelCount: mipLevels,
+        format: this.stageFormat,
+        usage: TEX_TEXTURE_BINDING | TEX_RENDER_ATTACHMENT
+      });
+      const uniformBuf = cache?.uniformBuf ?? dev.createBuffer({ size: 256, usage: BUF_UNIFORM | BUF_COPY_DST });
+      const quadBindGroup = dev.createBindGroup({
+        layout: this.quadPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: this.sampler },
+          { binding: 1, resource: mipTex.createView() },
+          { binding: 2, resource: { buffer: uniformBuf } }
+        ]
+      });
+      cache = { hash: effectiveHash, texW, texH, mipLevels, rgbaTex, mipTex, uniformBuf, quadBindGroup };
+      this.gpuCache.set(node.id, cache);
+    } else {
+      cache.hash = effectiveHash;
+    }
+    if (!src) {
+      return { cache, needsMip: false };
+    }
+    dev.queue.copyExternalImageToTexture({ source: src }, { texture: cache.rgbaTex }, [texW, texH]);
+    return { cache, needsMip: true };
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  encodeMipChain(encoder, cache) {
+    const dev = this.device;
+    const bg0 = dev.createBindGroup({
+      layout: this.convertPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: cache.rgbaTex.createView() }
+      ]
+    });
+    const p0 = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: cache.mipTex.createView({ baseMipLevel: 0, mipLevelCount: 1 }),
+          clearValue: { r: 0, g: 0, b: 0, a: 0 },
+          loadOp: "clear",
+          storeOp: "store"
+        }
+      ]
+    });
+    p0.setPipeline(this.convertPipeline);
+    p0.setBindGroup(0, bg0);
+    p0.draw(3);
+    p0.end();
+    for (let lvl = 1; lvl < cache.mipLevels; lvl++) {
+      const bg = dev.createBindGroup({
+        layout: this.downPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: this.sampler },
+          { binding: 1, resource: cache.mipTex.createView({ baseMipLevel: lvl - 1, mipLevelCount: 1 }) }
+        ]
+      });
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: cache.mipTex.createView({ baseMipLevel: lvl, mipLevelCount: 1 }),
+            clearValue: { r: 0, g: 0, b: 0, a: 0 },
+            loadOp: "clear",
+            storeOp: "store"
+          }
+        ]
+      });
+      pass.setPipeline(this.downPipeline);
+      pass.setBindGroup(0, bg);
+      pass.draw(3);
+      pass.end();
+    }
+  }
+  encodeFloor(pass, stage, items, VP, bgLin, evalT) {
+    const f = this.floorOpts;
+    const floorY = f.y ?? -320;
+    const isLightBg = bgLin[0] * 0.2126 + bgLin[1] * 0.7152 + bgLin[2] * 0.0722 > 0.35;
+    const [fr, fg, fb] = f.color ? parseHexRgb01(f.color).map(srgbChannelToLinear) : bgLin;
+    const [gr, gg, gb] = parseHexRgb01(f.gridColor ?? (isLightBg ? "#CBD5E1" : "#27272A")).map(srgbChannelToLinear);
+    const camPos = evalT !== void 0 ? stage.camera.position.at(evalT) : stage.camera.position.value;
+    const data = new Float32Array(160);
+    data.set(VP, 0);
+    data[16] = floorY;
+    data[17] = f.gridSpacing ?? 120;
+    data[18] = f.fadeRadius ?? 2400;
+    data[19] = f.shadowOpacity ?? 0.34;
+    data[20] = fr;
+    data[21] = fg;
+    data[22] = fb;
+    let casterCount = 0;
+    for (const item of items) {
+      if (!item.node.castShadow || casterCount >= MAX_SHADOW_CASTERS)
+        continue;
+      const m = item.worldMatrix;
+      const cx = m[12];
+      const cy = m[13];
+      const cz = m[14];
+      const elev = cy - item.height * 0.5 - floorY;
+      const off = 32 + casterCount * 8;
+      data[off] = cx;
+      data[off + 1] = Math.max(0, elev);
+      data[off + 2] = cz;
+      data[off + 3] = item.width * 0.5;
+      data[off + 4] = Math.max(40, item.height * 0.25);
+      data[off + 5] = item.worldOpacity;
+      casterCount++;
+    }
+    data[23] = casterCount;
+    data[24] = gr;
+    data[25] = gg;
+    data[26] = gb;
+    data[27] = bgLin[0];
+    data[28] = bgLin[1];
+    data[29] = bgLin[2];
+    data[30] = camPos[0];
+    data[31] = camPos[2];
+    this.device.queue.writeBuffer(this.floorUniformBuf, 0, data);
+    pass.setPipeline(this.floorPipeline);
+    pass.setBindGroup(0, this.floorBindGroup);
+    pass.draw(6);
+  }
+  renderCanvas2DFallback(stage, items, evalT, t) {
+    const ctx = this.ctx2d;
+    if (!ctx)
+      return;
+    const cw = this.canvas.width;
+    const ch = this.canvas.height;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = evalT !== void 0 ? stage.background.at(evalT) : stage.background.value;
+    ctx.fillRect(0, 0, cw, ch);
+    for (const item of items) {
+      const m = item.worldMatrix;
+      const center = stage.camera.projectPoint([m[12], m[13], m[14]], cw, ch, evalT);
+      if (!center.visible)
+        continue;
+      const rightPt = stage.camera.projectPoint([m[12] + m[0] * item.width * 0.5, m[13] + m[1] * item.width * 0.5, m[14] + m[2] * item.width * 0.5], cw, ch, evalT);
+      const upPt = stage.camera.projectPoint([m[12] + m[4] * item.height * 0.5, m[13] + m[5] * item.height * 0.5, m[14] + m[6] * item.height * 0.5], cw, ch, evalT);
+      const drawW = Math.max(2, Math.hypot(rightPt.x - center.x, rightPt.y - center.y) * 2);
+      const drawH = Math.max(2, Math.hypot(upPt.x - center.x, upPt.y - center.y) * 2);
+      const hash = item.node.getDirtyHash ? item.node.getDirtyHash(t) : null;
+      const directSrc = item.node.getTextureSource ? item.node.getTextureSource(t) : null;
+      let drawSource = directSrc;
+      if (!drawSource && item.node.renderSurface) {
+        let entry = this.cache2d.get(item.node.id);
+        const targetW = Math.max(2, Math.round(item.width));
+        const targetH = Math.max(2, Math.round(item.height));
+        const needDraw = !entry || hash === null || entry.hash !== hash || entry.canvas.width !== targetW || entry.canvas.height !== targetH;
+        if (!entry && typeof document !== "undefined") {
+          const c = document.createElement("canvas");
+          c.width = targetW;
+          c.height = targetH;
+          const c2 = c.getContext("2d");
+          if (c2) {
+            entry = { hash: null, canvas: c, ctx: c2 };
+            this.cache2d.set(item.node.id, entry);
+          }
+        }
+        if (entry && needDraw) {
+          if (entry.canvas.width !== targetW || entry.canvas.height !== targetH) {
+            entry.canvas.width = targetW;
+            entry.canvas.height = targetH;
+          }
+          entry.ctx.clearRect(0, 0, entry.canvas.width, entry.canvas.height);
+          item.node.renderSurface(entry.ctx, item.width, item.height, t);
+          entry.hash = hash;
+        } else if (!entry) {
+          ctx.save();
+          ctx.globalAlpha = item.worldOpacity;
+          ctx.translate(center.x - drawW * 0.5, center.y - drawH * 0.5);
+          item.node.renderSurface(ctx, item.width, item.height, t);
+          ctx.restore();
+          continue;
+        }
+        drawSource = entry.canvas;
+      }
+      if (drawSource) {
+        ctx.save();
+        ctx.globalAlpha = item.worldOpacity;
+        ctx.drawImage(drawSource, center.x - drawW * 0.5, center.y - drawH * 0.5, drawW, drawH);
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+  }
+  dispose() {
+    this.hdrTex?.destroy?.();
+    this.floorUniformBuf?.destroy?.();
+    this.toneUniformBuf?.destroy?.();
+    for (const c of this.gpuCache.values()) {
+      c.rgbaTex?.destroy?.();
+      c.mipTex?.destroy?.();
+      c.uniformBuf?.destroy?.();
+    }
+    this.gpuCache.clear();
+    this.cache2d.clear();
+  }
+};
+
+// dist/nodes/videoPlate.js
+function isVideoElement(src) {
+  return typeof src === "object" && src !== null && "readyState" in src && "currentTime" in src && "videoWidth" in src;
+}
+function isFrameProvider(src) {
+  return typeof src === "object" && src !== null && "frameAt" in src && typeof src.frameAt === "function";
+}
+function isImageBitmapLike(src) {
+  if (typeof ImageBitmap !== "undefined" && src instanceof ImageBitmap) {
+    return true;
+  }
+  return typeof src === "object" && src !== null && "close" in src && typeof src.close === "function" && "width" in src && "height" in src;
+}
+function traceRoundedRect(ctx, x, y, w, h, r) {
+  const rad = clamp(r, 0, Math.min(w, h) * 0.5);
+  ctx.beginPath();
+  if (rad <= 0) {
+    ctx.rect(x, y, w, h);
+    return;
+  }
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+function inferDimensions(src) {
+  if (isVideoElement(src)) {
+    return [src.videoWidth || 960, src.videoHeight || 540];
+  }
+  if (typeof src === "object" && src !== null && "width" in src && "height" in src) {
+    return [src.width || 960, src.height || 540];
+  }
+  return [960, 540];
+}
+var VideoPlate = class extends Node3D {
+  type = "videoPlate";
+  source;
+  trimStart;
+  playbackRate;
+  loop;
+  radius;
+  borderColor;
+  borderWidth;
+  constructor(opts) {
+    const [inferredW, inferredH] = inferDimensions(opts.source);
+    super({
+      ...opts,
+      width: opts.width ?? inferredW,
+      height: opts.height ?? inferredH,
+      castShadow: opts.castShadow ?? true
+    });
+    this.source = opts.source;
+    this.trimStart = opts.trimStart ?? 0;
+    this.playbackRate = opts.playbackRate ?? 1;
+    this.loop = opts.loop ?? true;
+    this.radius = Math.max(0, opts.radius ?? 16);
+    this.borderColor = opts.borderColor ?? "rgba(24, 24, 27, 0.14)";
+    this.borderWidth = Math.max(0, opts.borderWidth ?? 0);
+  }
+  getSourceDuration() {
+    if (isVideoElement(this.source)) {
+      return Number.isFinite(this.source.duration) && this.source.duration > 0 ? this.source.duration : 0;
+    }
+    if (isFrameProvider(this.source)) {
+      return Number.isFinite(this.source.duration) && this.source.duration > 0 ? this.source.duration : 0;
+    }
+    return 0;
+  }
+  /** Computes mapped media timestamp for scene time `t` with trim, playbackRate, and looping. */
+  getMediaTime(t) {
+    const raw = Math.max(0, this.trimStart + t * this.playbackRate);
+    const dur = this.getSourceDuration();
+    if (dur > 0) {
+      if (this.loop) {
+        return (raw % dur + dur) % dur;
+      }
+      return Math.min(raw, dur);
+    }
+    return raw;
+  }
+  resolveFrame(t) {
+    const mediaT = this.getMediaTime(t);
+    if (typeof this.source === "function") {
+      return this.source(mediaT);
+    }
+    if (isFrameProvider(this.source)) {
+      return this.source.frameAt(mediaT);
+    }
+    if (isVideoElement(this.source)) {
+      return this.source.readyState >= 2 ? this.source : null;
+    }
+    return this.source;
+  }
+  getDirtyHash(_t) {
+    return null;
+  }
+  getTextureSource(t) {
+    if (this.radius !== 0 || this.borderWidth !== 0) {
+      return null;
+    }
+    const frame = this.resolveFrame(t);
+    if (!frame)
+      return null;
+    if (isVideoElement(frame)) {
+      return frame.readyState >= 2 ? frame : null;
+    }
+    if (isImageBitmapLike(frame)) {
+      return frame;
+    }
+    return null;
+  }
+  async prepare(t) {
+    if (!isVideoElement(this.source))
+      return;
+    const video = this.source;
+    const targetTime = this.getMediaTime(t);
+    if (Math.abs(video.currentTime - targetTime) < 1e-3 && video.readyState >= 2) {
+      return;
+    }
+    await new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled)
+          return;
+        settled = true;
+        clearTimeout(timer);
+        if (typeof video.removeEventListener === "function") {
+          video.removeEventListener("seeked", done);
+        }
+        resolve();
+      };
+      const timer = setTimeout(done, 150);
+      if (typeof video.addEventListener === "function") {
+        video.addEventListener("seeked", done, { once: true });
+      }
+      try {
+        video.currentTime = targetTime;
+      } catch {
+        done();
+      }
+    });
+  }
+  renderSurface(ctx, w, h, t) {
+    const frame = this.resolveFrame(t);
+    const halfBorder = this.borderWidth * 0.5;
+    ctx.save();
+    traceRoundedRect(ctx, halfBorder, halfBorder, w - this.borderWidth, h - this.borderWidth, this.radius);
+    ctx.clip();
+    if (frame) {
+      ctx.drawImage(frame, 0, 0, w, h);
+    } else {
+      ctx.fillStyle = "#18181B";
+      ctx.fillRect(0, 0, w, h);
+    }
+    ctx.restore();
+    if (this.borderWidth > 0) {
+      ctx.save();
+      traceRoundedRect(ctx, halfBorder, halfBorder, w - this.borderWidth, h - this.borderWidth, this.radius);
+      ctx.strokeStyle = this.borderColor;
+      ctx.lineWidth = this.borderWidth;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+};
+
+// dist/nodes/window3d.js
+var FONT_STACK = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif';
+function traceRoundedRect2(ctx, x, y, w, h, r) {
+  const rad = clamp(r, 0, Math.min(w, h) * 0.5);
+  ctx.beginPath();
+  if (rad <= 0) {
+    ctx.rect(x, y, w, h);
+    return;
+  }
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+var Window3D = class extends Node3D {
+  type = "window3d";
+  title;
+  url;
+  theme;
+  chrome;
+  radius;
+  fill;
+  borderColor;
+  titleBarHeight;
+  constructor(opts = {}) {
+    super({
+      ...opts,
+      width: opts.width ?? 960,
+      height: opts.height ?? 600,
+      castShadow: opts.castShadow ?? true
+    });
+    this.title = new Prop(opts.title ?? "", "discrete");
+    this.url = opts.url ?? "";
+    this.theme = opts.theme ?? "light";
+    this.chrome = opts.chrome ?? "macos";
+    this.radius = Math.max(0, opts.radius ?? 14);
+    this.fill = opts.fill ?? (this.theme === "dark" ? "#18181B" : "#FFFFFF");
+    this.borderColor = opts.borderColor ?? (this.theme === "dark" ? "rgba(255, 255, 255, 0.14)" : "rgba(24, 24, 27, 0.12)");
+    this.titleBarHeight = opts.titleBarHeight !== void 0 ? Math.max(0, opts.titleBarHeight) : this.chrome === "minimal" ? 0 : 40;
+  }
+  /** Elevates a child card/panel off the window surface along +Z with a subtle scale lift. */
+  popOut(child, opts = {}) {
+    const z = opts.z ?? 64;
+    const scale = opts.scale ?? 1.03;
+    const tweenOpts = {
+      duration: opts.duration,
+      ease: opts.ease ?? spring.snappy,
+      delay: opts.delay
+    };
+    return createAllAction([child.z.to(z, tweenOpts), child.scale.to(scale, tweenOpts)]);
+  }
+  /** Returns an elevated child back onto the window surface (`z = 0`, `scale = 1`). */
+  popIn(child, opts = {}) {
+    const tweenOpts = {
+      duration: opts.duration,
+      ease: opts.ease ?? spring.snappy,
+      delay: opts.delay
+    };
+    return createAllAction([child.z.to(0, tweenOpts), child.scale.to(1, tweenOpts)]);
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [...super.getProps(), this.title];
+  }
+  getDirtyHash(t) {
+    const w = Math.round(this.width.at(t));
+    const h = Math.round(this.height.at(t));
+    const titleStr = this.title.at(t);
+    let shadowKey = "";
+    for (const child of this.children) {
+      if (!child.visible.at(t))
+        continue;
+      const cz = child.z.at(t);
+      if (cz <= 0.5)
+        continue;
+      const cop = child.opacity.at(t);
+      if (cop <= 0.01)
+        continue;
+      const cx = Math.round(child.x.at(t) * 2);
+      const cy = Math.round(child.y.at(t) * 2);
+      const qz = Math.round(cz * 2);
+      const qop = Math.round(cop * 100);
+      const cw = Math.round(child.width.at(t) * child.scaleX.at(t));
+      const ch = Math.round(child.height.at(t) * child.scaleY.at(t));
+      shadowKey += `|${child.id}:${cx},${cy},${qz},${qop},${cw}x${ch}`;
+    }
+    return `win:${w}x${h}:${this.theme}:${this.chrome}:${this.radius}:${this.titleBarHeight}:${this.fill}:${this.borderColor}:${titleStr}:${this.url}${shadowKey}`;
+  }
+  renderSurface(ctx, w, h, t) {
+    const isDark = this.theme === "dark";
+    const titleStr = this.title.at(t);
+    ctx.save();
+    traceRoundedRect2(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    ctx.fillStyle = this.fill;
+    ctx.fill();
+    ctx.clip();
+    if (this.chrome !== "minimal" && this.titleBarHeight > 0) {
+      const tbH = this.titleBarHeight;
+      ctx.fillStyle = isDark ? "#202024" : "#F5F5F7";
+      ctx.fillRect(0, 0, w, tbH);
+      ctx.fillStyle = isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(24, 24, 27, 0.08)";
+      ctx.fillRect(0, tbH - 1, w, 1);
+      const dotY = tbH * 0.5;
+      const dotColors = ["#FF5F56", "#FFBD2E", "#27C93F"];
+      for (let i = 0; i < 3; i++) {
+        ctx.beginPath();
+        ctx.arc(20 + i * 20, dotY, 6, 0, Math.PI * 2);
+        ctx.fillStyle = dotColors[i];
+        ctx.fill();
+      }
+      if (this.chrome === "browser") {
+        const barW = clamp(w * 0.46, 160, 480);
+        const barH = Math.min(26, tbH - 12);
+        const barX = (w - barW) * 0.5;
+        const barY = (tbH - barH) * 0.5;
+        traceRoundedRect2(ctx, barX, barY, barW, barH, 7);
+        ctx.fillStyle = isDark ? "#27272A" : "#FFFFFF";
+        ctx.fill();
+        ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.1)" : "rgba(24, 24, 27, 0.1)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        const label = this.url || titleStr;
+        if (label) {
+          ctx.fillStyle = isDark ? "#A1A1AA" : "#52525B";
+          ctx.font = `500 12px ${FONT_STACK}`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(label, w * 0.5, tbH * 0.5 + 0.5, barW - 20);
+        }
+      } else if (titleStr) {
+        ctx.fillStyle = isDark ? "#E4E4E7" : "#18181B";
+        ctx.font = `600 13px ${FONT_STACK}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(titleStr, w * 0.5, tbH * 0.5 + 0.5, w - 160);
+      }
+    }
+    for (const child of this.children) {
+      if (!child.visible.at(t))
+        continue;
+      const cz = child.z.at(t);
+      if (cz <= 0.5)
+        continue;
+      const cop = clamp(child.opacity.at(t), 0, 1);
+      if (cop <= 0.01)
+        continue;
+      const cw = Math.max(16, child.width.at(t) * Math.abs(child.scaleX.at(t)));
+      const ch = Math.max(16, child.height.at(t) * Math.abs(child.scaleY.at(t)));
+      const cx = w * 0.5 + child.x.at(t);
+      const cy = h * 0.5 - child.y.at(t);
+      const atten = 1 / (1 + cz / 120);
+      const shadowAlpha = clamp((isDark ? 0.44 : 0.24) * atten * cop, 0, 0.48);
+      const blur = clamp(8 + cz * 0.52, 4, 72);
+      const offsetY = clamp(cz * 0.26, 2, 48);
+      ctx.save();
+      ctx.shadowColor = `rgba(0, 0, 0, ${shadowAlpha.toFixed(3)})`;
+      ctx.shadowBlur = blur;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = offsetY;
+      ctx.fillStyle = `rgba(0, 0, 0, ${(shadowAlpha * 0.4).toFixed(3)})`;
+      traceRoundedRect2(ctx, cx - cw * 0.5, cy - ch * 0.5, cw, ch, Math.min(12, cw * 0.1, ch * 0.1));
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+    ctx.save();
+    traceRoundedRect2(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    ctx.strokeStyle = this.borderColor;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+};
+
+// dist/nodes/codeStream.js
+var MONO_FONT_STACK = 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace';
+var TS_KEYWORDS = /* @__PURE__ */ new Set([
+  "async",
+  "await",
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "false",
+  "finally",
+  "for",
+  "from",
+  "function",
+  "if",
+  "implements",
+  "import",
+  "in",
+  "instanceof",
+  "interface",
+  "let",
+  "new",
+  "null",
+  "of",
+  "override",
+  "private",
+  "protected",
+  "public",
+  "readonly",
+  "return",
+  "static",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "type",
+  "typeof",
+  "undefined",
+  "var",
+  "void",
+  "while",
+  "yield"
+]);
+var WGSL_KEYWORDS = /* @__PURE__ */ new Set([
+  "alias",
+  "break",
+  "case",
+  "const",
+  "continue",
+  "default",
+  "discard",
+  "else",
+  "enable",
+  "false",
+  "fn",
+  "for",
+  "if",
+  "let",
+  "loop",
+  "override",
+  "return",
+  "struct",
+  "switch",
+  "true",
+  "var",
+  "while"
+]);
+var WGSL_TYPES = /* @__PURE__ */ new Set([
+  "bool",
+  "f16",
+  "f32",
+  "i32",
+  "u32",
+  "vec2",
+  "vec3",
+  "vec4",
+  "mat2x2",
+  "mat3x3",
+  "mat4x4",
+  "array",
+  "sampler",
+  "texture_2d",
+  "texture_storage_2d"
+]);
+function fnv1a32(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+function traceRoundedRect3(ctx, x, y, w, h, r) {
+  const rad = clamp(r, 0, Math.min(w, h) * 0.5);
+  ctx.beginPath();
+  if (rad <= 0) {
+    ctx.rect(x, y, w, h);
+    return;
+  }
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+function tokenizeCodeLine(line, language) {
+  if (language === "plain" || line.length === 0) {
+    return [{ text: line, kind: "plain" }];
+  }
+  if (language === "diff") {
+    if (line.startsWith("@@"))
+      return [{ text: line, kind: "diffHunk" }];
+    if (line.startsWith("+"))
+      return [{ text: line, kind: "diffAdd" }];
+    if (line.startsWith("-"))
+      return [{ text: line, kind: "diffDel" }];
+    return [{ text: line, kind: "plain" }];
+  }
+  const tokens = [];
+  const len = line.length;
+  let i = 0;
+  while (i < len) {
+    const ch = line[i];
+    if (language === "toml" && ch === "#" || language !== "toml" && ch === "/" && line[i + 1] === "/") {
+      tokens.push({ text: line.slice(i), kind: "comment" });
+      break;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const quote = ch;
+      let j2 = i + 1;
+      while (j2 < len) {
+        if (line[j2] === "\\") {
+          j2 += 2;
+          continue;
+        }
+        if (line[j2] === quote) {
+          j2++;
+          break;
+        }
+        j2++;
+      }
+      tokens.push({ text: line.slice(i, j2), kind: "string" });
+      i = j2;
+      continue;
+    }
+    if (language === "toml" && ch === "[") {
+      const close = line.indexOf("]", i);
+      if (close !== -1) {
+        tokens.push({ text: line.slice(i, close + 1), kind: "keyword" });
+        i = close + 1;
+        continue;
+      }
+    }
+    if (/[0-9]/.test(ch) && (i === 0 || !/[A-Za-z0-9_$]/.test(line[i - 1]))) {
+      let j2 = i + 1;
+      while (j2 < len && /[0-9a-fA-FxX._]/.test(line[j2]))
+        j2++;
+      tokens.push({ text: line.slice(i, j2), kind: "number" });
+      i = j2;
+      continue;
+    }
+    if (/[A-Za-z_$@]/.test(ch)) {
+      let j2 = i + 1;
+      while (j2 < len && /[A-Za-z0-9_$]/.test(line[j2]))
+        j2++;
+      const word = line.slice(i, j2);
+      if (language === "wgsl") {
+        if (ch === "@" || WGSL_KEYWORDS.has(word)) {
+          tokens.push({ text: word, kind: "keyword" });
+        } else if (WGSL_TYPES.has(word) || /^[A-Z]/.test(word)) {
+          tokens.push({ text: word, kind: "type" });
+        } else {
+          tokens.push({ text: word, kind: "plain" });
+        }
+      } else if (language === "toml") {
+        if (word === "true" || word === "false") {
+          tokens.push({ text: word, kind: "keyword" });
+        } else {
+          tokens.push({ text: word, kind: "plain" });
+        }
+      } else {
+        if (TS_KEYWORDS.has(word)) {
+          tokens.push({ text: word, kind: "keyword" });
+        } else if (/^[A-Z][A-Za-z0-9_]*$/.test(word)) {
+          tokens.push({ text: word, kind: "type" });
+        } else {
+          tokens.push({ text: word, kind: "plain" });
+        }
+      }
+      i = j2;
+      continue;
+    }
+    let j = i + 1;
+    while (j < len && !/[A-Za-z0-9_$@"'`/#\[]/.test(line[j]))
+      j++;
+    tokens.push({ text: line.slice(i, j), kind: "plain" });
+    i = j;
+  }
+  return tokens;
+}
+function getCodePalette(theme) {
+  if (theme === "dark") {
+    return {
+      bg: "#18181B",
+      border: "rgba(255, 255, 255, 0.12)",
+      plain: "#F4F4F5",
+      lineNum: "#71717A",
+      keyword: "#C084FC",
+      string: "#34D399",
+      comment: "#71717A",
+      number: "#FBBF24",
+      type: "#60A5FA",
+      diffAdd: "#4ADE80",
+      diffAddBg: "rgba(34, 197, 94, 0.16)",
+      diffDel: "#F87171",
+      diffDelBg: "rgba(239, 68, 68, 0.16)",
+      diffHunk: "#60A5FA",
+      cursor: "#F4F4F5"
+    };
+  }
+  return {
+    bg: "#FFFFFF",
+    border: "rgba(24, 24, 27, 0.12)",
+    plain: "#18181B",
+    lineNum: "#A1A1AA",
+    keyword: "#7C3AED",
+    string: "#059669",
+    comment: "#71717A",
+    number: "#D97706",
+    type: "#2563EB",
+    diffAdd: "#15803D",
+    diffAddBg: "rgba(34, 197, 94, 0.14)",
+    diffDel: "#B91C1C",
+    diffDelBg: "rgba(239, 68, 68, 0.13)",
+    diffHunk: "#2563EB",
+    cursor: "#18181B"
+  };
+}
+var CodeStream = class extends Node3D {
+  type = "codeStream";
+  code;
+  language;
+  theme;
+  fontSize;
+  lineHeight;
+  padding;
+  lineNumbers;
+  progress;
+  visibleChars;
+  focusLines;
+  showCursor;
+  radius;
+  constructor(opts) {
+    super({
+      ...opts,
+      width: opts.width ?? 840,
+      height: opts.height ?? 520,
+      castShadow: opts.castShadow ?? true
+    });
+    this.code = opts.code;
+    this.language = opts.language ?? "ts";
+    this.theme = opts.theme ?? "light";
+    this.fontSize = opts.fontSize ?? 15;
+    this.lineHeight = opts.lineHeight ?? 1.55;
+    this.padding = opts.padding ?? 24;
+    this.lineNumbers = opts.lineNumbers ?? true;
+    this.progress = new Prop(opts.progress ?? 1, "number");
+    this.visibleChars = new Prop(opts.visibleChars ?? -1, "number");
+    this.focusLines = opts.focusLines;
+    this.showCursor = opts.showCursor ?? true;
+    this.radius = Math.max(0, opts.radius ?? 12);
+  }
+  /** Animates `progress` from `0` to `1` to type out the code block. */
+  stream(opts = {}) {
+    return this.progress.fromTo(0, 1, {
+      duration: 1.6,
+      ease: "linear",
+      ...opts
+    });
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [...super.getProps(), this.progress, this.visibleChars];
+  }
+  getVisibleCharCount(t) {
+    const vc = this.visibleChars.at(t);
+    if (vc >= 0) {
+      return clamp(Math.floor(vc), 0, this.code.length);
+    }
+    return Math.round(clamp(this.progress.at(t), 0, 1) * this.code.length);
+  }
+  isCursorVisibleAt(t, visChars) {
+    if (!this.showCursor)
+      return false;
+    if (visChars < this.code.length)
+      return true;
+    return Math.floor(Math.max(0, t) * 2) % 2 === 0;
+  }
+  getDirtyHash(t) {
+    const w = Math.round(this.width.at(t));
+    const h = Math.round(this.height.at(t));
+    const visChars = this.getVisibleCharCount(t);
+    const cursorOn = this.isCursorVisibleAt(t, visChars) ? 1 : 0;
+    const focusKey = this.focusLines?.join(",") ?? "";
+    return `code:${w}x${h}:${visChars}:${cursorOn}:${this.theme}:${this.language}:${this.fontSize}:${this.lineHeight}:${this.padding}:${this.lineNumbers ? 1 : 0}:${this.radius}:${focusKey}:${fnv1a32(this.code)}`;
+  }
+  renderSurface(ctx, w, h, t) {
+    const pal = getCodePalette(this.theme);
+    const visChars = this.getVisibleCharCount(t);
+    const visibleCode = this.code.slice(0, visChars);
+    const lines = visibleCode.split("\n");
+    const allLineCount = this.code.split("\n").length;
+    const lineStep = this.fontSize * this.lineHeight;
+    const focusSet = this.focusLines && this.focusLines.length > 0 ? new Set(this.focusLines) : null;
+    ctx.save();
+    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    ctx.fillStyle = pal.bg;
+    ctx.fill();
+    ctx.clip();
+    ctx.font = `500 ${this.fontSize}px ${MONO_FONT_STACK}`;
+    ctx.textBaseline = "top";
+    ctx.textAlign = "left";
+    const gutterDigits = String(Math.max(1, allLineCount)).length;
+    const charW = this.fontSize * 0.6;
+    const gutterW = this.lineNumbers ? gutterDigits * charW + 22 : 0;
+    const codeStartX = this.padding + gutterW;
+    let caretX = codeStartX;
+    let caretY = this.padding;
+    for (let idx = 0; idx < lines.length; idx++) {
+      const lineText = lines[idx];
+      const y = this.padding + idx * lineStep;
+      if (y > h)
+        break;
+      const lineNo = idx + 1;
+      const lineAlpha = focusSet && !focusSet.has(lineNo) ? 0.35 : 1;
+      ctx.save();
+      ctx.globalAlpha = lineAlpha;
+      if (this.language === "diff") {
+        if (lineText.startsWith("+")) {
+          ctx.fillStyle = pal.diffAddBg;
+          ctx.fillRect(0, y - 2, w, lineStep);
+        } else if (lineText.startsWith("-")) {
+          ctx.fillStyle = pal.diffDelBg;
+          ctx.fillRect(0, y - 2, w, lineStep);
+        }
+      }
+      if (this.lineNumbers) {
+        ctx.fillStyle = pal.lineNum;
+        ctx.textAlign = "right";
+        ctx.fillText(String(lineNo), this.padding + gutterDigits * charW, y);
+        ctx.textAlign = "left";
+      }
+      const tokens = tokenizeCodeLine(lineText, this.language);
+      let x = codeStartX;
+      for (const tok of tokens) {
+        ctx.fillStyle = pal[tok.kind];
+        ctx.fillText(tok.text, x, y);
+        const measured = typeof ctx.measureText === "function" ? ctx.measureText(tok.text).width : tok.text.length * charW;
+        x += measured;
+      }
+      if (idx === lines.length - 1) {
+        caretX = x;
+        caretY = y;
+      }
+      ctx.restore();
+    }
+    if (this.isCursorVisibleAt(t, visChars)) {
+      ctx.fillStyle = pal.cursor;
+      ctx.fillRect(caretX + 1, caretY + 1, Math.max(2, this.fontSize * 0.14), this.fontSize * 1.12);
+    }
+    ctx.restore();
+    ctx.save();
+    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    ctx.strokeStyle = pal.border;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+};
+var Terminal3D = class extends Node3D {
+  type = "terminal3d";
+  lines;
+  prompt;
+  theme;
+  fontSize;
+  lineHeight;
+  padding;
+  progress;
+  showCursor;
+  radius;
+  constructor(opts) {
+    super({
+      ...opts,
+      width: opts.width ?? 760,
+      height: opts.height ?? 420,
+      castShadow: opts.castShadow ?? true
+    });
+    this.lines = opts.lines;
+    this.prompt = opts.prompt ?? "$ ";
+    this.theme = opts.theme ?? "dark";
+    this.fontSize = opts.fontSize ?? 14;
+    this.lineHeight = opts.lineHeight ?? 1.55;
+    this.padding = opts.padding ?? 22;
+    this.progress = new Prop(opts.progress ?? 1, "number");
+    this.showCursor = opts.showCursor ?? true;
+    this.radius = Math.max(0, opts.radius ?? 12);
+  }
+  /** Animates `progress` from `0` to `1` to stream terminal lines. */
+  run(opts = {}) {
+    return this.progress.fromTo(0, 1, {
+      duration: 1.4,
+      ease: "linear",
+      ...opts
+    });
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [...super.getProps(), this.progress];
+  }
+  normalizedLines() {
+    return this.lines.map((line, i) => typeof line === "string" ? { text: line, kind: i === 0 ? "cmd" : "out" } : { text: line.text, kind: line.kind ?? "out" });
+  }
+  getTotalChars(norm) {
+    let total = 0;
+    for (const l of norm) {
+      total += l.text.length + 1;
+    }
+    return Math.max(0, total - (norm.length > 0 ? 1 : 0));
+  }
+  isCursorVisibleAt(t, visChars, totalChars) {
+    if (!this.showCursor)
+      return false;
+    if (visChars < totalChars)
+      return true;
+    return Math.floor(Math.max(0, t) * 2) % 2 === 0;
+  }
+  getDirtyHash(t) {
+    const w = Math.round(this.width.at(t));
+    const h = Math.round(this.height.at(t));
+    const norm = this.normalizedLines();
+    const totalChars = this.getTotalChars(norm);
+    const visChars = Math.round(clamp(this.progress.at(t), 0, 1) * totalChars);
+    const cursorOn = this.isCursorVisibleAt(t, visChars, totalChars) ? 1 : 0;
+    const contentKey = fnv1a32(norm.map((l) => `${l.kind}:${l.text}`).join("\n"));
+    return `term:${w}x${h}:${visChars}:${cursorOn}:${this.theme}:${this.prompt}:${this.fontSize}:${this.radius}:${contentKey}`;
+  }
+  renderSurface(ctx, w, h, t) {
+    const isDark = this.theme === "dark";
+    const bg = isDark ? "#18181B" : "#FFFFFF";
+    const border = isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(24, 24, 27, 0.12)";
+    const colors = isDark ? {
+      cmd: "#F4F4F5",
+      out: "#D4D4D8",
+      ok: "#4ADE80",
+      err: "#F87171",
+      dim: "#71717A"
+    } : {
+      cmd: "#18181B",
+      out: "#3F3F46",
+      ok: "#15803D",
+      err: "#B91C1C",
+      dim: "#71717A"
+    };
+    const promptColor = isDark ? "#60A5FA" : "#2563EB";
+    const norm = this.normalizedLines();
+    const totalChars = this.getTotalChars(norm);
+    const visChars = Math.round(clamp(this.progress.at(t), 0, 1) * totalChars);
+    const lineStep = this.fontSize * this.lineHeight;
+    const charW = this.fontSize * 0.6;
+    ctx.save();
+    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    ctx.fillStyle = bg;
+    ctx.fill();
+    ctx.clip();
+    ctx.font = `500 ${this.fontSize}px ${MONO_FONT_STACK}`;
+    ctx.textBaseline = "top";
+    ctx.textAlign = "left";
+    let remaining = visChars;
+    let caretX = this.padding;
+    let caretY = this.padding;
+    for (let i = 0; i < norm.length; i++) {
+      if (remaining <= 0 && i > 0)
+        break;
+      const line = norm[i];
+      const y = this.padding + i * lineStep;
+      if (y > h)
+        break;
+      let x = this.padding;
+      if (line.kind === "cmd" && this.prompt) {
+        ctx.fillStyle = promptColor;
+        ctx.fillText(this.prompt, x, y);
+        const pw = typeof ctx.measureText === "function" ? ctx.measureText(this.prompt).width : this.prompt.length * charW;
+        x += pw;
+      }
+      const slice = line.text.slice(0, Math.max(0, remaining));
+      ctx.fillStyle = colors[line.kind];
+      ctx.fillText(slice, x, y);
+      const sw = typeof ctx.measureText === "function" ? ctx.measureText(slice).width : slice.length * charW;
+      caretX = x + sw;
+      caretY = y;
+      remaining -= line.text.length + 1;
+    }
+    if (this.isCursorVisibleAt(t, visChars, totalChars)) {
+      ctx.fillStyle = isDark ? "#F4F4F5" : "#18181B";
+      ctx.fillRect(caretX + 2, caretY + 1, Math.max(2, this.fontSize * 0.52), this.fontSize * 1.1);
+    }
+    ctx.restore();
+    ctx.save();
+    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+};
+
+// dist/nodes/cursor3d.js
+var Cursor3D = class extends Node3D {
+  type = "cursor3d";
+  rippleProgress = new Prop(0, "number");
+  pressed = new Prop(0, "number");
+  color;
+  outlineColor;
+  rippleColor;
+  constructor(opts = {}) {
+    super({
+      ...opts,
+      width: opts.width ?? 64,
+      height: opts.height ?? 64,
+      renderOrder: opts.renderOrder ?? 100,
+      castShadow: opts.castShadow ?? false
+    });
+    this.color = opts.color ?? "#18181B";
+    this.outlineColor = opts.outlineColor ?? "#FFFFFF";
+    this.rippleColor = opts.rippleColor ?? "#2563EB";
+  }
+  /**
+   * Moves the cursor smoothly (default `ease: 'minimumJerk'`) to a 3D world point or `Node3D`.
+   * When targeting a `Node3D`, transforms `(offsetX, offsetY, zOffset)` through `target.getWorldMatrix(arrivalTime)`.
+   */
+  moveTo(target, opts = {}) {
+    return createDeferredAction((startTime) => {
+      const ease = opts.ease ?? "minimumJerk";
+      const duration = opts.duration ?? 0.65;
+      const delay = Math.max(0, opts.delay ?? 0);
+      const offsetX = opts.offsetX ?? 0;
+      const offsetY = opts.offsetY ?? 0;
+      const zOffset = opts.zOffset ?? 2;
+      if (target instanceof Node3D) {
+        const arrivalTime = startTime + delay + resolveEaseDuration(ease, duration);
+        const wm = target.getWorldMatrix(arrivalTime);
+        const [wx, wy, wz] = mat4TransformPoint(wm, offsetX, offsetY, zOffset);
+        return this.position.to([wx, wy, wz], { duration, ease, delay });
+      }
+      const [tx, ty, tz] = unpackVec3(target);
+      return this.position.to([tx + offsetX, ty + offsetY, tz + zOffset], {
+        duration,
+        ease,
+        delay
+      });
+    });
+  }
+  /**
+   * Optionally glides to `target`, then performs a tactile press (`pressed` 0->1->0,
+   * cursor scale 1->0.86->1, `target.scale` 1->`targetDipScale`->1) + expanding click ripple.
+   */
+  click(target, opts = {}) {
+    return createDeferredAction(() => {
+      const pressDuration = opts.pressDuration ?? 0.09;
+      const releaseDuration = opts.releaseDuration ?? 0.16;
+      const rippleDuration = opts.rippleDuration ?? 0.42;
+      const targetDipScale = opts.targetDipScale ?? 0.94;
+      const delay = Math.max(0, opts.delay ?? 0);
+      const pressActions = [
+        this.pressed.to(1, { duration: pressDuration, ease: "easeOutCubic" }),
+        this.scale.to(0.86, { duration: pressDuration, ease: "easeOutCubic" })
+      ];
+      if (target) {
+        pressActions.push(target.scale.to(targetDipScale, { duration: pressDuration, ease: spring.snappy }));
+      }
+      const releaseActions = [
+        this.pressed.to(0, { duration: releaseDuration, ease: "easeOutCubic" }),
+        this.scale.to(1, { duration: releaseDuration, ease: spring.snappy }),
+        this.rippleProgress.fromTo(0, 1, { duration: rippleDuration, ease: "easeOutCubic" })
+      ];
+      if (target) {
+        releaseActions.push(target.scale.to(1, { duration: releaseDuration, ease: spring.snappy }));
+      }
+      const sequence = [];
+      if (target) {
+        sequence.push(this.moveTo(target, {
+          offsetX: opts.offsetX,
+          offsetY: opts.offsetY,
+          zOffset: opts.zOffset,
+          duration: opts.duration,
+          delay
+        }));
+      } else if (delay > 0) {
+        sequence.push({ kind: "wait", duration: delay });
+      }
+      sequence.push({ kind: "all", actions: pressActions });
+      sequence.push({ kind: "all", actions: releaseActions });
+      return { kind: "chain", actions: sequence };
+    });
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [...super.getProps(), this.rippleProgress, this.pressed];
+  }
+  getDirtyHash(t) {
+    const w = Math.round(this.width.at(t));
+    const h = Math.round(this.height.at(t));
+    const ripple = Math.round(clamp(this.rippleProgress.at(t), 0, 1) * 100);
+    const press = Math.round(clamp(this.pressed.at(t), 0, 1) * 100);
+    return `cursor:${w}x${h}:${ripple}:${press}:${this.color}:${this.outlineColor}:${this.rippleColor}`;
+  }
+  renderSurface(ctx, w, h, t) {
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const ripple = clamp(this.rippleProgress.at(t), 0, 1);
+    const press = clamp(this.pressed.at(t), 0, 1);
+    if (ripple > 1e-3 && ripple < 0.999) {
+      const maxR = Math.min(w, h) * 0.44;
+      const radius = 3 + ripple * maxR;
+      const alpha = (1 - ripple) * 0.7;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = this.rippleColor;
+      ctx.lineWidth = Math.max(1.2, 2.8 * (1 - ripple * 0.6));
+      ctx.stroke();
+      ctx.restore();
+    }
+    const s = Math.min(w, h) / 64 * (1 - press * 0.08);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(s, s);
+    ctx.shadowColor = "rgba(0, 0, 0, 0.28)";
+    ctx.shadowBlur = 4;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, 22);
+    ctx.lineTo(5.6, 16.8);
+    ctx.lineTo(9.4, 24.4);
+    ctx.lineTo(12.8, 22.7);
+    ctx.lineTo(9.1, 15.2);
+    ctx.lineTo(16.2, 15.2);
+    ctx.closePath();
+    ctx.fillStyle = this.color;
+    ctx.fill();
+    ctx.shadowColor = "transparent";
+    ctx.strokeStyle = this.outlineColor;
+    ctx.lineWidth = 1.8;
+    ctx.lineJoin = "round";
+    ctx.stroke();
+    ctx.restore();
+  }
+};
+
+// dist/htmlRaster.js
+var DEFAULT_FONT_STACK = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif';
+var BASE_HTML_CSS = `
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+.bm-root {
+  width: 100%;
+  height: 100%;
+  font-family: ${DEFAULT_FONT_STACK};
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+  color: #18181B;
+}
+`;
+var loadedFontCache = /* @__PURE__ */ new Map();
+function arrayBufferToBase64(buf) {
+  const bytes2 = new Uint8Array(buf);
+  let bin = "";
+  const chunk = 32768;
+  for (let i = 0; i < bytes2.length; i += chunk) {
+    bin += String.fromCharCode(...bytes2.subarray(i, Math.min(bytes2.length, i + chunk)));
+  }
+  return btoa(bin);
+}
+function guessFontFormat(src) {
+  const lower = src.toLowerCase();
+  if (lower.includes(".woff2") || lower.startsWith("data:font/woff2")) {
+    return { mime: "font/woff2", format: "woff2" };
+  }
+  if (lower.includes(".woff") || lower.startsWith("data:font/woff")) {
+    return { mime: "font/woff", format: "woff" };
+  }
+  if (lower.includes(".otf") || lower.startsWith("data:font/otf")) {
+    return { mime: "font/otf", format: "opentype" };
+  }
+  return { mime: "font/ttf", format: "truetype" };
+}
+async function prepareSceneFonts(scene) {
+  if (!scene.fonts || scene.fonts.length === 0 || typeof document === "undefined" || typeof fetch === "undefined") {
+    return "";
+  }
+  const cssBlocks = [];
+  for (const font of scene.fonts) {
+    if (!font.family || !font.src)
+      continue;
+    const cacheKey = `${font.family}|${font.weight ?? ""}|${font.style ?? ""}|${font.src}`;
+    const cached = loadedFontCache.get(cacheKey);
+    if (cached !== void 0) {
+      if (cached)
+        cssBlocks.push(cached);
+      continue;
+    }
+    try {
+      const resp = await fetch(font.src);
+      if (!resp.ok) {
+        loadedFontCache.set(cacheKey, "");
+        continue;
+      }
+      const buf = await resp.arrayBuffer();
+      const { mime, format } = guessFontFormat(font.src);
+      if (typeof FontFace !== "undefined") {
+        const face = new FontFace(font.family, buf, {
+          weight: font.weight ?? "100 900",
+          style: font.style ?? "normal"
+        });
+        await face.load();
+        document.fonts.add(face);
+      }
+      const b64 = arrayBufferToBase64(buf);
+      const css = `@font-face {
+  font-family: '${font.family.replace(/'/g, "\\'")}';
+  font-style: ${font.style ?? "normal"};
+  font-weight: ${font.weight ?? "100 900"};
+  src: url('data:${mime};base64,${b64}') format('${format}');
+}`;
+      loadedFontCache.set(cacheKey, css);
+      cssBlocks.push(css);
+    } catch {
+      loadedFontCache.set(cacheKey, "");
+    }
+  }
+  if (document.fonts && "ready" in document.fonts) {
+    await document.fonts.ready;
+  }
+  return cssBlocks.join("\n");
+}
+function fnv1a322(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+function htmlLayerCacheKey(layer) {
+  const dpr = layer.dpr ?? 2;
+  return `__html__:${layer.id}:${layer.width}x${layer.height}@${dpr}:${layer.html.length}:${layer.css?.length ?? 0}`;
+}
+function gpuParticleHtmlCacheKey(layerId, target) {
+  const w = Math.max(1, Math.round(target.htmlWidth ?? target.width ?? 760));
+  const h = Math.max(1, Math.round(target.htmlHeight ?? target.height ?? 420));
+  const dpr = Math.min(4, Math.max(1, target.dpr ?? 2));
+  const html = target.html ?? "";
+  const css = target.css ?? "";
+  const hash = fnv1a322(`${html}\0${css}`);
+  return `__gpup_html__:${layerId}:${w}x${h}@${dpr}:${hash}`;
+}
+var MAX_HTML_TEXTURE_DIM = 4096;
+function peakAnimatableAbs(prop, fallback) {
+  if (prop === void 0)
+    return Math.abs(fallback);
+  if (typeof prop === "number")
+    return Number.isFinite(prop) ? Math.abs(prop) : Math.abs(fallback);
+  if (prop.length === 0)
+    return Math.abs(fallback);
+  let peak = 0;
+  for (let i = 0; i < prop.length; i++) {
+    const v = Math.abs(prop[i].value);
+    if (Number.isFinite(v) && v > peak)
+      peak = v;
+  }
+  return peak > 0 ? peak : Math.abs(fallback);
+}
+function peakAnimatableSigned(prop, fallback) {
+  if (prop === void 0)
+    return fallback;
+  if (typeof prop === "number")
+    return Number.isFinite(prop) ? prop : fallback;
+  if (prop.length === 0)
+    return fallback;
+  let peak = prop[0].value;
+  for (let i = 1; i < prop.length; i++) {
+    const v = prop[i].value;
+    if (Number.isFinite(v) && v > peak)
+      peak = v;
+  }
+  return Number.isFinite(peak) ? peak : fallback;
+}
+function peakLayerScaleFactor(layer) {
+  const s = peakAnimatableAbs(layer.scale, 1);
+  const sx = layer.scaleX !== void 0 ? peakAnimatableAbs(layer.scaleX, 1) : s;
+  const sy = layer.scaleY !== void 0 ? peakAnimatableAbs(layer.scaleY, 1) : s;
+  const peakZ = peakAnimatableSigned(layer.z, 0);
+  const persp = Math.max(200, layer.perspective ?? 1200);
+  const zBoost = peakZ > 0 ? persp / Math.max(200, persp - peakZ) : 1;
+  return Math.max(0.1, Math.max(sx, sy) * zBoost);
+}
+function peakSceneCameraZoom(scene) {
+  const kfs = scene.camera;
+  if (!kfs || kfs.length === 0)
+    return 1;
+  let peak = 1;
+  for (let i = 0; i < kfs.length; i++) {
+    const z = kfs[i].zoom;
+    if (Number.isFinite(z) && z > peak)
+      peak = z;
+  }
+  return peak;
+}
+function computeHtmlPeakDpr(scene, layer, ancestorPeakScale = 1, minDpr) {
+  const maxDim = Math.max(1, Math.round(layer.width), Math.round(layer.height));
+  const maxSafeDpr = Math.max(1, MAX_HTML_TEXTURE_DIM / maxDim);
+  if (layer.dpr !== void 0 && Number.isFinite(layer.dpr)) {
+    const pinned = clamp(layer.dpr, 1, 4);
+    return Math.max(1, Math.min(pinned, maxSafeDpr));
+  }
+  const camPeak = layer.fixed ? 1 : peakSceneCameraZoom(scene);
+  const peakScale = peakLayerScaleFactor(layer) * Math.max(0.1, ancestorPeakScale) * camPeak;
+  const baseDpr = clamp(Math.max(2, minDpr ?? 2), 2, 4);
+  const dynamicDpr = clamp(Math.ceil(peakScale * baseDpr), baseDpr, 4);
+  return Math.max(1, Math.min(dynamicDpr, maxSafeDpr));
+}
+function collectHtmlRasterItems(layers, ancestorPeakScale = 1, out = []) {
+  for (const layer of layers) {
+    if (layer.type === "html") {
+      out.push({ key: htmlLayerCacheKey(layer), layer, ancestorPeakScale });
+    } else if (layer.type === "gpuParticles") {
+      const gp = layer;
+      const targets = gp.targets ?? [];
+      for (let ti = 0; ti < targets.length; ti++) {
+        const t = targets[ti];
+        if (t.kind === "html" && t.html) {
+          const w = Math.max(1, Math.round(t.htmlWidth ?? t.width ?? 760));
+          const h = Math.max(1, Math.round(t.htmlHeight ?? t.height ?? 420));
+          const dpr = Math.min(4, Math.max(1, t.dpr ?? 2));
+          out.push({
+            key: gpuParticleHtmlCacheKey(gp.id, t),
+            layer: {
+              id: `${gp.id}__t${ti}`,
+              type: "html",
+              html: t.html,
+              css: t.css,
+              width: w,
+              height: h,
+              dpr
+            },
+            ancestorPeakScale: 1,
+            pinnedDpr: dpr
+          });
+        }
+      }
+    } else if (layer.type === "group" || layer.type === "stack") {
+      const nextScale = ancestorPeakScale * peakLayerScaleFactor(layer);
+      collectHtmlRasterItems(layer.children, nextScale, out);
+    }
+  }
+  return out;
+}
+async function rasterizeHtmlLayer(layer, minDpr, extraCss = "", defaultFontFamily) {
+  const w = Math.max(1, Math.round(layer.width));
+  const h = Math.max(1, Math.round(layer.height));
+  const maxSafeDpr = Math.max(1, MAX_HTML_TEXTURE_DIM / Math.max(w, h));
+  const desiredDpr = layer.dpr !== void 0 && Number.isFinite(layer.dpr) ? clamp(layer.dpr, 1, 4) : clamp(Math.max(2, minDpr ?? 2), 1, 4);
+  const dpr = Math.max(1, Math.min(maxSafeDpr, desiredDpr));
+  const outW = Math.min(MAX_HTML_TEXTURE_DIM, Math.max(1, Math.round(w * dpr)));
+  const outH = Math.min(MAX_HTML_TEXTURE_DIM, Math.max(1, Math.round(h * dpr)));
+  const fontOverride = defaultFontFamily ? `.bm-root { font-family: ${defaultFontFamily}, ${DEFAULT_FONT_STACK}; }` : "";
+  const css = `${extraCss}
+${BASE_HTML_CSS}
+${fontOverride}
+${layer.css ?? ""}`.replaceAll("]]>", "]]]]><![CDATA[>");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${outW}" height="${outH}" viewBox="0 0 ${w} ${h}">
+  <foreignObject x="0" y="0" width="${w}" height="${h}">
+    <div xmlns="http://www.w3.org/1999/xhtml" class="bm-root">
+      <style><![CDATA[${css}]]></style>
+      ${layer.html}
+    </div>
+  </foreignObject>
+</svg>`;
+  const img = new Image();
+  img.decoding = "async";
+  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  await img.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  }
+  if (typeof createImageBitmap === "function") {
+    try {
+      return await createImageBitmap(canvas);
+    } catch {
+      return canvas;
+    }
+  }
+  return canvas;
+}
+async function prepareSceneHtmlAssets(scene, assets, options) {
+  const resolved = assets ?? { images: /* @__PURE__ */ new Map() };
+  if (typeof document === "undefined" || typeof Image === "undefined") {
+    return resolved;
+  }
+  const fontCss = await prepareSceneFonts(scene);
+  const minDpr = options?.minDpr;
+  const htmlItems = collectHtmlRasterItems(scene.layers);
+  const unique = /* @__PURE__ */ new Map();
+  for (const item of htmlItems) {
+    const l = item.layer;
+    const key = item.key;
+    const targetDpr = item.pinnedDpr !== void 0 ? item.pinnedDpr : computeHtmlPeakDpr(scene, l, item.ancestorPeakScale, minDpr);
+    const minNeededW = Math.min(MAX_HTML_TEXTURE_DIM, Math.round(Math.max(1, Math.round(l.width)) * targetDpr)) - 2;
+    const existing = resolved.images.get(key);
+    const existingW = existing && "width" in existing ? existing.width : 0;
+    const queued = unique.get(key);
+    if (!existing || existingW < minNeededW) {
+      if (!queued || targetDpr > queued.targetDpr) {
+        unique.set(key, { layer: l, targetDpr });
+      }
+    }
+  }
+  if (unique.size === 0)
+    return resolved;
+  const entries = [...unique.entries()];
+  const bitmaps = await Promise.all(entries.map(([, entry]) => rasterizeHtmlLayer(entry.layer, entry.targetDpr, fontCss, scene.fontFamily)));
+  for (let i = 0; i < entries.length; i++) {
+    const key = entries[i][0];
+    const prev = resolved.images.get(key);
+    resolved.images.set(key, bitmaps[i]);
+    if (prev && typeof prev.close === "function") {
+      try {
+        prev.close();
+      } catch {
+      }
+    }
+  }
+  return resolved;
+}
+
+// dist/nodes/htmlSurface.js
+function fnv1a323(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+function closeBitmapSafe(asset) {
+  if (asset && typeof asset.close === "function") {
+    try {
+      asset.close();
+    } catch {
+    }
+  }
+}
+var HtmlSurface = class extends Node3D {
+  type = "htmlSurface";
+  html;
+  css;
+  maxCacheEntries;
+  rasterizer;
+  cache = /* @__PURE__ */ new Map();
+  inFlight = /* @__PURE__ */ new Map();
+  lastReady = null;
+  disposed = false;
+  constructor(opts) {
+    const safeDpr = clamp(opts.dpr ?? 2, 1, 4);
+    super({
+      ...opts,
+      width: opts.width ?? 640,
+      height: opts.height ?? 360,
+      castShadow: opts.castShadow ?? true,
+      dpr: safeDpr
+    });
+    this.html = opts.html;
+    this.css = opts.css ?? "";
+    this.maxCacheEntries = Math.max(1, Math.round(opts.maxCacheEntries ?? 16));
+    this.rasterizer = opts.rasterizer ?? ((layer, dpr) => rasterizeHtmlLayer(layer, dpr));
+  }
+  /** Evaluates HTML + CSS at time `t` and returns a deterministic FNV-1a content hash. */
+  evaluateHtml(t) {
+    const html = typeof this.html === "function" ? this.html(t) : this.html;
+    const css = typeof this.css === "function" ? this.css(t) : this.css;
+    const w = Math.max(1, Math.round(this.width.at(t)));
+    const h = Math.max(1, Math.round(this.height.at(t)));
+    const dpr = clamp(this.dpr, 1, 4);
+    const hash = `html:${w}x${h}@${dpr}:${fnv1a323(`${html}\0${css}`)}`;
+    return { html, css, hash };
+  }
+  touchCache(hash) {
+    const existing = this.cache.get(hash);
+    if (existing !== void 0) {
+      this.cache.delete(hash);
+      this.cache.set(hash, existing);
+    }
+    return existing;
+  }
+  putCache(hash, asset) {
+    if (this.disposed) {
+      closeBitmapSafe(asset);
+      return;
+    }
+    if (this.cache.has(hash)) {
+      const prev = this.cache.get(hash);
+      this.cache.delete(hash);
+      if (prev !== asset)
+        closeBitmapSafe(prev);
+    }
+    this.cache.set(hash, asset);
+    this.lastReady = asset;
+    while (this.cache.size > this.maxCacheEntries) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey === void 0)
+        break;
+      const evicted = this.cache.get(oldestKey);
+      this.cache.delete(oldestKey);
+      if (evicted === this.lastReady) {
+        this.lastReady = null;
+      }
+      closeBitmapSafe(evicted);
+    }
+  }
+  getDirtyHash(t) {
+    return this.evaluateHtml(t).hash;
+  }
+  async prepare(t) {
+    if (this.disposed)
+      return;
+    const { html, css, hash } = this.evaluateHtml(t);
+    const cached = this.touchCache(hash);
+    if (cached) {
+      this.lastReady = cached;
+      return;
+    }
+    const existingJob = this.inFlight.get(hash);
+    if (existingJob) {
+      await existingJob;
+      return;
+    }
+    const w = Math.max(1, Math.round(this.width.at(t)));
+    const h = Math.max(1, Math.round(this.height.at(t)));
+    const dpr = clamp(this.dpr, 1, 4);
+    const layer = {
+      id: this.id,
+      type: "html",
+      html,
+      css,
+      width: w,
+      height: h,
+      dpr
+    };
+    const job = (async () => {
+      try {
+        const asset = await this.rasterizer(layer, dpr);
+        this.putCache(hash, asset);
+      } finally {
+        this.inFlight.delete(hash);
+      }
+    })();
+    this.inFlight.set(hash, job);
+    await job;
+  }
+  getTextureSource(t) {
+    if (this.disposed)
+      return null;
+    const { hash } = this.evaluateHtml(t);
+    const cached = this.touchCache(hash);
+    if (cached) {
+      this.lastReady = cached;
+      return cached;
+    }
+    if (!this.inFlight.has(hash)) {
+      void this.prepare(t).catch(() => {
+      });
+    }
+    return this.lastReady;
+  }
+  dispose() {
+    this.disposed = true;
+    for (const asset of this.cache.values()) {
+      closeBitmapSafe(asset);
+    }
+    this.cache.clear();
+    this.inFlight.clear();
+    this.lastReady = null;
+  }
+};
+
+// dist/pixelFont.js
+var PIXEL_GLYPHS = {
+  A: [
+    "..###..",
+    ".##.##.",
+    "##...##",
+    "#######",
+    "##...##",
+    "##...##",
+    "##...##"
+  ],
+  B: [
+    "######.",
+    "##...##",
+    "##...##",
+    "######.",
+    "##...##",
+    "##...##",
+    "######."
+  ],
+  C: [
+    ".#####.",
+    "##...##",
+    "##.....",
+    "##.....",
+    "##.....",
+    "##...##",
+    ".#####."
+  ],
+  D: [
+    "#####..",
+    "##..##.",
+    "##...##",
+    "##...##",
+    "##...##",
+    "##..##.",
+    "#####.."
+  ],
+  E: [
+    "#######",
+    "##.....",
+    "##.....",
+    "#####..",
+    "##.....",
+    "##.....",
+    "#######"
+  ],
+  F: [
+    "#######",
+    "##.....",
+    "##.....",
+    "#####..",
+    "##.....",
+    "##.....",
+    "##....."
+  ],
+  G: [
+    ".#####.",
+    "##...##",
+    "##.....",
+    "##..###",
+    "##...##",
+    "##...##",
+    ".#####."
+  ],
+  H: [
+    "##...##",
+    "##...##",
+    "##...##",
+    "#######",
+    "##...##",
+    "##...##",
+    "##...##"
+  ],
+  I: [
+    "####",
+    ".##.",
+    ".##.",
+    ".##.",
+    ".##.",
+    ".##.",
+    "####"
+  ],
+  J: [
+    "..#####",
+    "....##.",
+    "....##.",
+    "....##.",
+    "##..##.",
+    "##..##.",
+    ".####.."
+  ],
+  K: [
+    "##...##",
+    "##..##.",
+    "##.##..",
+    "####...",
+    "##.##..",
+    "##..##.",
+    "##...##"
+  ],
+  L: [
+    "##....",
+    "##....",
+    "##....",
+    "##....",
+    "##....",
+    "##....",
+    "######"
+  ],
+  M: [
+    "##...##",
+    "###.###",
+    "#######",
+    "##.#.##",
+    "##...##",
+    "##...##",
+    "##...##"
+  ],
+  N: [
+    "##...##",
+    "###..##",
+    "####.##",
+    "##.####",
+    "##..###",
+    "##...##",
+    "##...##"
+  ],
+  O: [
+    ".#####.",
+    "##...##",
+    "##...##",
+    "##...##",
+    "##...##",
+    "##...##",
+    ".#####."
+  ],
+  P: [
+    "######.",
+    "##...##",
+    "##...##",
+    "######.",
+    "##.....",
+    "##.....",
+    "##....."
+  ],
+  Q: [
+    ".#####.",
+    "##...##",
+    "##...##",
+    "##...##",
+    "##.#.##",
+    "##..##.",
+    ".####.#"
+  ],
+  R: [
+    "######.",
+    "##...##",
+    "##...##",
+    "######.",
+    "##.##..",
+    "##..##.",
+    "##...##"
+  ],
+  S: [
+    ".#####.",
+    "##...##",
+    "##.....",
+    ".#####.",
+    ".....##",
+    "##...##",
+    ".#####."
+  ],
+  T: [
+    "######",
+    "..##..",
+    "..##..",
+    "..##..",
+    "..##..",
+    "..##..",
+    "..##.."
+  ],
+  U: [
+    "##...##",
+    "##...##",
+    "##...##",
+    "##...##",
+    "##...##",
+    "##...##",
+    ".#####."
+  ],
+  V: [
+    "##...##",
+    "##...##",
+    "##...##",
+    "##...##",
+    ".##.##.",
+    "..###..",
+    "...#..."
+  ],
+  W: [
+    "##...##",
+    "##...##",
+    "##...##",
+    "##.#.##",
+    "#######",
+    "###.###",
+    "##...##"
+  ],
+  X: [
+    "##...##",
+    ".##.##.",
+    "..###..",
+    "..###..",
+    ".##.##.",
+    "##...##",
+    "##...##"
+  ],
+  Y: [
+    "##..##",
+    "##..##",
+    ".####.",
+    "..##..",
+    "..##..",
+    "..##..",
+    "..##.."
+  ],
+  Z: [
+    "#######",
+    "....##.",
+    "...##..",
+    "..##...",
+    ".##....",
+    "##.....",
+    "#######"
+  ],
+  "0": [
+    ".#####.",
+    "##..###",
+    "##.###.",
+    "####.##",
+    "###..##",
+    "##...##",
+    ".#####."
+  ],
+  "1": [
+    "..###.",
+    ".####.",
+    "...##.",
+    "...##.",
+    "...##.",
+    "...##.",
+    ".#####"
+  ],
+  "2": [
+    ".#####.",
+    "##...##",
+    ".....##",
+    "..####.",
+    ".##....",
+    "##.....",
+    "#######"
+  ],
+  "3": [
+    ".#####.",
+    "##...##",
+    ".....##",
+    "..####.",
+    ".....##",
+    "##...##",
+    ".#####."
+  ],
+  "4": [
+    "...###.",
+    "..####.",
+    ".##.##.",
+    "##..##.",
+    "#######",
+    "....##.",
+    "....##."
+  ],
+  "5": [
+    "#######",
+    "##.....",
+    "######.",
+    ".....##",
+    ".....##",
+    "##...##",
+    ".#####."
+  ],
+  "6": [
+    ".#####.",
+    "##.....",
+    "######.",
+    "##...##",
+    "##...##",
+    "##...##",
+    ".#####."
+  ],
+  "7": [
+    "#######",
+    ".....##",
+    "....##.",
+    "...##..",
+    "..##...",
+    "..##...",
+    "..##..."
+  ],
+  "8": [
+    ".#####.",
+    "##...##",
+    "##...##",
+    ".#####.",
+    "##...##",
+    "##...##",
+    ".#####."
+  ],
+  "9": [
+    ".#####.",
+    "##...##",
+    "##...##",
+    ".######",
+    ".....##",
+    "##...##",
+    ".#####."
+  ],
+  " ": [
+    "....",
+    "....",
+    "....",
+    "....",
+    "....",
+    "....",
+    "...."
+  ],
+  ".": [
+    "..",
+    "..",
+    "..",
+    "..",
+    "..",
+    "##",
+    "##"
+  ],
+  ",": [
+    "..",
+    "..",
+    "..",
+    "..",
+    "..",
+    "##",
+    "#."
+  ],
+  ":": [
+    "..",
+    "##",
+    "##",
+    "..",
+    "##",
+    "##",
+    ".."
+  ],
+  "!": [
+    "##",
+    "##",
+    "##",
+    "##",
+    "..",
+    "##",
+    "##"
+  ],
+  "?": [
+    ".####.",
+    "##..##",
+    "...##.",
+    "..##..",
+    "..##..",
+    "......",
+    "..##.."
+  ],
+  "-": [
+    ".....",
+    ".....",
+    ".....",
+    "#####",
+    ".....",
+    ".....",
+    "....."
+  ],
+  "+": [
+    ".....",
+    "..#..",
+    "..#..",
+    "#####",
+    "..#..",
+    "..#..",
+    "....."
+  ],
+  "&": [
+    ".####..",
+    "##..##.",
+    ".####..",
+    "##..##.",
+    "##...##",
+    "##..##.",
+    ".####.#"
+  ],
+  "\xB7": [
+    "..",
+    "..",
+    "##",
+    "##",
+    "..",
+    "..",
+    ".."
+  ],
+  "\u2022": [
+    "..",
+    "..",
+    "##",
+    "##",
+    "..",
+    "..",
+    ".."
+  ],
+  "/": [
+    ".....#",
+    "....##",
+    "...##.",
+    "..##..",
+    ".##...",
+    "##....",
+    "#....."
+  ],
+  "=": [
+    ".....",
+    ".....",
+    "#####",
+    ".....",
+    "#####",
+    ".....",
+    "....."
+  ],
+  '"': [
+    "##.##",
+    "##.##",
+    ".....",
+    ".....",
+    ".....",
+    ".....",
+    "....."
+  ],
+  "'": [
+    "##",
+    "##",
+    "..",
+    "..",
+    "..",
+    "..",
+    ".."
+  ],
+  "[": [
+    "###",
+    "##.",
+    "##.",
+    "##.",
+    "##.",
+    "##.",
+    "###"
+  ],
+  "]": [
+    "###",
+    ".##",
+    ".##",
+    ".##",
+    ".##",
+    ".##",
+    "###"
+  ],
+  "(": [
+    ".##",
+    "##.",
+    "##.",
+    "##.",
+    "##.",
+    "##.",
+    ".##"
+  ],
+  ")": [
+    "##.",
+    ".##",
+    ".##",
+    ".##",
+    ".##",
+    ".##",
+    "##."
+  ],
+  "_": [
+    ".....",
+    ".....",
+    ".....",
+    ".....",
+    ".....",
+    ".....",
+    "#####"
+  ]
+};
+function glyphFor(ch) {
+  const upper = ch.toUpperCase();
+  return PIXEL_GLYPHS[upper] ?? PIXEL_GLYPHS[ch] ?? PIXEL_GLYPHS[" "];
+}
+function measurePixelBitmapText(text, fontSize, letterSpacing = 0) {
+  const cell = fontSize / 7;
+  const gap = cell + letterSpacing;
+  const chars = [...text];
+  let total = 0;
+  for (let i = 0; i < chars.length; i++) {
+    const g = glyphFor(chars[i]);
+    total += (g[0]?.length ?? 4) * cell;
+    if (i < chars.length - 1)
+      total += gap;
+  }
+  return total;
+}
+function drawPixelBitmapText(ctx, text, x, y, fontSize, color, align = "left", baseline = "top", letterSpacing = 0) {
+  const cell = fontSize / 7;
+  const gap = cell + letterSpacing;
+  const chars = [...text];
+  const totalW = measurePixelBitmapText(text, fontSize, letterSpacing);
+  let startX = x;
+  if (align === "center")
+    startX = x - totalW * 0.5;
+  else if (align === "right")
+    startX = x - totalW;
+  let startY = y;
+  if (baseline === "middle")
+    startY = y - fontSize * 0.5;
+  else if (baseline === "alphabetic" || baseline === "bottom")
+    startY = y - fontSize;
+  const shadowOff = Math.max(1, cell * 0.85);
+  const drawPass = (ox, oy, fill) => {
+    ctx.fillStyle = fill;
+    let cx = startX + ox;
+    for (let i = 0; i < chars.length; i++) {
+      const g = glyphFor(chars[i]);
+      const cols = g[0]?.length ?? 4;
+      for (let r = 0; r < g.length; r++) {
+        const row2 = g[r];
+        let c = 0;
+        while (c < row2.length) {
+          if (row2[c] === "#") {
+            let run = 1;
+            while (c + run < row2.length && row2[c + run] === "#")
+              run++;
+            ctx.fillRect(cx + c * cell, startY + oy + r * cell, run * cell + 0.15, cell + 0.15);
+            c += run;
+          } else {
+            c++;
+          }
+        }
+      }
+      cx += cols * cell + gap;
+    }
+  };
+  drawPass(shadowOff, shadowOff, "rgba(6, 5, 12, 0.88)");
+  drawPass(0, 0, color);
+  return totalW;
+}
+
 // dist/gpuParticlesSampler.js
 var GPU_PARTICLE_FIXED_DT = 1 / 120;
 var GPU_PARTICLE_TARGET_FLOATS = 8;
@@ -5861,11 +8334,11 @@ var STEP_UNIFORM_STRIDE_FLOATS = STEP_UNIFORM_STRIDE_BYTES / 4;
 var MAX_STEPS_PER_BATCH = 240;
 var SNAPSHOT_INTERVAL = 120;
 var BUF_COPY_SRC = 4;
-var BUF_COPY_DST = 8;
-var BUF_UNIFORM = 64;
+var BUF_COPY_DST2 = 8;
+var BUF_UNIFORM2 = 64;
 var BUF_STORAGE = 128;
-var TEX_TEXTURE_BINDING = 4;
-var TEX_RENDER_ATTACHMENT = 16;
+var TEX_TEXTURE_BINDING2 = 4;
+var TEX_RENDER_ATTACHMENT2 = 16;
 var STAGE_VERTEX = 1;
 var STAGE_COMPUTE = 4;
 var COMPUTE_WGSL = (
@@ -6888,7 +9361,7 @@ var GpuParticlesEngine = class _GpuParticlesEngine {
       this.hdrTexture = this.device.createTexture({
         size: [w, h, 1],
         format: "rgba16float",
-        usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING
+        usage: TEX_RENDER_ATTACHMENT2 | TEX_TEXTURE_BINDING2
       });
       this.hdrView = this.hdrTexture.createView();
       this.hdrW = w;
@@ -6944,20 +9417,20 @@ var GpuParticlesEngine = class _GpuParticlesEngine {
     const count = config.count;
     const particleBuffer = this.device.createBuffer({
       size: count * PARTICLE_BYTES,
-      usage: BUF_STORAGE | BUF_COPY_SRC | BUF_COPY_DST
+      usage: BUF_STORAGE | BUF_COPY_SRC | BUF_COPY_DST2
     });
     const stepUniformRingBuffer = this.device.createBuffer({
       size: MAX_STEPS_PER_BATCH * STEP_UNIFORM_STRIDE_BYTES,
-      usage: BUF_UNIFORM | BUF_COPY_DST
+      usage: BUF_UNIFORM2 | BUF_COPY_DST2
     });
     const renderUniformBuffer = this.device.createBuffer({
       size: 6 * 16,
       // 6 x vec4<f32> = 96 bytes
-      usage: BUF_UNIFORM | BUF_COPY_DST
+      usage: BUF_UNIFORM2 | BUF_COPY_DST2
     });
     const compositeUniformBuffer = this.device.createBuffer({
       size: 16,
-      usage: BUF_UNIFORM | BUF_COPY_DST
+      usage: BUF_UNIFORM2 | BUF_COPY_DST2
     });
     const renderBindGroup = this.device.createBindGroup({
       layout: this.pipelines.renderBindGroupLayout,
@@ -7007,7 +9480,7 @@ var GpuParticlesEngine = class _GpuParticlesEngine {
     }
     const buf = this.device.createBuffer({
       size: sampled.data.byteLength,
-      usage: BUF_STORAGE | BUF_COPY_DST
+      usage: BUF_STORAGE | BUF_COPY_DST2
     });
     this.device.queue.writeBuffer(buf, 0, sampled.data);
     const entry = { key: sampled.key, buffer: buf, count: sampled.count };
@@ -7062,7 +9535,7 @@ var GpuParticlesEngine = class _GpuParticlesEngine {
     } else {
       buf = this.device.createBuffer({
         size: byteSize,
-        usage: BUF_COPY_SRC | BUF_COPY_DST
+        usage: BUF_COPY_SRC | BUF_COPY_DST2
       });
     }
     encoder.copyBufferToBuffer(state.particleBuffer, 0, buf, 0, byteSize);
@@ -8337,8 +10810,8 @@ var BYTES_PER_INSTANCE = FLOATS_PER_INSTANCE * 4;
 var UNIFORM_FLOATS2 = 20;
 var UNIFORM_BYTES = UNIFORM_FLOATS2 * 4;
 var BUF_STORAGE2 = 128;
-var BUF_UNIFORM2 = 64;
-var BUF_COPY_DST2 = 8;
+var BUF_UNIFORM3 = 64;
+var BUF_COPY_DST3 = 8;
 function smoothstep3(edge0, edge1, x) {
   const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
@@ -8741,15 +11214,15 @@ var GpuFieldEngine = class {
       const cap = Math.pow(2, Math.ceil(Math.log2(minCap)));
       const uniformBuffer = this.device.createBuffer({
         size: UNIFORM_BYTES,
-        usage: BUF_UNIFORM2 | BUF_COPY_DST2
+        usage: BUF_UNIFORM3 | BUF_COPY_DST3
       });
       const uniformBufferExcess = this.device.createBuffer({
         size: UNIFORM_BYTES,
-        usage: BUF_UNIFORM2 | BUF_COPY_DST2
+        usage: BUF_UNIFORM3 | BUF_COPY_DST3
       });
       const instanceBuffer = this.device.createBuffer({
         size: cap * BYTES_PER_INSTANCE,
-        usage: BUF_STORAGE2 | BUF_COPY_DST2
+        usage: BUF_STORAGE2 | BUF_COPY_DST3
       });
       const bindGroup = this.device.createBindGroup({
         layout: this.bindGroupLayout,
@@ -8783,7 +11256,7 @@ var GpuFieldEngine = class {
       }
       slot.instanceBuffer = this.device.createBuffer({
         size: cap * BYTES_PER_INSTANCE,
-        usage: BUF_STORAGE2 | BUF_COPY_DST2
+        usage: BUF_STORAGE2 | BUF_COPY_DST3
       });
       slot.instanceCapacity = cap;
       slot.staging = new Float32Array(cap * FLOATS_PER_INSTANCE);
@@ -9336,8 +11809,8 @@ var UNIFORM_FLOATS3 = 56;
 var UNIFORM_BYTES2 = UNIFORM_FLOATS3 * 4;
 var CONVERT_UNIFORM_BYTES = 16;
 var MAX_QUAD_TEX_DIM = 4096;
-var MAX_MIP_LEVELS = 6;
-var MIP_CONVERT_WGSL = (
+var MAX_MIP_LEVELS2 = 6;
+var MIP_CONVERT_WGSL2 = (
   /* wgsl */
   `
 struct ConvertUniforms {
@@ -10065,7 +12538,7 @@ var GpuLayerEngine = class {
   constructor(device) {
     this.device = device;
     this.quadShaderModule = device.createShaderModule({ code: QUAD_WGSL });
-    this.convertShaderModule = device.createShaderModule({ code: MIP_CONVERT_WGSL });
+    this.convertShaderModule = device.createShaderModule({ code: MIP_CONVERT_WGSL2 });
     this.downShaderModule = device.createShaderModule({ code: MIP_DOWN_WGSL });
     this.quadBindGroupLayout = device.createBindGroupLayout({
       entries: [
@@ -10276,7 +12749,7 @@ var GpuLayerEngine = class {
     return slot;
   }
   ensureSlotMips(slot, format) {
-    const desiredMips = Math.min(MAX_MIP_LEVELS, Math.max(1, Math.floor(Math.log2(Math.max(slot.texW, slot.texH))) + 1));
+    const desiredMips = Math.min(MAX_MIP_LEVELS2, Math.max(1, Math.floor(Math.log2(Math.max(slot.texW, slot.texH))) + 1));
     if (desiredMips <= 1)
       return 1;
     if (slot.mipTex && slot.mipFormat === format && slot.mipCount === desiredMips) {
@@ -12508,7 +14981,7 @@ function drawProgressRing(ctx, layer, t) {
     ctx.fillText(layer.label, 0, 1);
   }
 }
-function tokenizeCodeLine(line, dark) {
+function tokenizeCodeLine2(line, dark) {
   const palette = dark ? {
     plain: "#E4E4E7",
     comment: "#71717A",
@@ -12625,7 +15098,7 @@ function drawCode(ctx, layer, t) {
     const shownLine = isTyping ? rawLine.slice(0, charsLeft) : rawLine;
     charsLeft -= rawLine.length + 1;
     ctx.textAlign = "left";
-    const tokens = tokenizeCodeLine(shownLine, dark);
+    const tokens = tokenizeCodeLine2(shownLine, dark);
     let cx = gutterW;
     for (const tok of tokens) {
       ctx.fillStyle = tok.color;
@@ -48534,7 +51007,10 @@ export {
   ALL_SHADER_PRESETS,
   BOKEH_SHAPE_INDEX,
   COLOR_GRADE_INDEX,
-  CameraProxy,
+  Camera3D,
+  Camera3D as CameraProxy,
+  CodeStream,
+  Cursor3D,
   FALLBACK_2D_MAX_PARTICLES,
   GPU_PARTICLE_COLOR_MODE_INDEX,
   GPU_PARTICLE_FIXED_DT,
@@ -48547,8 +51023,10 @@ export {
   GpuLayerEngine,
   GpuLightingEngine,
   GpuParticlesEngine,
+  GpuStage3D,
   Group3D,
   HALATION_TINT_INDEX,
+  HtmlSurface,
   MAX_GPU_LIGHT_LOBES,
   MotionCompositor,
   Node3D,
@@ -48558,7 +51036,10 @@ export {
   Soundtrack,
   Stage,
   TONE_MAP_INDEX,
+  Terminal3D,
+  VideoPlate,
   WebGPUPostProcessor,
+  Window3D,
   alignTo,
   analyzeAudioBands,
   applyEasing,
@@ -48575,6 +51056,7 @@ export {
   createDeferredAction,
   createSoundtrackFromPcm,
   createSoundtrackHandle,
+  createVec3Proxy,
   decodeSoundtrack,
   decodeVideoClip,
   drawEdgeFade,
@@ -48605,7 +51087,10 @@ export {
   loadSoundtrack,
   mat4FromTRS,
   mat4Identity,
+  mat4LookAt,
   mat4Multiply,
+  mat4PerspectiveWebGPU,
+  mat4TransformPoint,
   measureLayerLocalBounds,
   mulberry32,
   needsGpuLayerPass,
@@ -48637,7 +51122,9 @@ export {
   springTo,
   srgbChannelToLinear,
   stack,
-  targetSpringStrengthScale
+  targetSpringStrengthScale,
+  tokenizeCodeLine,
+  unpackVec3
 };
 /*! Bundled license information:
 

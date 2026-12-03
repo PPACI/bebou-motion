@@ -6,6 +6,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using s
 ## [Unreleased]
 
 ### Added
+- **True 3D Spatial Camera & WebGPU 3D Stage (`src/camera3d.ts`, `src/gpuStage3d.ts`)**:
+  - `Camera3D`: right-handed `mat4` view + WebGPU `[0, 1]` perspective projection, `flyTo()`, constant-radius spherical `orbitAround()`, portal `flyThrough()`, auto-tracking `focusOn()`, deterministic `shake()`, and world-to-screen `projectPoint()`.
+  - `GpuStage3D`: true 4×4 `MVP` WebGPU renderer inheriting transforms through nested `Group3D` trees, back-to-front view-space depth sorting, dirty-hash GPU texture caching, zero-copy `HTMLVideoElement`/`ImageBitmap` upload, lazy 6-level linear `rgba16float` mipmap pyramids + 20-tap Vogel circular DoF bokeh, per-vertex velocity motion blur with near-plane guard, analytical infinite studio floor with contact/ambient shadows, AgX/ACES HDR tone-mapping, and Canvas 2D fallback.
+- **Living UI & Media 3D Primitives (`src/nodes/`)**:
+  - `VideoPlate` (`.mp4`/`.webm` zero-copy GPU texture + frame-accurate seek), `Window3D` (macOS/browser/minimal chrome + `popOut`/`popIn` Z-elevation with automatic child cast shadows), `CodeStream` & `Terminal3D` (zero-font syntax highlighting, animated diffs, line-focus dimming), `Cursor3D` (minimum-jerk 3D surface targeting + tactile scale dip & ripple), and `HtmlSurface` (reactive `html(t)` with FNV-1a dirty-hash LRU caching).
 - **Reactive TypeScript scene graph & dual-mode timeline (`src/reactive.ts`, `src/stage.ts`)**:
   - `Prop<T>` supporting numbers, `Vec2`, `Vec3`, perceptual OKLab hex colors, and discrete states with dual evaluation: 0.000-drift deterministic timeline `stage.seek(t)` and frame-rate-independent 60–340 Hz live analytical springs (`prop.set(v)`, `prop.springTo(v)`, `stage.stepLive(dt)`) that never mutate underlying timeline tracks.
   - `Node3D`, `Group3D` (column-major 4×4 `Mat4` world transform inheritance), `CameraProxy` (`flyTo` with destination-time `lookAt` tracking), `Stage`, `spring` presets (`snappy`, `gentle`, `bouncy`, `default`), `stage.act(({ at, chain, all, stagger, wait }) => ...)`, and built-in layout helpers (`row()`, `stack()`, `alignTo()`).
