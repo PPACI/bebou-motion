@@ -2,6 +2,11 @@ import { Camera3D } from './camera3d.js';
 import { compileAct, createAllAction, Prop, } from './reactive.js';
 import { createSoundtrackHandle, } from './soundtrack.js';
 export { Camera3D as CameraProxy } from './camera3d.js';
+let morphActionFactory = null;
+/** Internal registration hook called by `nodes/particleMorph.ts` to avoid ESM cycles. */
+export function registerMorphActionFactory(factory) {
+    morphActionFactory = factory;
+}
 export function mat4Identity() {
     const m = new Float32Array(16);
     m[0] = 1;
@@ -104,6 +109,12 @@ export function createVec3Proxy(px, py, pz) {
             py.set(y);
             pz.set(z);
         },
+        setInitial(value) {
+            const [x, y, z] = unpackVec3(value);
+            px.setInitial(x);
+            py.setInitial(y);
+            pz.setInitial(z);
+        },
         springTo(target, cfg) {
             const [tx, ty, tz] = unpackVec3(target);
             px.springTo(tx, cfg);
@@ -142,6 +153,12 @@ function createScaleProxy(sx, sy, sz) {
             sy.set(y);
             sz.set(z);
         },
+        setInitial(value) {
+            const [x, y, z] = unpackScale(value);
+            sx.setInitial(x);
+            sy.setInitial(y);
+            sz.setInitial(z);
+        },
         springTo(target, cfg) {
             const [tx, ty, tz] = unpackScale(target);
             sx.springTo(tx, cfg);
@@ -169,11 +186,14 @@ export class Node3D {
     opacity;
     visible;
     emissive;
+    bloomBoost;
     width;
     height;
     position;
     rotation;
     scale;
+    stylize;
+    glass;
     renderOrder;
     castShadow;
     dpr;
@@ -196,14 +216,27 @@ export class Node3D {
         this.opacity = new Prop(opts.opacity ?? 1, 'number');
         this.visible = new Prop(opts.visible ?? true, 'discrete');
         this.emissive = new Prop(opts.emissive ?? 0, 'number');
+        this.bloomBoost = new Prop(opts.bloomBoost ?? 0, 'number');
         this.width = new Prop(opts.width ?? 0, 'number');
         this.height = new Prop(opts.height ?? 0, 'number');
         this.position = createVec3Proxy(this.x, this.y, this.z);
         this.rotation = createVec3Proxy(this.rotX, this.rotY, this.rotZ);
         this.scale = createScaleProxy(this.scaleX, this.scaleY, this.scaleZ);
+        this.stylize = opts.stylize ?? true;
+        this.glass = opts.glass;
         this.renderOrder = opts.renderOrder ?? 0;
         this.castShadow = opts.castShadow ?? false;
         this.dpr = opts.dpr ?? 2;
+    }
+    /**
+     * 1-line 150k GPU particle morph transition: shatters this node into physical GPU particles
+     * and reassembles them seamlessly into `target` with zero 1-frame pop.
+     */
+    morphTo(target, opts) {
+        if (!morphActionFactory) {
+            throw new Error('ParticleMorphField is not registered. Import from "bebou-motion" or "bebou-motion/nodes/particleMorph" before calling node.morphTo().');
+        }
+        return morphActionFactory(this, target, opts);
     }
     get children() {
         return this._children;
@@ -253,6 +286,7 @@ export class Node3D {
             this.opacity,
             this.visible,
             this.emissive,
+            this.bloomBoost,
             this.width,
             this.height,
         ];
@@ -343,6 +377,12 @@ export class Stage {
     allProps() {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const props = [this.background, ...this.camera.getProps()];
+        if (this.look &&
+            typeof this.look === 'object' &&
+            'getProps' in this.look &&
+            typeof this.look.getProps === 'function') {
+            props.push(...this.look.getProps());
+        }
         this.traverse((n) => {
             props.push(...n.getProps());
         });

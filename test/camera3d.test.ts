@@ -285,4 +285,26 @@ describe('Camera3D math, choreography, and GpuStage3D fallback', () => {
 
     renderer.dispose();
   });
+
+  it('guards orbitAround against undefined/NaN yaw/pitch/distance and supports Vec3Proxy.setInitial()', () => {
+    const stage = new Stage({ width: 1280, height: 720, fps: 60 });
+    stage.camera.position.setInitial([0, 40, 1040]);
+    stage.camera.target.setInitial([0, 0, 0]);
+    expect(stage.camera.position.at(0)).toEqual([0, 40, 1040]);
+
+    // Simulate runtime JS caller omitting required `yaw` or passing NaN
+    stage.act(() => {
+      stage.camera.orbitAround(
+        [0, 0, 0],
+        { yaw: undefined as unknown as number, pitch: Number.NaN, distance: Number.NaN, duration: 2.0 }
+      );
+    });
+
+    for (const t of [0, 0.5, 1.0, 2.0]) {
+      const pos = stage.camera.position.at(t);
+      const vp = stage.camera.getViewProjectionMatrix(16 / 9, t);
+      for (const c of pos) expect(Number.isFinite(c)).toBe(true);
+      for (let i = 0; i < vp.length; i++) expect(Number.isFinite(vp[i])).toBe(true);
+    }
+  });
 });

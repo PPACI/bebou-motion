@@ -1,4 +1,6 @@
 import { Camera3D } from './camera3d.js';
+import type { BaseStageLook, NodeGlassOptions } from './looks/types.js';
+import type { MorphToOptions } from './nodes/particleMorph.js';
 import {
   compileAct,
   createAllAction,
@@ -19,6 +21,14 @@ import type { RenderAssetSource, SpringConfig } from './types.js';
 
 export type { CameraFlyToTarget } from './camera3d.js';
 export { Camera3D as CameraProxy } from './camera3d.js';
+
+type MorphActionFactory = (source: Node3D, target: Node3D, opts?: MorphToOptions) => Action;
+let morphActionFactory: MorphActionFactory | null = null;
+
+/** Internal registration hook called by `nodes/particleMorph.ts` to avoid ESM cycles. */
+export function registerMorphActionFactory(factory: MorphActionFactory): void {
+  morphActionFactory = factory;
+}
 
 /** 16-element column-major 4x4 transformation matrix (WGSL `mat4x4<f32>` compatible). */
 export type Mat4 = Float32Array;
@@ -132,6 +142,7 @@ export interface Vec3PropProxy {
   to(target: Vec3, opts?: TweenOptions): Action;
   fromTo(from: Vec3, to: Vec3, opts?: TweenOptions): Action;
   set(value: Vec3): void;
+  setInitial(value: Vec3): void;
   springTo(target: Vec3, cfg?: SpringConfig | SpringSpec): void;
 }
 
@@ -141,6 +152,7 @@ export interface ScalePropProxy {
   to(target: number | Vec3, opts?: TweenOptions): Action;
   fromTo(from: number | Vec3, to: number | Vec3, opts?: TweenOptions): Action;
   set(value: number | Vec3): void;
+  setInitial(value: number | Vec3): void;
   springTo(target: number | Vec3, cfg?: SpringConfig | SpringSpec): void;
 }
 
@@ -170,6 +182,12 @@ export function createVec3Proxy(px: Prop<number>, py: Prop<number>, pz: Prop<num
       px.set(x);
       py.set(y);
       pz.set(z);
+    },
+    setInitial(value: Vec3): void {
+      const [x, y, z] = unpackVec3(value);
+      px.setInitial(x);
+      py.setInitial(y);
+      pz.setInitial(z);
     },
     springTo(target: Vec3, cfg?: SpringConfig | SpringSpec): void {
       const [tx, ty, tz] = unpackVec3(target);
@@ -211,6 +229,12 @@ function createScaleProxy(sx: Prop<number>, sy: Prop<number>, sz: Prop<number>):
       sy.set(y);
       sz.set(z);
     },
+    setInitial(value: number | Vec3): void {
+      const [x, y, z] = unpackScale(value);
+      sx.setInitial(x);
+      sy.setInitial(y);
+      sz.setInitial(z);
+    },
     springTo(target: number | Vec3, cfg?: SpringConfig | SpringSpec): void {
       const [tx, ty, tz] = unpackScale(target);
       sx.springTo(tx, cfg);
@@ -239,6 +263,12 @@ export interface Node3DOptions {
   opacity?: number;
   visible?: boolean;
   emissive?: number;
+  /** Decoupled chroma-preserving bloom boost feeding the Dual-Kawase HDR pyramid (default 0) */
+  bloomBoost?: number;
+  /** Opt-in/opt-out of stage-wide stylized looks like dither/ascii/pixel (default true; false keeps crisp full-color HDR) */
+  stylize?: boolean;
+  /** Optional physical glass material config for spatialGlassLook */
+  glass?: NodeGlassOptions;
   width?: number;
   height?: number;
   /** Explicit painter-order bias (default 0; higher renders on top, e.g. Cursor3D = 100) */
@@ -268,6 +298,7 @@ export class Node3D {
   public readonly opacity: Prop<number>;
   public readonly visible: Prop<boolean>;
   public readonly emissive: Prop<number>;
+  public readonly bloomBoost: Prop<number>;
   public readonly width: Prop<number>;
   public readonly height: Prop<number>;
 
@@ -275,6 +306,8 @@ export class Node3D {
   public readonly rotation: Vec3PropProxy;
   public readonly scale: ScalePropProxy;
 
+  public stylize: boolean;
+  public glass?: NodeGlassOptions;
   public renderOrder: number;
   public castShadow: boolean;
   public dpr: number;
@@ -300,6 +333,7 @@ export class Node3D {
     this.opacity = new Prop<number>(opts.opacity ?? 1, 'number');
     this.visible = new Prop<boolean>(opts.visible ?? true, 'discrete');
     this.emissive = new Prop<number>(opts.emissive ?? 0, 'number');
+    this.bloomBoost = new Prop<number>(opts.bloomBoost ?? 0, 'number');
     this.width = new Prop<number>(opts.width ?? 0, 'number');
     this.height = new Prop<number>(opts.height ?? 0, 'number');
 
@@ -307,9 +341,24 @@ export class Node3D {
     this.rotation = createVec3Proxy(this.rotX, this.rotY, this.rotZ);
     this.scale = createScaleProxy(this.scaleX, this.scaleY, this.scaleZ);
 
+    this.stylize = opts.stylize ?? true;
+    this.glass = opts.glass;
     this.renderOrder = opts.renderOrder ?? 0;
     this.castShadow = opts.castShadow ?? false;
     this.dpr = opts.dpr ?? 2;
+  }
+
+  /**
+   * 1-line 150k GPU particle morph transition: shatters this node into physical GPU particles
+   * and reassembles them seamlessly into `target` with zero 1-frame pop.
+   */
+  morphTo(target: Node3D, opts?: MorphToOptions): Action {
+    if (!morphActionFactory) {
+      throw new Error(
+        'ParticleMorphField is not registered. Import from "bebou-motion" or "bebou-motion/nodes/particleMorph" before calling node.morphTo().'
+      );
+    }
+    return morphActionFactory(this, target, opts);
   }
 
   /** Optional dirty-hash cache key for GPU texture reuse (`null` = upload every frame). */
@@ -374,6 +423,7 @@ export class Node3D {
       this.opacity,
       this.visible,
       this.emissive,
+      this.bloomBoost,
       this.width,
       this.height,
     ];
@@ -418,7 +468,7 @@ export interface StageOptions {
   fps?: number;
   duration?: number;
   background?: string;
-  look?: string | Record<string, unknown>;
+  look?: BaseStageLook | string | Record<string, unknown>;
 }
 
 /**
@@ -430,7 +480,7 @@ export class Stage {
   public readonly height: number;
   public readonly fps: number;
   public readonly background: Prop<string>;
-  public look?: string | Record<string, unknown>;
+  public look?: BaseStageLook | string | Record<string, unknown>;
   public readonly root: Group3D;
   public readonly camera: Camera3D;
 
@@ -499,6 +549,14 @@ export class Stage {
   private allProps(): Prop<any>[] {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const props: Prop<any>[] = [this.background, ...this.camera.getProps()];
+    if (
+      this.look &&
+      typeof this.look === 'object' &&
+      'getProps' in this.look &&
+      typeof (this.look as BaseStageLook).getProps === 'function'
+    ) {
+      props.push(...(this.look as BaseStageLook).getProps());
+    }
     this.traverse((n) => {
       props.push(...n.getProps());
     });

@@ -11,12 +11,15 @@
  *  - Linear `rgba16float` HDR stage with midtone-preserving AgX / ACES tone-mapping + IGN dither
  *  - Automatic Canvas 2D fallback when WebGPU is unavailable.
  */
+import { ASCII_POST_WGSL, AsciiLook, DITHER_POST_WGSL, DitherLook, HALFTONE_POST_WGSL, HalftoneLook, PIXEL_POST_WGSL, PixelLook, SPATIAL_GLASS_POST_WGSL, SpatialGlassLook, evalLookProp, packAsciiUniforms, packDitherUniforms, packHalftoneUniforms, packPixelUniforms, packSpatialGlassUniforms, } from './looks/index.js';
 import { clamp } from './math.js';
+import { PARTICLE_MORPH_UNIFORM_BYTES, PARTICLE_MORPH_WGSL, ParticleMorphField, } from './nodes/particleMorph.js';
 import { mat4Multiply, mat4TransformPoint, } from './stage.js';
 import { getSharedWebGPUDevice, parseHexRgb01, srgbChannelToLinear } from './webgpu.js';
 const MAX_MIP_LEVELS = 6;
 const MAX_SHADOW_CASTERS = 16;
 const BUF_UNIFORM = 0x0040;
+const BUF_STORAGE = 0x0080;
 const BUF_COPY_DST = 0x0008;
 const TEX_COPY_DST = 0x02;
 const TEX_TEXTURE_BINDING = 0x04;
@@ -259,6 +262,22 @@ fn fs_quad(inp: VsOut) -> @location(0) vec4<f32> {
   if (a <= 1e-4) { discard; }
   return vec4<f32>(sampleCol.rgb * op * emGain, a);
 }
+
+fn linToSrgbQ(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(x * 12.92, 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), x > vec3<f32>(0.0031308));
+}
+
+@fragment
+fn fs_quad_srgb(inp: VsOut) -> @location(0) vec4<f32> {
+  let op = u.q0.z;
+  let sampleCol = textureSampleLevel(quadTex, samp, inp.uv, 0.0);
+  let a = sampleCol.a * op;
+  if (a <= 1e-4) { discard; }
+  let straightLin = sampleCol.rgb / max(sampleCol.a, 1e-4);
+  let srgb = linToSrgbQ(straightLin);
+  return vec4<f32>(srgb * a, a);
+}
 `;
 const TONEMAP_WGSL = /* wgsl */ `
 struct ToneUniforms {
@@ -365,6 +384,10 @@ export class GpuStage3D {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     quadPipeline = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    swapQuadPipeline = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    morphPipeline = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     convertPipeline = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     downPipeline = null;
@@ -374,7 +397,15 @@ export class GpuStage3D {
     toneUniformBuf = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     toneBindGroup = null;
+    // Epic 3 Look post-process pipelines, uniform buffers, and bindGroups
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    lookPipelines = {};
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    lookUniformBufs = {};
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    lookBindGroups = {};
     gpuCache = new Map();
+    morphCache = new Map();
     scratchCanvas = null;
     scratchCtx = null;
     // Canvas 2D fallback
@@ -493,6 +524,43 @@ export class GpuStage3D {
             },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
         });
+        this.swapQuadPipeline = dev.createRenderPipeline({
+            layout: 'auto',
+            vertex: { module: quadMod, entryPoint: 'vs_quad' },
+            fragment: {
+                module: quadMod,
+                entryPoint: 'fs_quad_srgb',
+                targets: [
+                    {
+                        format: this.swapFormat,
+                        blend: {
+                            color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+                            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+                        },
+                    },
+                ],
+            },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+        });
+        const morphMod = dev.createShaderModule({ code: PARTICLE_MORPH_WGSL });
+        this.morphPipeline = dev.createRenderPipeline({
+            layout: 'auto',
+            vertex: { module: morphMod, entryPoint: 'vs_morph' },
+            fragment: {
+                module: morphMod,
+                entryPoint: 'fs_morph',
+                targets: [
+                    {
+                        format: this.stageFormat,
+                        blend: {
+                            color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+                            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+                        },
+                    },
+                ],
+            },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+        });
         const toneMod = dev.createShaderModule({ code: TONEMAP_WGSL });
         this.tonePipeline = dev.createRenderPipeline({
             layout: 'auto',
@@ -508,6 +576,31 @@ export class GpuStage3D {
             size: 16,
             usage: BUF_UNIFORM | BUF_COPY_DST,
         });
+        // Epic 3 Look post-process pipelines
+        const lookSpecs = [
+            { kind: 'spatialGlass', code: SPATIAL_GLASS_POST_WGSL, entry: 'fs_spatial_glass', uniformBytes: 64 },
+            { kind: 'dither', code: DITHER_POST_WGSL, entry: 'fs_dither', uniformBytes: 112 },
+            { kind: 'ascii', code: ASCII_POST_WGSL, entry: 'fs_ascii', uniformBytes: 64 },
+            { kind: 'halftone', code: HALFTONE_POST_WGSL, entry: 'fs_halftone', uniformBytes: 64 },
+            { kind: 'pixel', code: PIXEL_POST_WGSL, entry: 'fs_pixel', uniformBytes: 64 },
+        ];
+        for (const spec of lookSpecs) {
+            const mod = dev.createShaderModule({ code: spec.code });
+            this.lookPipelines[spec.kind] = dev.createRenderPipeline({
+                layout: 'auto',
+                vertex: { module: mod, entryPoint: 'vs_post' },
+                fragment: {
+                    module: mod,
+                    entryPoint: spec.entry,
+                    targets: [{ format: this.swapFormat }],
+                },
+                primitive: { topology: 'triangle-list' },
+            });
+            this.lookUniformBufs[spec.kind] = dev.createBuffer({
+                size: spec.uniformBytes,
+                usage: BUF_UNIFORM | BUF_COPY_DST,
+            });
+        }
     }
     ensureHdrTarget(w, h) {
         if (!this.device || (this.hdrW === w && this.hdrH === h && this.hdrTex))
@@ -529,6 +622,16 @@ export class GpuStage3D {
                 { binding: 2, resource: { buffer: this.toneUniformBuf } },
             ],
         });
+        for (const kind of Object.keys(this.lookPipelines)) {
+            this.lookBindGroups[kind] = this.device.createBindGroup({
+                layout: this.lookPipelines[kind].getBindGroupLayout(0),
+                entries: [
+                    { binding: 0, resource: this.sampler },
+                    { binding: 1, resource: this.hdrView },
+                    { binding: 2, resource: { buffer: this.lookUniformBufs[kind] } },
+                ],
+            });
+        }
     }
     resize(width, height, dpr = this.dpr) {
         this.width = Math.max(2, Math.round(width));
@@ -556,9 +659,10 @@ export class GpuStage3D {
             await Promise.all(tasks);
         }
     }
-    /** Flattens visible renderable nodes, computes world/prev matrices, and sorts back-to-front. */
+    /** Flattens visible renderable nodes + active GPU/2D particle morph fields, sorted back-to-front. */
     collectRenderables(stage, t, prevT, V, useLive) {
         const list = [];
+        const morphFields = [];
         const near = stage.camera.near;
         let orderIndex = 0;
         const walk = (node, parentOpacity, parentVisible) => {
@@ -568,6 +672,19 @@ export class GpuStage3D {
             const op = parentOpacity * (useLive ? node.opacity.value : node.opacity.at(t));
             if (op <= 1e-4)
                 return;
+            if (node instanceof ParticleMorphField) {
+                if (node.isActiveAt(t)) {
+                    morphFields.push({
+                        field: node,
+                        worldOpacity: clamp(op, 0, 1),
+                        emissive: Math.max(0, useLive ? node.emissive.value : node.emissive.at(t)),
+                    });
+                }
+                for (const child of node.children) {
+                    walk(child, op, vis);
+                }
+                return;
+            }
             const isRenderable = Boolean(node.renderSurface || node.getTextureSource);
             if (isRenderable) {
                 const w = useLive ? node.width.value : node.width.at(t);
@@ -594,6 +711,7 @@ export class GpuStage3D {
                             width: w,
                             height: h,
                             emissive: Math.max(0, useLive ? node.emissive.value : node.emissive.at(t)),
+                            bloomBoost: Math.max(0, useLive ? node.bloomBoost.value : node.bloomBoost.at(t)),
                             orderIndex: orderIndex++,
                         });
                     }
@@ -613,7 +731,7 @@ export class GpuStage3D {
             }
             return a.orderIndex - b.orderIndex;
         });
-        return list;
+        return { items: list, morphFields };
     }
     /** Renders `stage` at time `t` (or current live state when `opts.skipSeek === true`). */
     render(stage, t, opts = {}) {
@@ -634,15 +752,35 @@ export class GpuStage3D {
         const prevVP = useLive
             ? VP
             : stage.camera.getViewProjectionMatrix(aspect, prevT);
-        const items = this.collectRenderables(stage, t, prevT, V, useLive);
-        if (!this.device || !this.gpuCtx) {
-            this.renderCanvas2DFallback(stage, items, evalT, t);
+        const hasGpu = Boolean(this.device && this.gpuCtx);
+        const { items, morphFields } = this.collectRenderables(stage, t, prevT, V, useLive);
+        if (!hasGpu) {
+            this.renderCanvas2DFallback(stage, items, morphFields, evalT, t);
             return;
         }
-        this.ensureHdrTarget(this.canvas.width, this.canvas.height);
         const dev = this.device;
+        const look = stage.look ?? null;
+        const lookMix = look ? clamp(evalLookProp(look.mix, t), 0, 1) : 0;
+        const isStylizedLook = look !== null &&
+            lookMix > 0.001 &&
+            (look instanceof DitherLook ||
+                look instanceof AsciiLook ||
+                look instanceof HalftoneLook ||
+                look instanceof PixelLook);
+        // Pre-projected low-res virtual framebuffer for PixelLook when fully engaged (mix >= 0.999);
+        // during partial mix peels (0 < mix < 1), keep HDR full-res so origSrgb blends without a pop.
+        let targetW = this.canvas.width;
+        let targetH = this.canvas.height;
+        if (look instanceof PixelLook && lookMix >= 0.999) {
+            const vDims = look.getVirtualDimensions(this.canvas.width, this.canvas.height);
+            targetW = vDims.width;
+            targetH = vDims.height;
+        }
+        this.ensureHdrTarget(targetW, targetH);
+        // Split stylized vs `stylize: false` unshaded overlay nodes when a stylized Look is active
+        const stageItems = isStylizedLook ? items.filter((it) => it.node.stylize !== false) : items;
+        const overlayItems = isStylizedLook ? items.filter((it) => it.node.stylize === false) : [];
         // 1. Upload/update dirty textures and build linear mipmap pyramids
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const mipJobs = [];
         for (const item of items) {
             const entry = this.ensureNodeGpuTexture(item, t);
@@ -654,7 +792,7 @@ export class GpuStage3D {
         for (const cache of mipJobs) {
             this.encodeMipChain(encoder, cache);
         }
-        // 2. Render Linear HDR stage (background clear + optional studio floor + sorted 3D quads)
+        // 2. Render Linear HDR stage (background clear + optional studio floor + 3D quads + GPU particle morphs)
         const bgHex = useLive ? stage.background.value : stage.background.at(t);
         const [bgSr, bgSg, bgSb] = parseHexRgb01(bgHex);
         const bgR = srgbChannelToLinear(bgSr);
@@ -671,45 +809,29 @@ export class GpuStage3D {
             ],
         });
         if (this.floorOpts) {
-            this.encodeFloor(stagePass, stage, items, VP, [bgR, bgG, bgB], evalT);
+            this.encodeFloor(stagePass, stage, stageItems, VP, [bgR, bgG, bgB], evalT);
         }
         const focusDist = stage.camera.getEffectiveFocusDistance(evalT);
         const aperture = useLive ? stage.camera.aperture.value : stage.camera.aperture.at(t);
         const velScale = shutterSec > 0 && !useLive ? 1 : 0;
         stagePass.setPipeline(this.quadPipeline);
-        for (const item of items) {
+        for (const item of stageItems) {
             const cache = this.gpuCache.get(item.node.id);
             if (!cache)
                 continue;
-            const currMVP = mat4Multiply(VP, item.worldMatrix);
-            const prevMVP = mat4Multiply(prevVP, item.prevWorldMatrix);
-            const modelView = mat4Multiply(V, item.worldMatrix);
-            const uData = new Float32Array(64);
-            uData.set(currMVP, 0);
-            uData.set(prevMVP, 16);
-            uData.set(modelView, 32);
-            uData[48] = item.width * 0.5;
-            uData[49] = item.height * 0.5;
-            uData[50] = item.worldOpacity;
-            uData[51] = 1 + item.emissive;
-            uData[52] = focusDist;
-            uData[53] = aperture;
-            uData[54] = frameIndex;
-            uData[55] = Math.max(0, cache.mipLevels - 1);
-            uData[56] = this.canvas.width;
-            uData[57] = this.canvas.height;
-            uData[58] = cache.texW;
-            uData[59] = cache.texH;
-            uData[60] = Math.max(0.1, stage.camera.near);
-            uData[61] = velScale;
-            dev.queue.writeBuffer(cache.uniformBuf, 0, uData);
+            this.writeQuadUniforms(cache, item, VP, prevVP, V, focusDist, aperture, frameIndex, targetW, targetH, stage.camera.near, velScale);
             stagePass.setBindGroup(0, cache.quadBindGroup);
             stagePass.draw(6);
         }
+        // Native single-draw-call GPU instanced particle morph fields (up to 150k particles each)
+        if (morphFields.length > 0 && this.morphPipeline) {
+            stagePass.setPipeline(this.morphPipeline);
+            for (const mf of morphFields) {
+                this.encodeParticleMorph(stagePass, mf, VP, t, targetW, targetH);
+            }
+        }
         stagePass.end();
-        // 3. Tone-map Linear HDR -> swapchain sRGB + IGN dither
-        const toneMode = this.toneMap === 'agx' ? 1 : this.toneMap === 'aces' ? 2 : 0;
-        dev.queue.writeBuffer(this.toneUniformBuf, 0, new Float32Array([toneMode, frameIndex, 0, 0]));
+        // 3. Post-process Look (or default AgX/ACES tone-map when look is null or mix <= 0.001) -> swapchain sRGB
         const swapView = this.gpuCtx.getCurrentTexture().createView();
         const outPass = encoder.beginRenderPass({
             colorAttachments: [
@@ -721,11 +843,118 @@ export class GpuStage3D {
                 },
             ],
         });
-        outPass.setPipeline(this.tonePipeline);
-        outPass.setBindGroup(0, this.toneBindGroup);
+        if (look instanceof SpatialGlassLook && lookMix > 0.001) {
+            const uBuf = packSpatialGlassUniforms(look, t, frameIndex, this.toneMap);
+            dev.queue.writeBuffer(this.lookUniformBufs.spatialGlass, 0, uBuf);
+            outPass.setPipeline(this.lookPipelines.spatialGlass);
+            outPass.setBindGroup(0, this.lookBindGroups.spatialGlass);
+        }
+        else if (look instanceof DitherLook && lookMix > 0.001) {
+            const uBuf = packDitherUniforms(look, this.canvas.width, this.canvas.height, t, frameIndex);
+            dev.queue.writeBuffer(this.lookUniformBufs.dither, 0, uBuf);
+            outPass.setPipeline(this.lookPipelines.dither);
+            outPass.setBindGroup(0, this.lookBindGroups.dither);
+        }
+        else if (look instanceof AsciiLook && lookMix > 0.001) {
+            const uBuf = packAsciiUniforms(look, this.canvas.width, this.canvas.height, t, frameIndex);
+            dev.queue.writeBuffer(this.lookUniformBufs.ascii, 0, uBuf);
+            outPass.setPipeline(this.lookPipelines.ascii);
+            outPass.setBindGroup(0, this.lookBindGroups.ascii);
+        }
+        else if (look instanceof HalftoneLook && lookMix > 0.001) {
+            const uBuf = packHalftoneUniforms(look, this.canvas.width, this.canvas.height, t, frameIndex);
+            dev.queue.writeBuffer(this.lookUniformBufs.halftone, 0, uBuf);
+            outPass.setPipeline(this.lookPipelines.halftone);
+            outPass.setBindGroup(0, this.lookBindGroups.halftone);
+        }
+        else if (look instanceof PixelLook && lookMix > 0.001) {
+            const uBuf = packPixelUniforms(look, this.canvas.width, this.canvas.height, t, frameIndex);
+            dev.queue.writeBuffer(this.lookUniformBufs.pixel, 0, uBuf);
+            outPass.setPipeline(this.lookPipelines.pixel);
+            outPass.setBindGroup(0, this.lookBindGroups.pixel);
+        }
+        else {
+            const toneMode = this.toneMap === 'agx' ? 1 : this.toneMap === 'aces' ? 2 : 0;
+            dev.queue.writeBuffer(this.toneUniformBuf, 0, new Float32Array([toneMode, frameIndex, 0, 0]));
+            outPass.setPipeline(this.tonePipeline);
+            outPass.setBindGroup(0, this.toneBindGroup);
+        }
         outPass.draw(3);
+        // 4. Composite `stylize: false` unshaded overlay nodes cleanly on top of stylized Looks
+        if (overlayItems.length > 0 && this.swapQuadPipeline) {
+            outPass.setPipeline(this.swapQuadPipeline);
+            for (const item of overlayItems) {
+                const cache = this.gpuCache.get(item.node.id);
+                if (!cache)
+                    continue;
+                this.writeQuadUniforms(cache, item, VP, prevVP, V, focusDist, aperture, frameIndex, this.canvas.width, this.canvas.height, stage.camera.near, velScale);
+                outPass.setBindGroup(0, cache.swapQuadBindGroup);
+                outPass.draw(6);
+            }
+        }
         outPass.end();
         dev.queue.submit([encoder.finish()]);
+    }
+    writeQuadUniforms(cache, item, VP, prevVP, V, focusDist, aperture, frameIndex, outW, outH, near, velScale) {
+        const currMVP = mat4Multiply(VP, item.worldMatrix);
+        const prevMVP = mat4Multiply(prevVP, item.prevWorldMatrix);
+        const modelView = mat4Multiply(V, item.worldMatrix);
+        const glassBoost = item.node.glass?.enabled ? (item.node.glass.rimSpecular ?? 0.35) * 0.2 : 0;
+        const emissiveGain = 1 + item.emissive + item.bloomBoost * 0.85 + glassBoost;
+        const uData = new Float32Array(64);
+        uData.set(currMVP, 0);
+        uData.set(prevMVP, 16);
+        uData.set(modelView, 32);
+        uData[48] = item.width * 0.5;
+        uData[49] = item.height * 0.5;
+        uData[50] = item.worldOpacity;
+        uData[51] = emissiveGain;
+        uData[52] = focusDist;
+        uData[53] = aperture;
+        uData[54] = frameIndex;
+        uData[55] = Math.max(0, cache.mipLevels - 1);
+        uData[56] = outW;
+        uData[57] = outH;
+        uData[58] = cache.texW;
+        uData[59] = cache.texH;
+        uData[60] = Math.max(0.1, near);
+        uData[61] = velScale;
+        this.device.queue.writeBuffer(cache.uniformBuf, 0, uData);
+    }
+    encodeParticleMorph(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    pass, mf, VP, t, stageW, stageH) {
+        const dev = this.device;
+        const { field, worldOpacity, emissive } = mf;
+        const cpuData = field.buildGpuInstanceBuffer(t);
+        let entry = this.morphCache.get(field.id);
+        if (!entry || entry.bufferRef !== cpuData || entry.count !== field.count) {
+            entry?.storageBuf?.destroy?.();
+            const storageBuf = dev.createBuffer({
+                size: cpuData.byteLength,
+                usage: BUF_STORAGE | BUF_COPY_DST,
+            });
+            dev.queue.writeBuffer(storageBuf, 0, cpuData);
+            const uniformBuf = entry?.uniformBuf ??
+                dev.createBuffer({
+                    size: PARTICLE_MORPH_UNIFORM_BYTES,
+                    usage: BUF_UNIFORM | BUF_COPY_DST,
+                });
+            const bindGroup = dev.createBindGroup({
+                layout: this.morphPipeline.getBindGroupLayout(0),
+                entries: [
+                    { binding: 0, resource: { buffer: uniformBuf } },
+                    { binding: 1, resource: { buffer: storageBuf } },
+                ],
+            });
+            entry = { count: field.count, bufferRef: cpuData, storageBuf, uniformBuf, bindGroup };
+            this.morphCache.set(field.id, entry);
+        }
+        const pointScale = clamp(stageH / 720, 0.4, 3.0);
+        const uData = field.buildGpuUniformData(VP, t, stageW, stageH, pointScale, worldOpacity, emissive);
+        dev.queue.writeBuffer(entry.uniformBuf, 0, uData);
+        pass.setBindGroup(0, entry.bindGroup);
+        pass.draw(6, entry.count);
     }
     ensureNodeGpuTexture(item, t) {
         const dev = this.device;
@@ -806,15 +1035,34 @@ export class GpuStage3D {
                 usage: TEX_TEXTURE_BINDING | TEX_RENDER_ATTACHMENT,
             });
             const uniformBuf = cache?.uniformBuf ?? dev.createBuffer({ size: 256, usage: BUF_UNIFORM | BUF_COPY_DST });
+            const mipView = mipTex.createView();
             const quadBindGroup = dev.createBindGroup({
                 layout: this.quadPipeline.getBindGroupLayout(0),
                 entries: [
                     { binding: 0, resource: this.sampler },
-                    { binding: 1, resource: mipTex.createView() },
+                    { binding: 1, resource: mipView },
                     { binding: 2, resource: { buffer: uniformBuf } },
                 ],
             });
-            cache = { hash: effectiveHash, texW, texH, mipLevels, rgbaTex, mipTex, uniformBuf, quadBindGroup };
+            const swapQuadBindGroup = dev.createBindGroup({
+                layout: this.swapQuadPipeline.getBindGroupLayout(0),
+                entries: [
+                    { binding: 0, resource: this.sampler },
+                    { binding: 1, resource: mipView },
+                    { binding: 2, resource: { buffer: uniformBuf } },
+                ],
+            });
+            cache = {
+                hash: effectiveHash,
+                texW,
+                texH,
+                mipLevels,
+                rgbaTex,
+                mipTex,
+                uniformBuf,
+                quadBindGroup,
+                swapQuadBindGroup,
+            };
             this.gpuCache.set(node.id, cache);
         }
         else {
@@ -927,7 +1175,7 @@ export class GpuStage3D {
         pass.setBindGroup(0, this.floorBindGroup);
         pass.draw(6);
     }
-    renderCanvas2DFallback(stage, items, evalT, t) {
+    renderCanvas2DFallback(stage, items, morphFields, evalT, t) {
         const ctx = this.ctx2d;
         if (!ctx)
             return;
@@ -995,18 +1243,34 @@ export class GpuStage3D {
                 ctx.restore();
             }
         }
+        for (const mf of morphFields) {
+            ctx.save();
+            ctx.globalAlpha = mf.worldOpacity;
+            mf.field.renderSurface(ctx, cw, ch, t);
+            ctx.restore();
+        }
         ctx.restore();
     }
     dispose() {
         this.hdrTex?.destroy?.();
         this.floorUniformBuf?.destroy?.();
         this.toneUniformBuf?.destroy?.();
+        for (const buf of Object.values(this.lookUniformBufs)) {
+            buf?.destroy?.();
+        }
+        this.lookUniformBufs = {};
+        this.lookBindGroups = {};
         for (const c of this.gpuCache.values()) {
             c.rgbaTex?.destroy?.();
             c.mipTex?.destroy?.();
             c.uniformBuf?.destroy?.();
         }
         this.gpuCache.clear();
+        for (const m of this.morphCache.values()) {
+            m.storageBuf?.destroy?.();
+            m.uniformBuf?.destroy?.();
+        }
+        this.morphCache.clear();
         this.cache2d.clear();
     }
 }

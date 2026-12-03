@@ -1,9 +1,14 @@
 import { Camera3D } from './camera3d.js';
+import type { BaseStageLook, NodeGlassOptions } from './looks/types.js';
+import type { MorphToOptions } from './nodes/particleMorph.js';
 import { Prop, type ActHelpers, type Action, type SpringSpec, type TweenOptions, type Vec3 } from './reactive.js';
 import { type SoundtrackHandle, type SoundtrackOptions, type SoundtrackSource } from './soundtrack.js';
 import type { RenderAssetSource, SpringConfig } from './types.js';
 export type { CameraFlyToTarget } from './camera3d.js';
 export { Camera3D as CameraProxy } from './camera3d.js';
+type MorphActionFactory = (source: Node3D, target: Node3D, opts?: MorphToOptions) => Action;
+/** Internal registration hook called by `nodes/particleMorph.ts` to avoid ESM cycles. */
+export declare function registerMorphActionFactory(factory: MorphActionFactory): void;
 /** 16-element column-major 4x4 transformation matrix (WGSL `mat4x4<f32>` compatible). */
 export type Mat4 = Float32Array;
 export declare function mat4Identity(): Mat4;
@@ -19,6 +24,7 @@ export interface Vec3PropProxy {
     to(target: Vec3, opts?: TweenOptions): Action;
     fromTo(from: Vec3, to: Vec3, opts?: TweenOptions): Action;
     set(value: Vec3): void;
+    setInitial(value: Vec3): void;
     springTo(target: Vec3, cfg?: SpringConfig | SpringSpec): void;
 }
 export interface ScalePropProxy {
@@ -27,6 +33,7 @@ export interface ScalePropProxy {
     to(target: number | Vec3, opts?: TweenOptions): Action;
     fromTo(from: number | Vec3, to: number | Vec3, opts?: TweenOptions): Action;
     set(value: number | Vec3): void;
+    setInitial(value: number | Vec3): void;
     springTo(target: number | Vec3, cfg?: SpringConfig | SpringSpec): void;
 }
 export declare function createVec3Proxy(px: Prop<number>, py: Prop<number>, pz: Prop<number>): Vec3PropProxy;
@@ -47,6 +54,12 @@ export interface Node3DOptions {
     opacity?: number;
     visible?: boolean;
     emissive?: number;
+    /** Decoupled chroma-preserving bloom boost feeding the Dual-Kawase HDR pyramid (default 0) */
+    bloomBoost?: number;
+    /** Opt-in/opt-out of stage-wide stylized looks like dither/ascii/pixel (default true; false keeps crisp full-color HDR) */
+    stylize?: boolean;
+    /** Optional physical glass material config for spatialGlassLook */
+    glass?: NodeGlassOptions;
     width?: number;
     height?: number;
     /** Explicit painter-order bias (default 0; higher renders on top, e.g. Cursor3D = 100) */
@@ -74,17 +87,25 @@ export declare class Node3D {
     readonly opacity: Prop<number>;
     readonly visible: Prop<boolean>;
     readonly emissive: Prop<number>;
+    readonly bloomBoost: Prop<number>;
     readonly width: Prop<number>;
     readonly height: Prop<number>;
     readonly position: Vec3PropProxy;
     readonly rotation: Vec3PropProxy;
     readonly scale: ScalePropProxy;
+    stylize: boolean;
+    glass?: NodeGlassOptions;
     renderOrder: number;
     castShadow: boolean;
     dpr: number;
     parent: Node3D | null;
     private readonly _children;
     constructor(opts?: Node3DOptions);
+    /**
+     * 1-line 150k GPU particle morph transition: shatters this node into physical GPU particles
+     * and reassembles them seamlessly into `target` with zero 1-frame pop.
+     */
+    morphTo(target: Node3D, opts?: MorphToOptions): Action;
     /** Optional dirty-hash cache key for GPU texture reuse (`null` = upload every frame). */
     getDirtyHash?(t: number): string | null;
     /** Optional zero-copy GPU texture source (e.g. HTMLVideoElement, ImageBitmap). */
@@ -115,7 +136,7 @@ export interface StageOptions {
     fps?: number;
     duration?: number;
     background?: string;
-    look?: string | Record<string, unknown>;
+    look?: BaseStageLook | string | Record<string, unknown>;
 }
 /**
  * Root reactive TypeScript scene graph supporting both 0.000-drift deterministic `seek(t)`
@@ -126,7 +147,7 @@ export declare class Stage {
     readonly height: number;
     readonly fps: number;
     readonly background: Prop<string>;
-    look?: string | Record<string, unknown>;
+    look?: BaseStageLook | string | Record<string, unknown>;
     readonly root: Group3D;
     readonly camera: Camera3D;
     private explicitDuration?;

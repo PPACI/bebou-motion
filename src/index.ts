@@ -6,6 +6,7 @@ export * from './reactive.js';
 export * from './stage.js';
 export * from './camera3d.js';
 export * from './gpuStage3d.js';
+export * from './looks/index.js';
 export * from './nodes/index.js';
 export * from './htmlRaster.js';
 export * from './gpuParticlesSampler.js';

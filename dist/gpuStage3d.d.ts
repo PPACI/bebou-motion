@@ -67,12 +67,18 @@ export declare class GpuStage3D {
     private floorUniformBuf;
     private floorBindGroup;
     private quadPipeline;
+    private swapQuadPipeline;
+    private morphPipeline;
     private convertPipeline;
     private downPipeline;
     private tonePipeline;
     private toneUniformBuf;
     private toneBindGroup;
+    private lookPipelines;
+    private lookUniformBufs;
+    private lookBindGroups;
     private gpuCache;
+    private morphCache;
     private scratchCanvas;
     private scratchCtx;
     private ctx2d;
@@ -85,10 +91,12 @@ export declare class GpuStage3D {
     resize(width: number, height: number, dpr?: number): void;
     /** Prepares async node assets (e.g. `HtmlSurface`, `VideoPlate`) before deterministic export frames. */
     prepareFrame(stage: Stage, t: number): Promise<void>;
-    /** Flattens visible renderable nodes, computes world/prev matrices, and sorts back-to-front. */
+    /** Flattens visible renderable nodes + active GPU/2D particle morph fields, sorted back-to-front. */
     private collectRenderables;
     /** Renders `stage` at time `t` (or current live state when `opts.skipSeek === true`). */
     render(stage: Stage, t: number, opts?: RenderStageOptions): void;
+    private writeQuadUniforms;
+    private encodeParticleMorph;
     private ensureNodeGpuTexture;
     private encodeMipChain;
     private encodeFloor;

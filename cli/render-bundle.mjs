@@ -1617,9 +1617,10 @@ var Camera3D = class {
       const curYaw = Math.atan2(dx, dz) * 180 / Math.PI;
       const curPitch = Math.asin(clamp(dy / curDist, -1, 1)) * 180 / Math.PI;
       const isRel = opts.relative !== false;
-      const targetYaw = isRel ? curYaw + opts.yaw : opts.yaw;
-      const targetPitch = clamp(opts.pitch !== void 0 ? isRel ? curPitch + opts.pitch : opts.pitch : curPitch, -85, 85);
-      const targetDist = Math.max(this.near + 10, opts.distance ?? curDist);
+      const yawInput = Number.isFinite(opts.yaw) ? opts.yaw : 0;
+      const targetYaw = isRel ? curYaw + yawInput : yawInput;
+      const targetPitch = clamp(opts.pitch !== void 0 && Number.isFinite(opts.pitch) ? isRel ? curPitch + opts.pitch : opts.pitch : curPitch, -85, 85);
+      const targetDist = Math.max(this.near + 10, opts.distance !== void 0 && Number.isFinite(opts.distance) ? opts.distance : curDist);
       const steps = dur <= 0 ? 1 : clamp(Math.ceil(dur * 30), 12, 60);
       const stepDur = dur <= 0 ? 0 : dur / steps;
       const deg = Math.PI / 180;
@@ -1834,6 +1835,10 @@ var Camera3D = class {
 };
 
 // dist/stage.js
+var morphActionFactory = null;
+function registerMorphActionFactory(factory) {
+  morphActionFactory = factory;
+}
 function mat4Identity() {
   const m = new Float32Array(16);
   m[0] = 1;
@@ -1933,6 +1938,12 @@ function createVec3Proxy(px, py, pz) {
       py.set(y);
       pz.set(z);
     },
+    setInitial(value) {
+      const [x, y, z] = unpackVec3(value);
+      px.setInitial(x);
+      py.setInitial(y);
+      pz.setInitial(z);
+    },
     springTo(target, cfg) {
       const [tx, ty, tz] = unpackVec3(target);
       px.springTo(tx, cfg);
@@ -1971,6 +1982,12 @@ function createScaleProxy(sx, sy, sz) {
       sy.set(y);
       sz.set(z);
     },
+    setInitial(value) {
+      const [x, y, z] = unpackScale(value);
+      sx.setInitial(x);
+      sy.setInitial(y);
+      sz.setInitial(z);
+    },
     springTo(target, cfg) {
       const [tx, ty, tz] = unpackScale(target);
       sx.springTo(tx, cfg);
@@ -1995,11 +2012,14 @@ var Node3D = class {
   opacity;
   visible;
   emissive;
+  bloomBoost;
   width;
   height;
   position;
   rotation;
   scale;
+  stylize;
+  glass;
   renderOrder;
   castShadow;
   dpr;
@@ -2022,14 +2042,27 @@ var Node3D = class {
     this.opacity = new Prop(opts.opacity ?? 1, "number");
     this.visible = new Prop(opts.visible ?? true, "discrete");
     this.emissive = new Prop(opts.emissive ?? 0, "number");
+    this.bloomBoost = new Prop(opts.bloomBoost ?? 0, "number");
     this.width = new Prop(opts.width ?? 0, "number");
     this.height = new Prop(opts.height ?? 0, "number");
     this.position = createVec3Proxy(this.x, this.y, this.z);
     this.rotation = createVec3Proxy(this.rotX, this.rotY, this.rotZ);
     this.scale = createScaleProxy(this.scaleX, this.scaleY, this.scaleZ);
+    this.stylize = opts.stylize ?? true;
+    this.glass = opts.glass;
     this.renderOrder = opts.renderOrder ?? 0;
     this.castShadow = opts.castShadow ?? false;
     this.dpr = opts.dpr ?? 2;
+  }
+  /**
+   * 1-line 150k GPU particle morph transition: shatters this node into physical GPU particles
+   * and reassembles them seamlessly into `target` with zero 1-frame pop.
+   */
+  morphTo(target, opts) {
+    if (!morphActionFactory) {
+      throw new Error('ParticleMorphField is not registered. Import from "bebou-motion" or "bebou-motion/nodes/particleMorph" before calling node.morphTo().');
+    }
+    return morphActionFactory(this, target, opts);
   }
   get children() {
     return this._children;
@@ -2079,6 +2112,7 @@ var Node3D = class {
       this.opacity,
       this.visible,
       this.emissive,
+      this.bloomBoost,
       this.width,
       this.height
     ];
@@ -2164,6 +2198,9 @@ var Stage = class {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   allProps() {
     const props = [this.background, ...this.camera.getProps()];
+    if (this.look && typeof this.look === "object" && "getProps" in this.look && typeof this.look.getProps === "function") {
+      props.push(...this.look.getProps());
+    }
     this.traverse((n) => {
       props.push(...n.getProps());
     });
@@ -2303,6 +2340,23 @@ function alignTo(node, other, anchor, gap = 24) {
       break;
   }
   return node;
+}
+
+// dist/looks/types.js
+function resolveLookProp(val, fallback) {
+  if (val instanceof Prop) {
+    return val;
+  }
+  return new Prop(val ?? fallback, "number");
+}
+function resolveLookColorProp(val, fallback) {
+  if (val instanceof Prop) {
+    return val;
+  }
+  return new Prop(val ?? fallback, "color");
+}
+function evalLookProp(prop, t) {
+  return prop.isLive ? prop.value : prop.at(t);
 }
 
 // dist/webgpu.js
@@ -4318,279 +4372,112 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
   }
 };
 
-// dist/gpuStage3d.js
-var MAX_MIP_LEVELS = 6;
-var MAX_SHADOW_CASTERS = 16;
-var BUF_UNIFORM = 64;
-var BUF_COPY_DST = 8;
-var TEX_COPY_DST = 2;
-var TEX_TEXTURE_BINDING = 4;
-var TEX_RENDER_ATTACHMENT = 16;
-var MIP_CONVERT_WGSL = (
-  /* wgsl */
-  `
-struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
-@group(0) @binding(0) var samp: sampler;
-@group(0) @binding(1) var srcTex: texture_2d<f32>;
-
-@vertex
-fn vs_full(@builtin(vertex_index) vid: u32) -> VsOut {
-  var pts = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
-  let p = pts[vid];
-  var out: VsOut;
-  out.pos = vec4<f32>(p, 0.0, 1.0);
-  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-  return out;
-}
-
-fn srgbToLin(c: vec3<f32>) -> vec3<f32> {
-  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-  return select(x / 12.92, pow((x + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), x > vec3<f32>(0.04045));
-}
-
-@fragment
-fn fs_convert(inp: VsOut) -> @location(0) vec4<f32> {
-  let s = textureSampleLevel(srcTex, samp, inp.uv, 0.0);
-  if (s.a <= 1e-4) { return vec4<f32>(0.0); }
-  // copyExternalImageToTexture defaults to straight alpha (premultipliedAlpha: false)
-  let lin = srgbToLin(clamp(s.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
-  return vec4<f32>(lin * s.a, s.a);
-}
-
-@fragment
-fn fs_down(inp: VsOut) -> @location(0) vec4<f32> {
-  let dims = vec2<f32>(textureDimensions(srcTex, 0));
-  let t = vec2<f32>(0.5) / max(dims, vec2<f32>(1.0));
-  let c0 = textureSampleLevel(srcTex, samp, clamp(inp.uv + vec2<f32>(-t.x, -t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-  let c1 = textureSampleLevel(srcTex, samp, clamp(inp.uv + vec2<f32>( t.x, -t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-  let c2 = textureSampleLevel(srcTex, samp, clamp(inp.uv + vec2<f32>(-t.x,  t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-  let c3 = textureSampleLevel(srcTex, samp, clamp(inp.uv + vec2<f32>( t.x,  t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-  return (c0 + c1 + c2 + c3) * 0.25;
-}
-`
-);
-var STUDIO_FLOOR_WGSL = (
-  /* wgsl */
-  `
-struct FloorUniforms {
-  vp: mat4x4<f32>,
-  // f0: (floorY, gridSpacing, fadeRadius, shadowOpacity)
-  f0: vec4<f32>,
-  // f1: (floorR, floorG, floorB, casterCount)
-  f1: vec4<f32>,
-  // f2: (gridR, gridG, gridB, bgR)
-  f2: vec4<f32>,
-  // f3: (bgG, bgB, camX, camZ)
-  f3: vec4<f32>,
-  // 16 casters x 2 vec4s: [2*i] = (cx, elevation, cz, halfW), [2*i+1] = (halfD, opacity, 0, 0)
-  casters: array<vec4<f32>, 32>,
-};
-
-@group(0) @binding(0) var<uniform> u: FloorUniforms;
-
-struct VsOut {
-  @builtin(position) pos: vec4<f32>,
-  @location(0) worldPos: vec3<f32>,
-};
-
-@vertex
-fn vs_floor(@builtin(vertex_index) vid: u32) -> VsOut {
-  let extent = max(2400.0, u.f0.z * 2.2);
-  var corners = array<vec2<f32>, 6>(
-    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
-    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
-  );
-  let c = corners[vid];
-  let wp = vec3<f32>(u.f3.z + c.x * extent, u.f0.x, u.f3.w + c.y * extent);
-  var out: VsOut;
-  out.pos = u.vp * vec4<f32>(wp, 1.0);
-  out.worldPos = wp;
-  return out;
-}
-
-@fragment
-fn fs_floor(inp: VsOut) -> @location(0) vec4<f32> {
-  let spacing = max(16.0, u.f0.y);
-  let fadeR = max(200.0, u.f0.z);
-  let shadowOp = u.f0.w;
-  let floorCol = u.f1.rgb;
-  let count = i32(u.f1.w + 0.5);
-  let gridCol = u.f2.rgb;
-  let bgCol = vec3<f32>(u.f2.w, u.f3.x, u.f3.y);
-
-  let coord = inp.worldPos.xz / spacing;
-  let gridUv = abs(fract(coord - 0.5) - 0.5) / max(fwidth(coord), vec2<f32>(0.002));
-  let line = 1.0 - min(min(gridUv.x, gridUv.y), 1.0);
-
-  let distCam = length(inp.worldPos.xz - vec2<f32>(u.f3.z, u.f3.w));
-  let fade = 1.0 - smoothstep(fadeR * 0.35, fadeR, distCam);
-  var col = mix(floorCol, gridCol, line * 0.22 * fade);
-
-  var shadow = 0.0;
-  for (var i: i32 = 0; i < 16; i = i + 1) {
-    if (i >= count) { break; }
-    let c0 = u.casters[i * 2];
-    let c1 = u.casters[i * 2 + 1];
-    let elev = max(0.0, c0.y);
-    let halfW = max(12.0, c0.w);
-    let halfD = max(12.0, c1.x);
-    let op = c1.y;
-    let dx = abs(inp.worldPos.x - c0.x) - halfW * 0.78;
-    let dz = abs(inp.worldPos.z - c0.z) - halfD * 0.78;
-    let dBox = length(max(vec2<f32>(dx, dz), vec2<f32>(0.0)));
-    let spread = 24.0 + elev * 0.42;
-    let contact = exp(-dBox * dBox / max(100.0, spread * spread * 0.35)) * (1.0 / (1.0 + elev * 0.0055));
-    let ambient = exp(-dBox / max(32.0, spread * 1.45)) * 0.45 * (1.0 / (1.0 + elev * 0.0028));
-    shadow = max(shadow, (contact * 0.65 + ambient) * op);
+// dist/looks/spatialGlass.js
+var SpatialGlassLook = class {
+  kind = "spatialGlass";
+  mix;
+  ior;
+  roughness;
+  tint;
+  rimSpecular;
+  bloomIntensity;
+  bloomThreshold;
+  bloomRadius;
+  edgeChromatic;
+  anamorphicStreak;
+  constructor(opts = {}) {
+    this.mix = resolveLookProp(opts.mix, 1);
+    this.ior = resolveLookProp(opts.ior, 1.12);
+    this.roughness = resolveLookProp(opts.roughness, 0.35);
+    this.tint = resolveLookColorProp(opts.tint, "#FFFFFF");
+    this.rimSpecular = resolveLookProp(opts.rimSpecular, 0.65);
+    this.bloomIntensity = resolveLookProp(opts.bloomIntensity, 0.42);
+    this.bloomThreshold = resolveLookProp(opts.bloomThreshold, 0.94);
+    this.bloomRadius = resolveLookProp(opts.bloomRadius, 1);
+    this.edgeChromatic = resolveLookProp(opts.edgeChromatic, 0.18);
+    this.anamorphicStreak = resolveLookProp(opts.anamorphicStreak, 0);
   }
-
-  col = col * (1.0 - clamp(shadow * shadowOp, 0.0, 0.65) * fade);
-  let outCol = mix(bgCol, col, fade);
-  return vec4<f32>(outCol, 1.0);
-}
-`
-);
-var STAGE3D_QUAD_WGSL = (
-  /* wgsl */
-  `
-struct QuadUniforms {
-  currMVP: mat4x4<f32>,
-  prevMVP: mat4x4<f32>,
-  modelView: mat4x4<f32>,
-  // q0: (halfW, halfH, opacity, emissiveGain)
-  q0: vec4<f32>,
-  // q1: (focusDistance, aperture, frameIndex, maxMip)
-  q1: vec4<f32>,
-  // q2: (outW, outH, texW, texH)
-  q2: vec4<f32>,
-  // q3: (nearPlane, velocityScale, 0, 0)
-  q3: vec4<f32>,
-};
-
-@group(0) @binding(0) var samp: sampler;
-@group(0) @binding(1) var quadTex: texture_2d<f32>;
-@group(0) @binding(2) var<uniform> u: QuadUniforms;
-
-struct VsOut {
-  @builtin(position) pos: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-  @location(1) viewDepth: f32,
-  @location(2) velUv: vec2<f32>,
-};
-
-@vertex
-fn vs_quad(@builtin(vertex_index) vid: u32) -> VsOut {
-  var corners = array<vec2<f32>, 6>(
-    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0,  1.0), vec2<f32>( 1.0, -1.0),
-    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0, -1.0), vec2<f32>(-1.0, -1.0)
-  );
-  let c = corners[vid];
-  let localPos = vec4<f32>(c.x * u.q0.x, c.y * u.q0.y, 0.0, 1.0);
-  let currClip = u.currMVP * localPos;
-  let prevClip = u.prevMVP * localPos;
-  let viewPos = u.modelView * localPos;
-  let vDepth = -viewPos.z;
-
-  // Screen-space velocity with smooth near-plane guard to avoid NaN/streaks on fly-throughs
-  let currNdc = currClip.xy / max(currClip.w, 1e-3);
-  let prevNdc = prevClip.xy / max(prevClip.w, 1e-3);
-  let nearFade = smoothstep(u.q3.x, u.q3.x * 4.0, vDepth);
-  let rawPx = (currNdc - prevNdc) * 0.5 * u.q2.xy * u.q3.y * nearFade;
-  let pxLen = length(rawPx);
-  let clampedPx = select(rawPx, rawPx * (96.0 / max(pxLen, 1e-4)), pxLen > 96.0);
-  // NDC is +Y up while texture UV is +V down, so negate Y for screen-space velocity
-  let velUv = vec2<f32>(clampedPx.x, -clampedPx.y) / max(u.q2.zw, vec2<f32>(1.0));
-
-  var out: VsOut;
-  out.pos = currClip;
-  out.uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
-  out.viewDepth = vDepth;
-  out.velUv = velUv;
-  return out;
-}
-
-fn ignQ(px: vec2<f32>, frame: f32) -> f32 {
-  let p = px + vec2<f32>(frame * 5.588238, frame * 2.138923);
-  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
-}
-
-@fragment
-fn fs_quad(inp: VsOut) -> @location(0) vec4<f32> {
-  let op = u.q0.z;
-  let emGain = u.q0.w;
-  let focusDist = u.q1.x;
-  let aperture = u.q1.y;
-  let frame = u.q1.z;
-  let maxMip = u.q1.w;
-  let texSize = max(u.q2.zw, vec2<f32>(1.0));
-
-  let cocPx = clamp(abs(inp.viewDepth - focusDist) * aperture * 0.055, 0.0, 44.0);
-  let velPx = length(inp.velUv * texSize);
-  var sampleCol = vec4<f32>(0.0);
-
-  if (cocPx < 0.45 && velPx < 0.75) {
-    sampleCol = textureSampleLevel(quadTex, samp, inp.uv, 0.0);
-  } else if (velPx >= 0.75) {
-    let n = ignQ(inp.pos.xy, frame);
-    let halfTaps = select(4, 8, velPx > 8.0);
-    let invN = 1.0 / f32(halfTaps);
-    let mip = clamp(log2(max(1.0, cocPx * 0.45)), 0.0, maxMip);
-    var acc = vec4<f32>(0.0);
-    var wSum = 0.0;
-    for (var i: i32 = -halfTaps; i <= halfTaps; i = i + 1) {
-      let f = (f32(i) + (n - 0.5)) * invN;
-      let w = 1.0 - abs(f) * 0.45;
-      let suv = inp.uv - inp.velUv * f * 0.5;
-      if (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0) {
-        acc = acc + textureSampleLevel(quadTex, samp, suv, mip) * w;
-      }
-      wSum = wSum + w;
-    }
-    sampleCol = acc / max(wSum, 1e-4);
-  } else {
-    let n = ignQ(inp.pos.xy, frame);
-    let baseAngle = n * 6.2831853;
-    let mip = clamp(log2(max(1.0, cocPx * 0.28)), 0.0, maxMip);
-    let radiusUv = vec2<f32>(cocPx) / texSize;
-    var acc = vec4<f32>(0.0);
-    var wSum = 0.0;
-    for (var k: i32 = 0; k < 20; k = k + 1) {
-      let fk = f32(k);
-      let r = sqrt((fk + 0.5) / 20.0);
-      let theta = fk * 2.3999632 + baseAngle;
-      let off = vec2<f32>(cos(theta), sin(theta)) * r * radiusUv;
-      let suv = inp.uv + off;
-      if (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0) {
-        acc = acc + textureSampleLevel(quadTex, samp, suv, mip);
-      }
-      wSum = wSum + 1.0;
-    }
-    sampleCol = acc / max(wSum, 1e-4);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [
+      this.mix,
+      this.ior,
+      this.roughness,
+      this.tint,
+      this.rimSpecular,
+      this.bloomIntensity,
+      this.bloomThreshold,
+      this.bloomRadius,
+      this.edgeChromatic,
+      this.anamorphicStreak
+    ];
   }
-
-  let a = sampleCol.a * op;
-  if (a <= 1e-4) { discard; }
-  return vec4<f32>(sampleCol.rgb * op * emGain, a);
+};
+function spatialGlassLook(opts) {
+  return new SpatialGlassLook(opts);
 }
-`
-);
-var TONEMAP_WGSL = (
+function packSpatialGlassUniforms(look, t, frameIndex = 0, toneMapMode = "agx") {
+  const buf = new Float32Array(16);
+  const mixVal = clamp(evalLookProp(look.mix, t), 0, 1);
+  const iorVal = clamp(evalLookProp(look.ior, t), 1, 2.5);
+  const roughVal = clamp(evalLookProp(look.roughness, t), 0, 1);
+  const rimVal = clamp(evalLookProp(look.rimSpecular, t), 0, 2);
+  const bloomInt = clamp(evalLookProp(look.bloomIntensity, t), 0, 4);
+  const bloomThr = clamp(evalLookProp(look.bloomThreshold, t), 0.1, 4);
+  const bloomRad = clamp(evalLookProp(look.bloomRadius, t), 0.1, 4);
+  const chroma = clamp(evalLookProp(look.edgeChromatic, t), 0, 2);
+  const streak = clamp(evalLookProp(look.anamorphicStreak, t), 0, 3);
+  const tintHex = evalLookProp(look.tint, t);
+  const [tr, tg, tb] = parseHexRgb01(tintHex);
+  const tmNum = typeof toneMapMode === "number" ? toneMapMode : TONE_MAP_INDEX[toneMapMode] ?? TONE_MAP_INDEX.agx;
+  buf[0] = mixVal;
+  buf[1] = iorVal;
+  buf[2] = roughVal;
+  buf[3] = rimVal;
+  buf[4] = bloomInt;
+  buf[5] = bloomThr;
+  buf[6] = bloomRad;
+  buf[7] = chroma;
+  buf[8] = streak;
+  buf[9] = Number.isFinite(frameIndex) ? frameIndex : 0;
+  buf[10] = Number.isFinite(tmNum) ? tmNum : 1;
+  buf[11] = Number.isFinite(t) ? t : 0;
+  buf[12] = srgbChannelToLinear(tr);
+  buf[13] = srgbChannelToLinear(tg);
+  buf[14] = srgbChannelToLinear(tb);
+  buf[15] = 0;
+  return buf;
+}
+var SPATIAL_GLASS_POST_WGSL = (
   /* wgsl */
   `
-struct ToneUniforms {
-  // t0: (toneMapMode: 0=none, 1=agx, 2=aces; frameIndex; 0; 0)
-  t0: vec4<f32>,
+struct SpatialGlassUniforms {
+  // g0: (mix, ior, roughness, rimSpecular)
+  g0: vec4<f32>,
+  // g1: (bloomIntensity, bloomThreshold, bloomRadius, edgeChromatic)
+  g1: vec4<f32>,
+  // g2: (anamorphicStreak, frameIndex, toneMapMode, timeSec)
+  g2: vec4<f32>,
+  // g3: (tintR_lin, tintG_lin, tintB_lin, 0)
+  g3: vec4<f32>,
 };
 
 @group(0) @binding(0) var samp: sampler;
 @group(0) @binding(1) var hdrTex: texture_2d<f32>;
-@group(0) @binding(2) var<uniform> u: ToneUniforms;
+@group(0) @binding(2) var<uniform> u: SpatialGlassUniforms;
 
-struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
 
 @vertex
-fn vs_tone(@builtin(vertex_index) vid: u32) -> VsOut {
-  var pts = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+fn vs_post(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
   let p = pts[vid];
   var out: VsOut;
   out.pos = vec4<f32>(p, 0.0, 1.0);
@@ -4600,18 +4487,76 @@ fn vs_tone(@builtin(vertex_index) vid: u32) -> VsOut {
 
 fn linToSrgb(c: vec3<f32>) -> vec3<f32> {
   let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-  return select(x * 12.92, 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), x > vec3<f32>(0.0031308));
+  return select(
+    x * 12.92,
+    1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055),
+    x > vec3<f32>(0.0031308)
+  );
 }
 
-fn ignT(px: vec2<f32>, frame: f32) -> f32 {
+fn ignNoise(px: vec2<f32>, frame: f32) -> f32 {
   let p = px + vec2<f32>(frame * 5.588238, frame * 2.138923);
   return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+fn softKneeBright(c: vec3<f32>, threshold: f32) -> vec3<f32> {
+  let col = max(c, vec3<f32>(0.0));
+  let lum = max(col.r, max(col.g, col.b));
+  let knee = max(0.18, threshold * 0.35);
+  let soft = clamp(lum - threshold + knee, 0.0, 2.0 * knee);
+  let contrib = max(lum - threshold, (soft * soft) / max(4.0 * knee, 1e-4));
+  let scale = contrib / max(lum, 1e-4);
+  return col * scale;
+}
+
+fn sampleDualKawaseBloom(uv: vec2<f32>, texel: vec2<f32>, threshold: f32, radius: f32) -> vec3<f32> {
+  let r1 = texel * (2.5 * radius);
+  let r2 = texel * (6.0 * radius);
+  let r3 = texel * (11.0 * radius);
+
+  var acc = softKneeBright(textureSampleLevel(hdrTex, samp, uv, 0.0).rgb, threshold) * 4.0;
+
+  // Inner diagonal ring (Dual-Kawase weight 2)
+  acc = acc + softKneeBright(textureSampleLevel(hdrTex, samp, clamp(uv + vec2<f32>(-r1.x, -r1.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, threshold) * 2.0;
+  acc = acc + softKneeBright(textureSampleLevel(hdrTex, samp, clamp(uv + vec2<f32>( r1.x, -r1.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, threshold) * 2.0;
+  acc = acc + softKneeBright(textureSampleLevel(hdrTex, samp, clamp(uv + vec2<f32>(-r1.x,  r1.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, threshold) * 2.0;
+  acc = acc + softKneeBright(textureSampleLevel(hdrTex, samp, clamp(uv + vec2<f32>( r1.x,  r1.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, threshold) * 2.0;
+
+  // Mid cardinal ring (weight 1.5)
+  acc = acc + softKneeBright(textureSampleLevel(hdrTex, samp, clamp(uv + vec2<f32>(-r2.x, 0.0), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, threshold) * 1.5;
+  acc = acc + softKneeBright(textureSampleLevel(hdrTex, samp, clamp(uv + vec2<f32>( r2.x, 0.0), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, threshold) * 1.5;
+  acc = acc + softKneeBright(textureSampleLevel(hdrTex, samp, clamp(uv + vec2<f32>(0.0, -r2.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, threshold) * 1.5;
+  acc = acc + softKneeBright(textureSampleLevel(hdrTex, samp, clamp(uv + vec2<f32>(0.0,  r2.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, threshold) * 1.5;
+
+  // Outer diagonal halo (weight 1.0)
+  acc = acc + softKneeBright(textureSampleLevel(hdrTex, samp, clamp(uv + vec2<f32>(-r3.x, -r3.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, threshold);
+  acc = acc + softKneeBright(textureSampleLevel(hdrTex, samp, clamp(uv + vec2<f32>( r3.x, -r3.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, threshold);
+  acc = acc + softKneeBright(textureSampleLevel(hdrTex, samp, clamp(uv + vec2<f32>(-r3.x,  r3.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, threshold);
+  acc = acc + softKneeBright(textureSampleLevel(hdrTex, samp, clamp(uv + vec2<f32>( r3.x,  r3.y), vec2<f32>(0.0005), vec2<f32>(0.9995)), 0.0).rgb, threshold);
+
+  return acc / 22.0;
+}
+
+fn sampleAnamorphicStreak(uv: vec2<f32>, texel: vec2<f32>, threshold: f32, radius: f32) -> vec3<f32> {
+  var acc = vec3<f32>(0.0);
+  var wSum = 0.0;
+  let stepX = texel.x * (9.0 * radius);
+  for (var i: i32 = -4; i <= 4; i = i + 1) {
+    let fi = f32(i);
+    let w = exp(-abs(fi) * 0.45);
+    let suv = clamp(uv + vec2<f32>(fi * stepX, 0.0), vec2<f32>(0.0005), vec2<f32>(0.9995));
+    acc = acc + softKneeBright(textureSampleLevel(hdrTex, samp, suv, 0.0).rgb, threshold) * w;
+    wSum = wSum + w;
+  }
+  return (acc / max(wSum, 1e-4)) * vec3<f32>(0.78, 0.92, 1.18);
 }
 
 fn toneMapHighlight(colIn: vec3<f32>, mode: f32) -> vec3<f32> {
   let col = max(colIn, vec3<f32>(0.0));
   let maxC = max(col.r, max(col.g, col.b));
-  if (mode < 0.5 || maxC <= 1.0) { return clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)); }
+  if (mode < 0.5 || maxC <= 1.0) {
+    return clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
+  }
   let excess = maxC - 1.0;
   let normCol = col / maxC;
   if (mode < 1.5) {
@@ -4637,1673 +4582,1009 @@ fn toneMapHighlight(colIn: vec3<f32>, mode: f32) -> vec3<f32> {
 }
 
 @fragment
-fn fs_tone(inp: VsOut) -> @location(0) vec4<f32> {
-  let raw = textureSampleLevel(hdrTex, samp, inp.uv, 0.0).rgb;
-  let mapped = toneMapHighlight(raw, u.t0.x);
+fn fs_spatial_glass(inp: VsOut) -> @location(0) vec4<f32> {
+  let mixAmt = clamp(u.g0.x, 0.0, 1.0);
+  let ior = u.g0.y;
+  let roughness = clamp(u.g0.z, 0.0, 1.0);
+  let rimSpecular = u.g0.w;
+  let bloomIntensity = u.g1.x;
+  let bloomThreshold = u.g1.y;
+  let bloomRadius = max(0.1, u.g1.z);
+  let edgeChromatic = u.g1.w;
+  let anamorphic = u.g2.x;
+  let frame = u.g2.y;
+  let toneMapMode = u.g2.z;
+  let tintCol = u.g3.rgb;
+
+  let dims = vec2<f32>(textureDimensions(hdrTex, 0));
+  let texel = vec2<f32>(1.0) / max(dims, vec2<f32>(1.0));
+
+  let centered = inp.uv - vec2<f32>(0.5);
+  let rad2 = dot(centered, centered);
+
+  // Radial edge chromatic dispersion (zero shift at optical center, smooth r^2 ramp toward lens edges)
+  let dispScale = edgeChromatic * mixAmt * (0.0085 + max(0.0, ior - 1.0) * 0.012);
+  let shift = centered * rad2 * dispScale;
+  let uvR = clamp(inp.uv + shift, vec2<f32>(0.0005), vec2<f32>(0.9995));
+  let uvB = clamp(inp.uv - shift, vec2<f32>(0.0005), vec2<f32>(0.9995));
+
+  let baseG = textureSampleLevel(hdrTex, samp, inp.uv, 0.0).rgb;
+  let baseR = textureSampleLevel(hdrTex, samp, uvR, 0.0).r;
+  let baseB = textureSampleLevel(hdrTex, samp, uvB, 0.0).b;
+  var hdrCol = vec3<f32>(baseR, baseG.g, baseB);
+
+  // Dual-Kawase HDR bloom composite
+  if (bloomIntensity * mixAmt > 0.001) {
+    let bloom = sampleDualKawaseBloom(inp.uv, texel, bloomThreshold, bloomRadius * (1.0 + roughness * 0.45));
+    hdrCol = hdrCol + bloom * tintCol * bloomIntensity * mixAmt;
+  }
+
+  // Optional horizontal anamorphic lens streak
+  if (anamorphic * mixAmt > 0.001) {
+    let streak = sampleAnamorphicStreak(inp.uv, texel, bloomThreshold, bloomRadius);
+    hdrCol = hdrCol + streak * tintCol * anamorphic * 0.65 * mixAmt;
+  }
+
+  // Subtle physical Fresnel glass rim sheen near outer frame perimeter
+  if (rimSpecular * mixAmt > 0.001) {
+    let edgeDist = max(abs(centered.x), abs(centered.y)) * 2.0;
+    let fresnel = pow(smoothstep(0.68, 1.0, edgeDist), 2.5);
+    let f0 = pow((ior - 1.0) / max(ior + 1.0, 1e-3), 2.0);
+    hdrCol = hdrCol + tintCol * fresnel * (0.04 + f0 * 0.85) * rimSpecular * (1.0 - roughness * 0.5) * mixAmt;
+  }
+
+  let mapped = toneMapHighlight(hdrCol, toneMapMode);
   let srgb = linToSrgb(mapped);
-  let dither = (ignT(inp.pos.xy, u.t0.y) - 0.5) / 255.0;
+  let dither = (ignNoise(inp.pos.xy, frame) - 0.5) / 255.0;
   return vec4<f32>(clamp(srgb + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 `
 );
-var GpuStage3D = class _GpuStage3D {
-  canvas;
-  usedWebGPU;
-  width;
-  height;
-  dpr;
-  toneMap;
-  floorOpts;
-  maxTextureDim;
-  // WebGPU resources (null in Canvas 2D fallback mode)
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  device = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  gpuCtx = null;
-  swapFormat = "bgra8unorm";
-  stageFormat = "rgba16float";
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  sampler = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  hdrTex = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  hdrView = null;
-  hdrW = 0;
-  hdrH = 0;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  floorPipeline = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  floorUniformBuf = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  floorBindGroup = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  quadPipeline = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  convertPipeline = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  downPipeline = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  tonePipeline = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  toneUniformBuf = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  toneBindGroup = null;
-  gpuCache = /* @__PURE__ */ new Map();
-  scratchCanvas = null;
-  scratchCtx = null;
-  // Canvas 2D fallback
-  ctx2d = null;
-  cache2d = /* @__PURE__ */ new Map();
-  frameCounter = 0;
-  constructor(canvas, device, opts) {
-    this.canvas = canvas;
-    this.width = opts.width ?? (canvas.width || 1280);
-    this.height = opts.height ?? (canvas.height || 720);
-    const defaultDpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
-    this.dpr = clamp(opts.dpr ?? defaultDpr, 1, 4);
-    this.toneMap = opts.toneMap ?? "agx";
-    this.maxTextureDim = clamp(opts.maxTextureDim ?? 4096, 256, 4096);
-    this.floorOpts = opts.floor === true ? {} : opts.floor && typeof opts.floor === "object" ? opts.floor : null;
-    if (device) {
-      this.device = device;
-      this.initWebGPU();
-    } else {
-      this.ctx2d = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
-    }
-    this.usedWebGPU = this.device !== null && this.gpuCtx !== null;
-    this.resize(this.width, this.height, this.dpr);
-  }
-  static async create(canvas, opts = {}) {
-    let device = null;
-    if (opts.preferWebGPU !== false && typeof navigator !== "undefined" && "gpu" in navigator) {
-      device = await getSharedWebGPUDevice();
-    }
-    return new _GpuStage3D(canvas, device, opts);
-  }
-  initWebGPU() {
-    const dev = this.device;
-    const navGpu = navigator.gpu;
-    this.swapFormat = navGpu?.getPreferredCanvasFormat?.() ?? "bgra8unorm";
-    this.gpuCtx = this.canvas.getContext("webgpu");
-    if (!this.gpuCtx) {
-      this.device = null;
-      this.ctx2d = this.canvas.getContext("2d");
-      return;
-    }
-    this.gpuCtx.configure({
-      device: dev,
-      format: this.swapFormat,
-      alphaMode: "opaque"
-    });
-    this.sampler = dev.createSampler({
-      magFilter: "linear",
-      minFilter: "linear",
-      mipmapFilter: "linear",
-      addressModeU: "clamp-to-edge",
-      addressModeV: "clamp-to-edge"
-    });
-    const mipMod = dev.createShaderModule({ code: MIP_CONVERT_WGSL });
-    this.convertPipeline = dev.createRenderPipeline({
-      layout: "auto",
-      vertex: { module: mipMod, entryPoint: "vs_full" },
-      fragment: {
-        module: mipMod,
-        entryPoint: "fs_convert",
-        targets: [{ format: this.stageFormat }]
-      },
-      primitive: { topology: "triangle-list" }
-    });
-    this.downPipeline = dev.createRenderPipeline({
-      layout: "auto",
-      vertex: { module: mipMod, entryPoint: "vs_full" },
-      fragment: {
-        module: mipMod,
-        entryPoint: "fs_down",
-        targets: [{ format: this.stageFormat }]
-      },
-      primitive: { topology: "triangle-list" }
-    });
-    const floorMod = dev.createShaderModule({ code: STUDIO_FLOOR_WGSL });
-    this.floorPipeline = dev.createRenderPipeline({
-      layout: "auto",
-      vertex: { module: floorMod, entryPoint: "vs_floor" },
-      fragment: {
-        module: floorMod,
-        entryPoint: "fs_floor",
-        targets: [{ format: this.stageFormat }]
-      },
-      primitive: { topology: "triangle-list" }
-    });
-    this.floorUniformBuf = dev.createBuffer({
-      size: 640,
-      usage: BUF_UNIFORM | BUF_COPY_DST
-    });
-    this.floorBindGroup = dev.createBindGroup({
-      layout: this.floorPipeline.getBindGroupLayout(0),
-      entries: [{ binding: 0, resource: { buffer: this.floorUniformBuf } }]
-    });
-    const quadMod = dev.createShaderModule({ code: STAGE3D_QUAD_WGSL });
-    this.quadPipeline = dev.createRenderPipeline({
-      layout: "auto",
-      vertex: { module: quadMod, entryPoint: "vs_quad" },
-      fragment: {
-        module: quadMod,
-        entryPoint: "fs_quad",
-        targets: [
-          {
-            format: this.stageFormat,
-            blend: {
-              color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
-              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" }
-            }
-          }
-        ]
-      },
-      primitive: { topology: "triangle-list", cullMode: "none" }
-    });
-    const toneMod = dev.createShaderModule({ code: TONEMAP_WGSL });
-    this.tonePipeline = dev.createRenderPipeline({
-      layout: "auto",
-      vertex: { module: toneMod, entryPoint: "vs_tone" },
-      fragment: {
-        module: toneMod,
-        entryPoint: "fs_tone",
-        targets: [{ format: this.swapFormat }]
-      },
-      primitive: { topology: "triangle-list" }
-    });
-    this.toneUniformBuf = dev.createBuffer({
-      size: 16,
-      usage: BUF_UNIFORM | BUF_COPY_DST
-    });
-  }
-  ensureHdrTarget(w, h) {
-    if (!this.device || this.hdrW === w && this.hdrH === h && this.hdrTex)
-      return;
-    this.hdrTex?.destroy?.();
-    this.hdrTex = this.device.createTexture({
-      size: [w, h, 1],
-      format: this.stageFormat,
-      usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING
-    });
-    this.hdrView = this.hdrTex.createView();
-    this.hdrW = w;
-    this.hdrH = h;
-    this.toneBindGroup = this.device.createBindGroup({
-      layout: this.tonePipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: this.sampler },
-        { binding: 1, resource: this.hdrView },
-        { binding: 2, resource: { buffer: this.toneUniformBuf } }
-      ]
-    });
-  }
-  resize(width, height, dpr = this.dpr) {
-    this.width = Math.max(2, Math.round(width));
-    this.height = Math.max(2, Math.round(height));
-    this.dpr = clamp(dpr, 1, 4);
-    const pw = Math.max(2, Math.round(this.width * this.dpr));
-    const ph = Math.max(2, Math.round(this.height * this.dpr));
-    if (this.canvas.width !== pw || this.canvas.height !== ph) {
-      this.canvas.width = pw;
-      this.canvas.height = ph;
-    }
-    if (this.device) {
-      this.ensureHdrTarget(pw, ph);
-    }
-  }
-  /** Prepares async node assets (e.g. `HtmlSurface`, `VideoPlate`) before deterministic export frames. */
-  async prepareFrame(stage, t) {
-    const tasks = [];
-    stage.traverse((node) => {
-      if (node.prepare) {
-        tasks.push(node.prepare(t));
-      }
-    });
-    if (tasks.length > 0) {
-      await Promise.all(tasks);
-    }
-  }
-  /** Flattens visible renderable nodes, computes world/prev matrices, and sorts back-to-front. */
-  collectRenderables(stage, t, prevT, V, useLive) {
-    const list = [];
-    const near = stage.camera.near;
-    let orderIndex = 0;
-    const walk = (node, parentOpacity, parentVisible) => {
-      const vis = parentVisible && (useLive ? node.visible.value : node.visible.at(t));
-      if (!vis)
-        return;
-      const op = parentOpacity * (useLive ? node.opacity.value : node.opacity.at(t));
-      if (op <= 1e-4)
-        return;
-      const isRenderable = Boolean(node.renderSurface || node.getTextureSource);
-      if (isRenderable) {
-        const w = useLive ? node.width.value : node.width.at(t);
-        const h = useLive ? node.height.value : node.height.at(t);
-        if (w > 0 && h > 0) {
-          const worldMatrix = useLive ? node.getWorldMatrix() : node.getWorldMatrix(t);
-          const prevWorldMatrix = useLive ? worldMatrix : node.getWorldMatrix(prevT);
-          const mv = mat4Multiply(V, worldMatrix);
-          const hw = w * 0.5;
-          const hh = h * 0.5;
-          const c0 = mat4TransformPoint(mv, -hw, hh, 0);
-          const c1 = mat4TransformPoint(mv, hw, hh, 0);
-          const c2 = mat4TransformPoint(mv, hw, -hh, 0);
-          const c3 = mat4TransformPoint(mv, -hw, -hh, 0);
-          if (c0[2] <= -near || c1[2] <= -near || c2[2] <= -near || c3[2] <= -near) {
-            const center = mat4TransformPoint(mv, 0, 0, 0);
-            list.push({
-              node,
-              worldMatrix,
-              prevWorldMatrix,
-              worldOpacity: clamp(op, 0, 1),
-              viewDepth: -center[2],
-              width: w,
-              height: h,
-              emissive: Math.max(0, useLive ? node.emissive.value : node.emissive.at(t)),
-              orderIndex: orderIndex++
-            });
-          }
-        }
-      }
-      for (const child of node.children) {
-        walk(child, op, vis);
-      }
-    };
-    walk(stage.root, 1, true);
-    list.sort((a, b) => {
-      if (a.node.renderOrder !== b.node.renderOrder) {
-        return a.node.renderOrder - b.node.renderOrder;
-      }
-      if (Math.abs(b.viewDepth - a.viewDepth) > 1e-3) {
-        return b.viewDepth - a.viewDepth;
-      }
-      return a.orderIndex - b.orderIndex;
-    });
-    return list;
-  }
-  /** Renders `stage` at time `t` (or current live state when `opts.skipSeek === true`). */
-  render(stage, t, opts = {}) {
-    const useLive = opts.skipSeek === true;
-    if (!useLive) {
-      stage.seek(t);
-    }
-    const dt = opts.dt ?? 1 / Math.max(24, stage.fps);
-    const shutter = useLive ? stage.camera.shutterAngle.value : stage.camera.shutterAngle.at(t);
-    const shutterSec = clamp(shutter, 0, 360) / 360 * dt;
-    const prevT = Math.max(0, t - shutterSec);
-    const frameIndex = opts.frameIndex ?? this.frameCounter++;
-    const evalT = useLive ? void 0 : t;
-    const aspect = this.width / Math.max(1, this.height);
-    const V = stage.camera.getViewMatrix(evalT);
-    const P = stage.camera.getProjectionMatrix(aspect, evalT);
-    const VP = mat4Multiply(P, V);
-    const prevVP = useLive ? VP : stage.camera.getViewProjectionMatrix(aspect, prevT);
-    const items = this.collectRenderables(stage, t, prevT, V, useLive);
-    if (!this.device || !this.gpuCtx) {
-      this.renderCanvas2DFallback(stage, items, evalT, t);
-      return;
-    }
-    this.ensureHdrTarget(this.canvas.width, this.canvas.height);
-    const dev = this.device;
-    const mipJobs = [];
-    for (const item of items) {
-      const entry = this.ensureNodeGpuTexture(item, t);
-      if (entry.needsMip) {
-        mipJobs.push(entry.cache);
-      }
-    }
-    const encoder = dev.createCommandEncoder();
-    for (const cache of mipJobs) {
-      this.encodeMipChain(encoder, cache);
-    }
-    const bgHex = useLive ? stage.background.value : stage.background.at(t);
-    const [bgSr, bgSg, bgSb] = parseHexRgb01(bgHex);
-    const bgR = srgbChannelToLinear(bgSr);
-    const bgG = srgbChannelToLinear(bgSg);
-    const bgB = srgbChannelToLinear(bgSb);
-    const stagePass = encoder.beginRenderPass({
-      colorAttachments: [
-        {
-          view: this.hdrView,
-          clearValue: { r: bgR, g: bgG, b: bgB, a: 1 },
-          loadOp: "clear",
-          storeOp: "store"
-        }
-      ]
-    });
-    if (this.floorOpts) {
-      this.encodeFloor(stagePass, stage, items, VP, [bgR, bgG, bgB], evalT);
-    }
-    const focusDist = stage.camera.getEffectiveFocusDistance(evalT);
-    const aperture = useLive ? stage.camera.aperture.value : stage.camera.aperture.at(t);
-    const velScale = shutterSec > 0 && !useLive ? 1 : 0;
-    stagePass.setPipeline(this.quadPipeline);
-    for (const item of items) {
-      const cache = this.gpuCache.get(item.node.id);
-      if (!cache)
-        continue;
-      const currMVP = mat4Multiply(VP, item.worldMatrix);
-      const prevMVP = mat4Multiply(prevVP, item.prevWorldMatrix);
-      const modelView = mat4Multiply(V, item.worldMatrix);
-      const uData = new Float32Array(64);
-      uData.set(currMVP, 0);
-      uData.set(prevMVP, 16);
-      uData.set(modelView, 32);
-      uData[48] = item.width * 0.5;
-      uData[49] = item.height * 0.5;
-      uData[50] = item.worldOpacity;
-      uData[51] = 1 + item.emissive;
-      uData[52] = focusDist;
-      uData[53] = aperture;
-      uData[54] = frameIndex;
-      uData[55] = Math.max(0, cache.mipLevels - 1);
-      uData[56] = this.canvas.width;
-      uData[57] = this.canvas.height;
-      uData[58] = cache.texW;
-      uData[59] = cache.texH;
-      uData[60] = Math.max(0.1, stage.camera.near);
-      uData[61] = velScale;
-      dev.queue.writeBuffer(cache.uniformBuf, 0, uData);
-      stagePass.setBindGroup(0, cache.quadBindGroup);
-      stagePass.draw(6);
-    }
-    stagePass.end();
-    const toneMode = this.toneMap === "agx" ? 1 : this.toneMap === "aces" ? 2 : 0;
-    dev.queue.writeBuffer(this.toneUniformBuf, 0, new Float32Array([toneMode, frameIndex, 0, 0]));
-    const swapView = this.gpuCtx.getCurrentTexture().createView();
-    const outPass = encoder.beginRenderPass({
-      colorAttachments: [
-        {
-          view: swapView,
-          clearValue: { r: 0, g: 0, b: 0, a: 1 },
-          loadOp: "clear",
-          storeOp: "store"
-        }
-      ]
-    });
-    outPass.setPipeline(this.tonePipeline);
-    outPass.setBindGroup(0, this.toneBindGroup);
-    outPass.draw(3);
-    outPass.end();
-    dev.queue.submit([encoder.finish()]);
-  }
-  ensureNodeGpuTexture(item, t) {
-    const dev = this.device;
-    const node = item.node;
-    const hash = node.getDirtyHash ? node.getDirtyHash(t) : null;
-    const directSrc = node.getTextureSource ? node.getTextureSource(t) : null;
-    let src = directSrc;
-    let texW = 0;
-    let texH = 0;
-    if (directSrc) {
-      const rawW = "videoWidth" in directSrc ? directSrc.videoWidth : "naturalWidth" in directSrc ? directSrc.naturalWidth : directSrc.width;
-      const rawH = "videoHeight" in directSrc ? directSrc.videoHeight : "naturalHeight" in directSrc ? directSrc.naturalHeight : directSrc.height;
-      if (rawW <= 0 || rawH <= 0) {
-        src = null;
-      } else {
-        texW = rawW;
-        texH = rawH;
-      }
-    }
-    if (!src) {
-      const nodeDpr = clamp(node.dpr || 2, 1, 4);
-      texW = clamp(Math.round(item.width * nodeDpr), 2, this.maxTextureDim);
-      texH = clamp(Math.round(item.height * nodeDpr), 2, this.maxTextureDim);
-    }
-    texW = Math.max(2, texW);
-    texH = Math.max(2, texH);
-    let cache = this.gpuCache.get(node.id);
-    if (cache && hash !== null && cache.hash === hash && cache.texW === texW && cache.texH === texH) {
-      return { cache, needsMip: false };
-    }
-    if (!src && node.renderSurface) {
-      if (!this.scratchCanvas) {
-        this.scratchCanvas = document.createElement("canvas");
-        this.scratchCtx = this.scratchCanvas.getContext("2d");
-      }
-      if (this.scratchCanvas && this.scratchCtx) {
-        if (this.scratchCanvas.width !== texW || this.scratchCanvas.height !== texH) {
-          this.scratchCanvas.width = texW;
-          this.scratchCanvas.height = texH;
-        }
-        const sctx = this.scratchCtx;
-        sctx.save();
-        sctx.setTransform(1, 0, 0, 1, 0, 0);
-        sctx.clearRect(0, 0, texW, texH);
-        sctx.scale(texW / item.width, texH / item.height);
-        node.renderSurface(sctx, item.width, item.height, t);
-        sctx.restore();
-        src = this.scratchCanvas;
-      }
-    }
-    const effectiveHash = src ? hash : null;
-    const mipLevels = Math.min(MAX_MIP_LEVELS, Math.max(1, Math.floor(Math.log2(Math.max(texW, texH))) + 1));
-    if (!cache || cache.texW !== texW || cache.texH !== texH) {
-      cache?.rgbaTex?.destroy?.();
-      cache?.mipTex?.destroy?.();
-      const rgbaTex = dev.createTexture({
-        size: [texW, texH, 1],
-        format: "rgba8unorm",
-        usage: TEX_TEXTURE_BINDING | TEX_COPY_DST | TEX_RENDER_ATTACHMENT
-      });
-      const mipTex = dev.createTexture({
-        size: [texW, texH, 1],
-        mipLevelCount: mipLevels,
-        format: this.stageFormat,
-        usage: TEX_TEXTURE_BINDING | TEX_RENDER_ATTACHMENT
-      });
-      const uniformBuf = cache?.uniformBuf ?? dev.createBuffer({ size: 256, usage: BUF_UNIFORM | BUF_COPY_DST });
-      const quadBindGroup = dev.createBindGroup({
-        layout: this.quadPipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: this.sampler },
-          { binding: 1, resource: mipTex.createView() },
-          { binding: 2, resource: { buffer: uniformBuf } }
-        ]
-      });
-      cache = { hash: effectiveHash, texW, texH, mipLevels, rgbaTex, mipTex, uniformBuf, quadBindGroup };
-      this.gpuCache.set(node.id, cache);
-    } else {
-      cache.hash = effectiveHash;
-    }
-    if (!src) {
-      return { cache, needsMip: false };
-    }
-    dev.queue.copyExternalImageToTexture({ source: src }, { texture: cache.rgbaTex }, [texW, texH]);
-    return { cache, needsMip: true };
-  }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  encodeMipChain(encoder, cache) {
-    const dev = this.device;
-    const bg0 = dev.createBindGroup({
-      layout: this.convertPipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: this.sampler },
-        { binding: 1, resource: cache.rgbaTex.createView() }
-      ]
-    });
-    const p0 = encoder.beginRenderPass({
-      colorAttachments: [
-        {
-          view: cache.mipTex.createView({ baseMipLevel: 0, mipLevelCount: 1 }),
-          clearValue: { r: 0, g: 0, b: 0, a: 0 },
-          loadOp: "clear",
-          storeOp: "store"
-        }
-      ]
-    });
-    p0.setPipeline(this.convertPipeline);
-    p0.setBindGroup(0, bg0);
-    p0.draw(3);
-    p0.end();
-    for (let lvl = 1; lvl < cache.mipLevels; lvl++) {
-      const bg = dev.createBindGroup({
-        layout: this.downPipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: this.sampler },
-          { binding: 1, resource: cache.mipTex.createView({ baseMipLevel: lvl - 1, mipLevelCount: 1 }) }
-        ]
-      });
-      const pass = encoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: cache.mipTex.createView({ baseMipLevel: lvl, mipLevelCount: 1 }),
-            clearValue: { r: 0, g: 0, b: 0, a: 0 },
-            loadOp: "clear",
-            storeOp: "store"
-          }
-        ]
-      });
-      pass.setPipeline(this.downPipeline);
-      pass.setBindGroup(0, bg);
-      pass.draw(3);
-      pass.end();
-    }
-  }
-  encodeFloor(pass, stage, items, VP, bgLin, evalT) {
-    const f = this.floorOpts;
-    const floorY = f.y ?? -320;
-    const isLightBg = bgLin[0] * 0.2126 + bgLin[1] * 0.7152 + bgLin[2] * 0.0722 > 0.35;
-    const [fr, fg, fb] = f.color ? parseHexRgb01(f.color).map(srgbChannelToLinear) : bgLin;
-    const [gr, gg, gb] = parseHexRgb01(f.gridColor ?? (isLightBg ? "#CBD5E1" : "#27272A")).map(srgbChannelToLinear);
-    const camPos = evalT !== void 0 ? stage.camera.position.at(evalT) : stage.camera.position.value;
-    const data = new Float32Array(160);
-    data.set(VP, 0);
-    data[16] = floorY;
-    data[17] = f.gridSpacing ?? 120;
-    data[18] = f.fadeRadius ?? 2400;
-    data[19] = f.shadowOpacity ?? 0.34;
-    data[20] = fr;
-    data[21] = fg;
-    data[22] = fb;
-    let casterCount = 0;
-    for (const item of items) {
-      if (!item.node.castShadow || casterCount >= MAX_SHADOW_CASTERS)
-        continue;
-      const m = item.worldMatrix;
-      const cx = m[12];
-      const cy = m[13];
-      const cz = m[14];
-      const elev = cy - item.height * 0.5 - floorY;
-      const off = 32 + casterCount * 8;
-      data[off] = cx;
-      data[off + 1] = Math.max(0, elev);
-      data[off + 2] = cz;
-      data[off + 3] = item.width * 0.5;
-      data[off + 4] = Math.max(40, item.height * 0.25);
-      data[off + 5] = item.worldOpacity;
-      casterCount++;
-    }
-    data[23] = casterCount;
-    data[24] = gr;
-    data[25] = gg;
-    data[26] = gb;
-    data[27] = bgLin[0];
-    data[28] = bgLin[1];
-    data[29] = bgLin[2];
-    data[30] = camPos[0];
-    data[31] = camPos[2];
-    this.device.queue.writeBuffer(this.floorUniformBuf, 0, data);
-    pass.setPipeline(this.floorPipeline);
-    pass.setBindGroup(0, this.floorBindGroup);
-    pass.draw(6);
-  }
-  renderCanvas2DFallback(stage, items, evalT, t) {
-    const ctx = this.ctx2d;
-    if (!ctx)
-      return;
-    const cw = this.canvas.width;
-    const ch = this.canvas.height;
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = evalT !== void 0 ? stage.background.at(evalT) : stage.background.value;
-    ctx.fillRect(0, 0, cw, ch);
-    for (const item of items) {
-      const m = item.worldMatrix;
-      const center = stage.camera.projectPoint([m[12], m[13], m[14]], cw, ch, evalT);
-      if (!center.visible)
-        continue;
-      const rightPt = stage.camera.projectPoint([m[12] + m[0] * item.width * 0.5, m[13] + m[1] * item.width * 0.5, m[14] + m[2] * item.width * 0.5], cw, ch, evalT);
-      const upPt = stage.camera.projectPoint([m[12] + m[4] * item.height * 0.5, m[13] + m[5] * item.height * 0.5, m[14] + m[6] * item.height * 0.5], cw, ch, evalT);
-      const drawW = Math.max(2, Math.hypot(rightPt.x - center.x, rightPt.y - center.y) * 2);
-      const drawH = Math.max(2, Math.hypot(upPt.x - center.x, upPt.y - center.y) * 2);
-      const hash = item.node.getDirtyHash ? item.node.getDirtyHash(t) : null;
-      const directSrc = item.node.getTextureSource ? item.node.getTextureSource(t) : null;
-      let drawSource = directSrc;
-      if (!drawSource && item.node.renderSurface) {
-        let entry = this.cache2d.get(item.node.id);
-        const targetW = Math.max(2, Math.round(item.width));
-        const targetH = Math.max(2, Math.round(item.height));
-        const needDraw = !entry || hash === null || entry.hash !== hash || entry.canvas.width !== targetW || entry.canvas.height !== targetH;
-        if (!entry && typeof document !== "undefined") {
-          const c = document.createElement("canvas");
-          c.width = targetW;
-          c.height = targetH;
-          const c2 = c.getContext("2d");
-          if (c2) {
-            entry = { hash: null, canvas: c, ctx: c2 };
-            this.cache2d.set(item.node.id, entry);
-          }
-        }
-        if (entry && needDraw) {
-          if (entry.canvas.width !== targetW || entry.canvas.height !== targetH) {
-            entry.canvas.width = targetW;
-            entry.canvas.height = targetH;
-          }
-          entry.ctx.clearRect(0, 0, entry.canvas.width, entry.canvas.height);
-          item.node.renderSurface(entry.ctx, item.width, item.height, t);
-          entry.hash = hash;
-        } else if (!entry) {
-          ctx.save();
-          ctx.globalAlpha = item.worldOpacity;
-          ctx.translate(center.x - drawW * 0.5, center.y - drawH * 0.5);
-          item.node.renderSurface(ctx, item.width, item.height, t);
-          ctx.restore();
-          continue;
-        }
-        drawSource = entry.canvas;
-      }
-      if (drawSource) {
-        ctx.save();
-        ctx.globalAlpha = item.worldOpacity;
-        ctx.drawImage(drawSource, center.x - drawW * 0.5, center.y - drawH * 0.5, drawW, drawH);
-        ctx.restore();
-      }
-    }
-    ctx.restore();
-  }
-  dispose() {
-    this.hdrTex?.destroy?.();
-    this.floorUniformBuf?.destroy?.();
-    this.toneUniformBuf?.destroy?.();
-    for (const c of this.gpuCache.values()) {
-      c.rgbaTex?.destroy?.();
-      c.mipTex?.destroy?.();
-      c.uniformBuf?.destroy?.();
-    }
-    this.gpuCache.clear();
-    this.cache2d.clear();
-  }
-};
 
-// dist/nodes/videoPlate.js
-function isVideoElement(src) {
-  return typeof src === "object" && src !== null && "readyState" in src && "currentTime" in src && "videoWidth" in src;
-}
-function isFrameProvider(src) {
-  return typeof src === "object" && src !== null && "frameAt" in src && typeof src.frameAt === "function";
-}
-function isImageBitmapLike(src) {
-  if (typeof ImageBitmap !== "undefined" && src instanceof ImageBitmap) {
-    return true;
-  }
-  return typeof src === "object" && src !== null && "close" in src && typeof src.close === "function" && "width" in src && "height" in src;
-}
-function traceRoundedRect(ctx, x, y, w, h, r) {
-  const rad = clamp(r, 0, Math.min(w, h) * 0.5);
-  ctx.beginPath();
-  if (rad <= 0) {
-    ctx.rect(x, y, w, h);
-    return;
-  }
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
-}
-function inferDimensions(src) {
-  if (isVideoElement(src)) {
-    return [src.videoWidth || 960, src.videoHeight || 540];
-  }
-  if (typeof src === "object" && src !== null && "width" in src && "height" in src) {
-    return [src.width || 960, src.height || 540];
-  }
-  return [960, 540];
-}
-var VideoPlate = class extends Node3D {
-  type = "videoPlate";
-  source;
-  trimStart;
-  playbackRate;
-  loop;
-  radius;
-  borderColor;
-  borderWidth;
-  constructor(opts) {
-    const [inferredW, inferredH] = inferDimensions(opts.source);
-    super({
-      ...opts,
-      width: opts.width ?? inferredW,
-      height: opts.height ?? inferredH,
-      castShadow: opts.castShadow ?? true
-    });
-    this.source = opts.source;
-    this.trimStart = opts.trimStart ?? 0;
-    this.playbackRate = opts.playbackRate ?? 1;
-    this.loop = opts.loop ?? true;
-    this.radius = Math.max(0, opts.radius ?? 16);
-    this.borderColor = opts.borderColor ?? "rgba(24, 24, 27, 0.14)";
-    this.borderWidth = Math.max(0, opts.borderWidth ?? 0);
-  }
-  getSourceDuration() {
-    if (isVideoElement(this.source)) {
-      return Number.isFinite(this.source.duration) && this.source.duration > 0 ? this.source.duration : 0;
-    }
-    if (isFrameProvider(this.source)) {
-      return Number.isFinite(this.source.duration) && this.source.duration > 0 ? this.source.duration : 0;
-    }
-    return 0;
-  }
-  /** Computes mapped media timestamp for scene time `t` with trim, playbackRate, and looping. */
-  getMediaTime(t) {
-    const raw = Math.max(0, this.trimStart + t * this.playbackRate);
-    const dur = this.getSourceDuration();
-    if (dur > 0) {
-      if (this.loop) {
-        return (raw % dur + dur) % dur;
-      }
-      return Math.min(raw, dur);
-    }
-    return raw;
-  }
-  resolveFrame(t) {
-    const mediaT = this.getMediaTime(t);
-    if (typeof this.source === "function") {
-      return this.source(mediaT);
-    }
-    if (isFrameProvider(this.source)) {
-      return this.source.frameAt(mediaT);
-    }
-    if (isVideoElement(this.source)) {
-      return this.source.readyState >= 2 ? this.source : null;
-    }
-    return this.source;
-  }
-  getDirtyHash(_t) {
-    return null;
-  }
-  getTextureSource(t) {
-    if (this.radius !== 0 || this.borderWidth !== 0) {
-      return null;
-    }
-    const frame = this.resolveFrame(t);
-    if (!frame)
-      return null;
-    if (isVideoElement(frame)) {
-      return frame.readyState >= 2 ? frame : null;
-    }
-    if (isImageBitmapLike(frame)) {
-      return frame;
-    }
-    return null;
-  }
-  async prepare(t) {
-    if (!isVideoElement(this.source))
-      return;
-    const video = this.source;
-    const targetTime = this.getMediaTime(t);
-    if (Math.abs(video.currentTime - targetTime) < 1e-3 && video.readyState >= 2) {
-      return;
-    }
-    await new Promise((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled)
-          return;
-        settled = true;
-        clearTimeout(timer);
-        if (typeof video.removeEventListener === "function") {
-          video.removeEventListener("seeked", done);
-        }
-        resolve();
-      };
-      const timer = setTimeout(done, 150);
-      if (typeof video.addEventListener === "function") {
-        video.addEventListener("seeked", done, { once: true });
-      }
-      try {
-        video.currentTime = targetTime;
-      } catch {
-        done();
-      }
-    });
-  }
-  renderSurface(ctx, w, h, t) {
-    const frame = this.resolveFrame(t);
-    const halfBorder = this.borderWidth * 0.5;
-    ctx.save();
-    traceRoundedRect(ctx, halfBorder, halfBorder, w - this.borderWidth, h - this.borderWidth, this.radius);
-    ctx.clip();
-    if (frame) {
-      ctx.drawImage(frame, 0, 0, w, h);
-    } else {
-      ctx.fillStyle = "#18181B";
-      ctx.fillRect(0, 0, w, h);
-    }
-    ctx.restore();
-    if (this.borderWidth > 0) {
-      ctx.save();
-      traceRoundedRect(ctx, halfBorder, halfBorder, w - this.borderWidth, h - this.borderWidth, this.radius);
-      ctx.strokeStyle = this.borderColor;
-      ctx.lineWidth = this.borderWidth;
-      ctx.stroke();
-      ctx.restore();
-    }
-  }
+// dist/looks/dither.js
+var DITHER_PALETTES = {
+  mac1bit: ["#09090B", "#F8FAFC"],
+  nothingRed: ["#09090B", "#F5F5F7", "#EF4444"],
+  blueprint: ["#0B192C", "#1E3A8A", "#93C5FD", "#F8FAFC"],
+  paperInk: ["#18181B", "#71717A", "#E4E4E7", "#FAF9F6"]
 };
-
-// dist/nodes/window3d.js
-var FONT_STACK = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif';
-function traceRoundedRect2(ctx, x, y, w, h, r) {
-  const rad = clamp(r, 0, Math.min(w, h) * 0.5);
-  ctx.beginPath();
-  if (rad <= 0) {
-    ctx.rect(x, y, w, h);
-    return;
+var DITHER_MODE_INDEX = {
+  bayer2: 0,
+  bayer4: 1,
+  bayer8: 2,
+  blueNoise: 3
+};
+function resolveDitherPalette(palette) {
+  if (!palette) {
+    return [...DITHER_PALETTES.mac1bit];
   }
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
+  if (typeof palette === "string") {
+    const preset = DITHER_PALETTES[palette];
+    return preset ? [...preset] : [...DITHER_PALETTES.mac1bit];
+  }
+  const list = palette.slice(0, 4);
+  if (list.length < 2) {
+    return [...DITHER_PALETTES.mac1bit];
+  }
+  return [...list];
 }
-var Window3D = class extends Node3D {
-  type = "window3d";
-  title;
-  url;
-  theme;
-  chrome;
-  radius;
-  fill;
-  borderColor;
-  titleBarHeight;
+var DitherLook = class {
+  kind = "dither";
+  mode;
+  palette;
+  mix;
+  cellSize;
+  contrast;
   constructor(opts = {}) {
-    super({
-      ...opts,
-      width: opts.width ?? 960,
-      height: opts.height ?? 600,
-      castShadow: opts.castShadow ?? true
-    });
-    this.title = new Prop(opts.title ?? "", "discrete");
-    this.url = opts.url ?? "";
-    this.theme = opts.theme ?? "light";
-    this.chrome = opts.chrome ?? "macos";
-    this.radius = Math.max(0, opts.radius ?? 14);
-    this.fill = opts.fill ?? (this.theme === "dark" ? "#18181B" : "#FFFFFF");
-    this.borderColor = opts.borderColor ?? (this.theme === "dark" ? "rgba(255, 255, 255, 0.14)" : "rgba(24, 24, 27, 0.12)");
-    this.titleBarHeight = opts.titleBarHeight !== void 0 ? Math.max(0, opts.titleBarHeight) : this.chrome === "minimal" ? 0 : 40;
-  }
-  /** Elevates a child card/panel off the window surface along +Z with a subtle scale lift. */
-  popOut(child, opts = {}) {
-    const z = opts.z ?? 64;
-    const scale = opts.scale ?? 1.03;
-    const tweenOpts = {
-      duration: opts.duration,
-      ease: opts.ease ?? spring.snappy,
-      delay: opts.delay
-    };
-    return createAllAction([child.z.to(z, tweenOpts), child.scale.to(scale, tweenOpts)]);
-  }
-  /** Returns an elevated child back onto the window surface (`z = 0`, `scale = 1`). */
-  popIn(child, opts = {}) {
-    const tweenOpts = {
-      duration: opts.duration,
-      ease: opts.ease ?? spring.snappy,
-      delay: opts.delay
-    };
-    return createAllAction([child.z.to(0, tweenOpts), child.scale.to(1, tweenOpts)]);
+    this.mode = opts.mode ?? "bayer4";
+    this.palette = resolveDitherPalette(opts.palette);
+    this.mix = resolveLookProp(opts.mix, 1);
+    this.cellSize = resolveLookProp(opts.cellSize, 2);
+    this.contrast = resolveLookProp(opts.contrast, 1.05);
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getProps() {
-    return [...super.getProps(), this.title];
-  }
-  getDirtyHash(t) {
-    const w = Math.round(this.width.at(t));
-    const h = Math.round(this.height.at(t));
-    const titleStr = this.title.at(t);
-    let shadowKey = "";
-    for (const child of this.children) {
-      if (!child.visible.at(t))
-        continue;
-      const cz = child.z.at(t);
-      if (cz <= 0.5)
-        continue;
-      const cop = child.opacity.at(t);
-      if (cop <= 0.01)
-        continue;
-      const cx = Math.round(child.x.at(t) * 2);
-      const cy = Math.round(child.y.at(t) * 2);
-      const qz = Math.round(cz * 2);
-      const qop = Math.round(cop * 100);
-      const cw = Math.round(child.width.at(t) * child.scaleX.at(t));
-      const ch = Math.round(child.height.at(t) * child.scaleY.at(t));
-      shadowKey += `|${child.id}:${cx},${cy},${qz},${qop},${cw}x${ch}`;
-    }
-    return `win:${w}x${h}:${this.theme}:${this.chrome}:${this.radius}:${this.titleBarHeight}:${this.fill}:${this.borderColor}:${titleStr}:${this.url}${shadowKey}`;
-  }
-  renderSurface(ctx, w, h, t) {
-    const isDark = this.theme === "dark";
-    const titleStr = this.title.at(t);
-    ctx.save();
-    traceRoundedRect2(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
-    ctx.fillStyle = this.fill;
-    ctx.fill();
-    ctx.clip();
-    if (this.chrome !== "minimal" && this.titleBarHeight > 0) {
-      const tbH = this.titleBarHeight;
-      ctx.fillStyle = isDark ? "#202024" : "#F5F5F7";
-      ctx.fillRect(0, 0, w, tbH);
-      ctx.fillStyle = isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(24, 24, 27, 0.08)";
-      ctx.fillRect(0, tbH - 1, w, 1);
-      const dotY = tbH * 0.5;
-      const dotColors = ["#FF5F56", "#FFBD2E", "#27C93F"];
-      for (let i = 0; i < 3; i++) {
-        ctx.beginPath();
-        ctx.arc(20 + i * 20, dotY, 6, 0, Math.PI * 2);
-        ctx.fillStyle = dotColors[i];
-        ctx.fill();
-      }
-      if (this.chrome === "browser") {
-        const barW = clamp(w * 0.46, 160, 480);
-        const barH = Math.min(26, tbH - 12);
-        const barX = (w - barW) * 0.5;
-        const barY = (tbH - barH) * 0.5;
-        traceRoundedRect2(ctx, barX, barY, barW, barH, 7);
-        ctx.fillStyle = isDark ? "#27272A" : "#FFFFFF";
-        ctx.fill();
-        ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.1)" : "rgba(24, 24, 27, 0.1)";
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        const label = this.url || titleStr;
-        if (label) {
-          ctx.fillStyle = isDark ? "#A1A1AA" : "#52525B";
-          ctx.font = `500 12px ${FONT_STACK}`;
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText(label, w * 0.5, tbH * 0.5 + 0.5, barW - 20);
-        }
-      } else if (titleStr) {
-        ctx.fillStyle = isDark ? "#E4E4E7" : "#18181B";
-        ctx.font = `600 13px ${FONT_STACK}`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(titleStr, w * 0.5, tbH * 0.5 + 0.5, w - 160);
-      }
-    }
-    for (const child of this.children) {
-      if (!child.visible.at(t))
-        continue;
-      const cz = child.z.at(t);
-      if (cz <= 0.5)
-        continue;
-      const cop = clamp(child.opacity.at(t), 0, 1);
-      if (cop <= 0.01)
-        continue;
-      const cw = Math.max(16, child.width.at(t) * Math.abs(child.scaleX.at(t)));
-      const ch = Math.max(16, child.height.at(t) * Math.abs(child.scaleY.at(t)));
-      const cx = w * 0.5 + child.x.at(t);
-      const cy = h * 0.5 - child.y.at(t);
-      const atten = 1 / (1 + cz / 120);
-      const shadowAlpha = clamp((isDark ? 0.44 : 0.24) * atten * cop, 0, 0.48);
-      const blur = clamp(8 + cz * 0.52, 4, 72);
-      const offsetY = clamp(cz * 0.26, 2, 48);
-      ctx.save();
-      ctx.shadowColor = `rgba(0, 0, 0, ${shadowAlpha.toFixed(3)})`;
-      ctx.shadowBlur = blur;
-      ctx.shadowOffsetX = 0;
-      ctx.shadowOffsetY = offsetY;
-      ctx.fillStyle = `rgba(0, 0, 0, ${(shadowAlpha * 0.4).toFixed(3)})`;
-      traceRoundedRect2(ctx, cx - cw * 0.5, cy - ch * 0.5, cw, ch, Math.min(12, cw * 0.1, ch * 0.1));
-      ctx.fill();
-      ctx.restore();
-    }
-    ctx.restore();
-    ctx.save();
-    traceRoundedRect2(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
-    ctx.strokeStyle = this.borderColor;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.restore();
+    return [this.mix, this.cellSize, this.contrast];
   }
 };
+function ditherLook(opts) {
+  return new DitherLook(opts);
+}
+function evaluateDitherThreshold(x, y, mode) {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  if (mode === "bayer2") {
+    const mx = (ix % 2 + 2) % 2;
+    const my = (iy % 2 + 2) % 2;
+    const idx = my * 2 + mx;
+    const lut = [0, 2, 3, 1];
+    return (lut[idx] + 0.5) / 4;
+  }
+  if (mode === "bayer4") {
+    const mx = (ix % 4 + 4) % 4;
+    const my = (iy % 4 + 4) % 4;
+    const b2 = (a, b) => (a & 1 ^ b & 1) * 2 + (b & 1);
+    const val = b2(mx >> 1, my >> 1) + 4 * b2(mx, my);
+    return (val + 0.5) / 16;
+  }
+  if (mode === "bayer8") {
+    const mx = (ix % 8 + 8) % 8;
+    const my = (iy % 8 + 8) % 8;
+    const b2 = (a, b) => (a & 1 ^ b & 1) * 2 + (b & 1);
+    const val = b2(mx >> 2, my >> 2) + 4 * b2(mx >> 1, my >> 1) + 16 * b2(mx, my);
+    return (val + 0.5) / 64;
+  }
+  const d = ix * 0.06711056 + iy * 583715e-8;
+  const frac1 = d - Math.floor(d);
+  const h = 52.9829189 * frac1;
+  return h - Math.floor(h);
+}
+function evaluateDitherPixel(lum, x, y, mode, palette) {
+  const count = Math.max(2, Math.min(4, palette.length));
+  const threshold = evaluateDitherThreshold(x, y, mode);
+  const levels = count - 1;
+  const dithered = clamp(lum + (threshold - 0.5) / levels, 0, 1);
+  const idx = clamp(Math.floor(dithered * levels + 0.5), 0, levels);
+  return palette[idx] ?? palette[0] ?? "#09090B";
+}
+function packDitherUniforms(look, width, height, t, frameIndex = 0) {
+  const buf = new Float32Array(28);
+  const mixVal = clamp(evalLookProp(look.mix, t), 0, 1);
+  const cellVal = Math.max(1, evalLookProp(look.cellSize, t));
+  const contrastVal = clamp(evalLookProp(look.contrast, t), 0.25, 3);
+  const modeIdx = DITHER_MODE_INDEX[look.mode] ?? 1;
+  const count = clamp(look.palette.length, 2, 4);
+  buf[0] = Math.max(1, width);
+  buf[1] = Math.max(1, height);
+  buf[2] = cellVal;
+  buf[3] = mixVal;
+  buf[4] = modeIdx;
+  buf[5] = count;
+  buf[6] = contrastVal;
+  buf[7] = Number.isFinite(frameIndex) ? frameIndex : 0;
+  buf[8] = Number.isFinite(t) ? t : 0;
+  buf[9] = 0;
+  buf[10] = 0;
+  buf[11] = 0;
+  for (let i = 0; i < 4; i++) {
+    const hex = look.palette[Math.min(i, count - 1)] ?? "#09090B";
+    const [r, g, b] = parseHexRgb01(hex);
+    const base = 12 + i * 4;
+    buf[base] = r;
+    buf[base + 1] = g;
+    buf[base + 2] = b;
+    buf[base + 3] = 1;
+  }
+  return buf;
+}
+var DITHER_POST_WGSL = (
+  /* wgsl */
+  `
+struct DitherUniforms {
+  // d0: (width, height, cellSize, mix)
+  d0: vec4<f32>,
+  // d1: (modeIndex: 0=bayer2, 1=bayer4, 2=bayer8, 3=blueNoise; paletteCount; contrast; frameIndex)
+  d1: vec4<f32>,
+  // d2: (timeSec, 0, 0, 0)
+  d2: vec4<f32>,
+  // 4 sRGB palette colors
+  c0: vec4<f32>,
+  c1: vec4<f32>,
+  c2: vec4<f32>,
+  c3: vec4<f32>,
+};
 
-// dist/nodes/codeStream.js
-var MONO_FONT_STACK = 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace';
-var TS_KEYWORDS = /* @__PURE__ */ new Set([
-  "async",
-  "await",
-  "break",
-  "case",
-  "catch",
-  "class",
-  "const",
-  "continue",
-  "default",
-  "delete",
-  "do",
-  "else",
-  "enum",
-  "export",
-  "extends",
-  "false",
-  "finally",
-  "for",
-  "from",
-  "function",
-  "if",
-  "implements",
-  "import",
-  "in",
-  "instanceof",
-  "interface",
-  "let",
-  "new",
-  "null",
-  "of",
-  "override",
-  "private",
-  "protected",
-  "public",
-  "readonly",
-  "return",
-  "static",
-  "super",
-  "switch",
-  "this",
-  "throw",
-  "true",
-  "try",
-  "type",
-  "typeof",
-  "undefined",
-  "var",
-  "void",
-  "while",
-  "yield"
-]);
-var WGSL_KEYWORDS = /* @__PURE__ */ new Set([
-  "alias",
-  "break",
-  "case",
-  "const",
-  "continue",
-  "default",
-  "discard",
-  "else",
-  "enable",
-  "false",
-  "fn",
-  "for",
-  "if",
-  "let",
-  "loop",
-  "override",
-  "return",
-  "struct",
-  "switch",
-  "true",
-  "var",
-  "while"
-]);
-var WGSL_TYPES = /* @__PURE__ */ new Set([
-  "bool",
-  "f16",
-  "f32",
-  "i32",
-  "u32",
-  "vec2",
-  "vec3",
-  "vec4",
-  "mat2x2",
-  "mat3x3",
-  "mat4x4",
-  "array",
-  "sampler",
-  "texture_2d",
-  "texture_storage_2d"
-]);
-function fnv1a32(str) {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(16).padStart(8, "0");
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var hdrTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> u: DitherUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_post(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
 }
-function traceRoundedRect3(ctx, x, y, w, h, r) {
-  const rad = clamp(r, 0, Math.min(w, h) * 0.5);
-  ctx.beginPath();
-  if (rad <= 0) {
-    ctx.rect(x, y, w, h);
-    return;
-  }
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
+
+fn linToSrgb(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(
+    x * 12.92,
+    1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055),
+    x > vec3<f32>(0.0031308)
+  );
 }
-function tokenizeCodeLine(line, language) {
-  if (language === "plain" || line.length === 0) {
-    return [{ text: line, kind: "plain" }];
-  }
-  if (language === "diff") {
-    if (line.startsWith("@@"))
-      return [{ text: line, kind: "diffHunk" }];
-    if (line.startsWith("+"))
-      return [{ text: line, kind: "diffAdd" }];
-    if (line.startsWith("-"))
-      return [{ text: line, kind: "diffDel" }];
-    return [{ text: line, kind: "plain" }];
-  }
-  const tokens = [];
-  const len = line.length;
-  let i = 0;
-  while (i < len) {
-    const ch = line[i];
-    if (language === "toml" && ch === "#" || language !== "toml" && ch === "/" && line[i + 1] === "/") {
-      tokens.push({ text: line.slice(i), kind: "comment" });
-      break;
-    }
-    if (ch === '"' || ch === "'" || ch === "`") {
-      const quote = ch;
-      let j2 = i + 1;
-      while (j2 < len) {
-        if (line[j2] === "\\") {
-          j2 += 2;
-          continue;
-        }
-        if (line[j2] === quote) {
-          j2++;
-          break;
-        }
-        j2++;
-      }
-      tokens.push({ text: line.slice(i, j2), kind: "string" });
-      i = j2;
-      continue;
-    }
-    if (language === "toml" && ch === "[") {
-      const close = line.indexOf("]", i);
-      if (close !== -1) {
-        tokens.push({ text: line.slice(i, close + 1), kind: "keyword" });
-        i = close + 1;
-        continue;
-      }
-    }
-    if (/[0-9]/.test(ch) && (i === 0 || !/[A-Za-z0-9_$]/.test(line[i - 1]))) {
-      let j2 = i + 1;
-      while (j2 < len && /[0-9a-fA-FxX._]/.test(line[j2]))
-        j2++;
-      tokens.push({ text: line.slice(i, j2), kind: "number" });
-      i = j2;
-      continue;
-    }
-    if (/[A-Za-z_$@]/.test(ch)) {
-      let j2 = i + 1;
-      while (j2 < len && /[A-Za-z0-9_$]/.test(line[j2]))
-        j2++;
-      const word = line.slice(i, j2);
-      if (language === "wgsl") {
-        if (ch === "@" || WGSL_KEYWORDS.has(word)) {
-          tokens.push({ text: word, kind: "keyword" });
-        } else if (WGSL_TYPES.has(word) || /^[A-Z]/.test(word)) {
-          tokens.push({ text: word, kind: "type" });
-        } else {
-          tokens.push({ text: word, kind: "plain" });
-        }
-      } else if (language === "toml") {
-        if (word === "true" || word === "false") {
-          tokens.push({ text: word, kind: "keyword" });
-        } else {
-          tokens.push({ text: word, kind: "plain" });
-        }
-      } else {
-        if (TS_KEYWORDS.has(word)) {
-          tokens.push({ text: word, kind: "keyword" });
-        } else if (/^[A-Z][A-Za-z0-9_]*$/.test(word)) {
-          tokens.push({ text: word, kind: "type" });
-        } else {
-          tokens.push({ text: word, kind: "plain" });
-        }
-      }
-      i = j2;
-      continue;
-    }
-    let j = i + 1;
-    while (j < len && !/[A-Za-z0-9_$@"'`/#\[]/.test(line[j]))
-      j++;
-    tokens.push({ text: line.slice(i, j), kind: "plain" });
-    i = j;
-  }
-  return tokens;
+
+fn bayer2Bit(x: u32, y: u32) -> u32 {
+  return (((x & 1u) ^ (y & 1u)) << 1u) | (y & 1u);
 }
-function getCodePalette(theme) {
-  if (theme === "dark") {
-    return {
-      bg: "#18181B",
-      border: "rgba(255, 255, 255, 0.12)",
-      plain: "#F4F4F5",
-      lineNum: "#71717A",
-      keyword: "#C084FC",
-      string: "#34D399",
-      comment: "#71717A",
-      number: "#FBBF24",
-      type: "#60A5FA",
-      diffAdd: "#4ADE80",
-      diffAddBg: "rgba(34, 197, 94, 0.16)",
-      diffDel: "#F87171",
-      diffDelBg: "rgba(239, 68, 68, 0.16)",
-      diffHunk: "#60A5FA",
-      cursor: "#F4F4F5"
-    };
+
+fn evalBayer2(cell: vec2<u32>) -> f32 {
+  let v = bayer2Bit(cell.x, cell.y);
+  return (f32(v) + 0.5) / 4.0;
+}
+
+fn evalBayer4(cell: vec2<u32>) -> f32 {
+  let v = bayer2Bit(cell.x >> 1u, cell.y >> 1u) + 4u * bayer2Bit(cell.x, cell.y);
+  return (f32(v) + 0.5) / 16.0;
+}
+
+fn evalBayer8(cell: vec2<u32>) -> f32 {
+  let v =
+    bayer2Bit(cell.x >> 2u, cell.y >> 2u) +
+    4u * bayer2Bit(cell.x >> 1u, cell.y >> 1u) +
+    16u * bayer2Bit(cell.x, cell.y);
+  return (f32(v) + 0.5) / 64.0;
+}
+
+fn evalBlueNoise(cellF: vec2<f32>) -> f32 {
+  return fract(52.9829189 * fract(dot(cellF, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+fn paletteColor(idx: i32) -> vec3<f32> {
+  if (idx <= 0) { return u.c0.rgb; }
+  if (idx == 1) { return u.c1.rgb; }
+  if (idx == 2) { return u.c2.rgb; }
+  return u.c3.rgb;
+}
+
+@fragment
+fn fs_dither(inp: VsOut) -> @location(0) vec4<f32> {
+  let dims = max(u.d0.xy, vec2<f32>(1.0));
+  let cellSize = max(1.0, u.d0.z);
+  let mixAmt = clamp(u.d0.w, 0.0, 1.0);
+  let modeIdx = u.d1.x;
+  let palCount = clamp(u.d1.y, 2.0, 4.0);
+  let contrast = u.d1.z;
+
+  let origLin = max(textureSampleLevel(hdrTex, samp, inp.uv, 0.0).rgb, vec3<f32>(0.0));
+  let origSrgb = linToSrgb(origLin);
+
+  if (mixAmt <= 0.001) {
+    return vec4<f32>(origSrgb, 1.0);
+  }
+
+  // Resolution-locked screen-space cell snapping (zero shimmer on slow camera pans)
+  let cellF = floor(inp.pos.xy / cellSize);
+  let cellU = vec2<u32>(max(cellF, vec2<f32>(0.0)));
+  let sampleUv = clamp(((cellF + vec2<f32>(0.5)) * cellSize) / dims, vec2<f32>(0.0005), vec2<f32>(0.9995));
+  let cellLin = max(textureSampleLevel(hdrTex, samp, sampleUv, 0.0).rgb, vec3<f32>(0.0));
+  let cellSrgb = linToSrgb(cellLin);
+
+  let rawLum = dot(cellSrgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let lum = clamp((rawLum - 0.5) * contrast + 0.5, 0.0, 1.0);
+
+  var threshold = 0.5;
+  if (modeIdx < 0.5) {
+    threshold = evalBayer2(cellU);
+  } else if (modeIdx < 1.5) {
+    threshold = evalBayer4(cellU);
+  } else if (modeIdx < 2.5) {
+    threshold = evalBayer8(cellU);
+  } else {
+    threshold = evalBlueNoise(cellF);
+  }
+
+  let levels = max(1.0, palCount - 1.0);
+  let ditheredLum = clamp(lum + (threshold - 0.5) / levels, 0.0, 1.0);
+  let idx = clamp(i32(floor(ditheredLum * levels + 0.5)), 0, i32(levels));
+  let ditherCol = paletteColor(idx);
+
+  return vec4<f32>(mix(origSrgb, ditherCol, mixAmt), 1.0);
+}
+`
+);
+
+// dist/looks/glyph.js
+var ASCII_COLOR_MODE_INDEX = {
+  mono: 0,
+  tinted: 1,
+  source: 2
+};
+var AsciiLook = class {
+  kind = "ascii";
+  cellSize;
+  mix;
+  edgeThreshold;
+  colorMode;
+  fgColor;
+  bgColor;
+  constructor(opts = {}) {
+    this.cellSize = resolveLookProp(opts.cellSize, 10);
+    this.mix = resolveLookProp(opts.mix, 1);
+    this.edgeThreshold = resolveLookProp(opts.edgeThreshold, 0.18);
+    this.colorMode = opts.colorMode ?? "tinted";
+    this.fgColor = resolveLookColorProp(opts.fgColor, "#F8FAFC");
+    this.bgColor = resolveLookColorProp(opts.bgColor, "#09090B");
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [this.cellSize, this.mix, this.edgeThreshold, this.fgColor, this.bgColor];
+  }
+};
+function asciiLook(opts) {
+  return new AsciiLook(opts);
+}
+function packAsciiUniforms(look, width, height, t, frameIndex = 0) {
+  const buf = new Float32Array(16);
+  const cellVal = Math.max(4, evalLookProp(look.cellSize, t));
+  const mixVal = clamp(evalLookProp(look.mix, t), 0, 1);
+  const edgeThr = clamp(evalLookProp(look.edgeThreshold, t), 0.01, 2);
+  const modeIdx = ASCII_COLOR_MODE_INDEX[look.colorMode] ?? 1;
+  const [fgR, fgG, fgB] = parseHexRgb01(evalLookProp(look.fgColor, t));
+  const [bgR, bgG, bgB] = parseHexRgb01(evalLookProp(look.bgColor, t));
+  buf[0] = Math.max(1, width);
+  buf[1] = Math.max(1, height);
+  buf[2] = cellVal;
+  buf[3] = mixVal;
+  buf[4] = edgeThr;
+  buf[5] = modeIdx;
+  buf[6] = Number.isFinite(frameIndex) ? frameIndex : 0;
+  buf[7] = Number.isFinite(t) ? t : 0;
+  buf[8] = fgR;
+  buf[9] = fgG;
+  buf[10] = fgB;
+  buf[11] = 1;
+  buf[12] = bgR;
+  buf[13] = bgG;
+  buf[14] = bgB;
+  buf[15] = 1;
+  return buf;
+}
+var ASCII_POST_WGSL = (
+  /* wgsl */
+  `
+struct AsciiUniforms {
+  // a0: (width, height, cellSize, mix)
+  a0: vec4<f32>,
+  // a1: (edgeThreshold, colorModeIndex: 0=mono, 1=tinted, 2=source, frameIndex, timeSec)
+  a1: vec4<f32>,
+  // a2: (fgR, fgG, fgB, 1)
+  a2: vec4<f32>,
+  // a3: (bgR, bgG, bgB, 1)
+  a3: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var hdrTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> u: AsciiUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_post(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+fn linToSrgb(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(
+    x * 12.92,
+    1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055),
+    x > vec3<f32>(0.0031308)
+  );
+}
+
+fn sampleLum(uv: vec2<f32>) -> f32 {
+  let clamped = clamp(uv, vec2<f32>(0.0005), vec2<f32>(0.9995));
+  let srgb = linToSrgb(max(textureSampleLevel(hdrTex, samp, clamped, 0.0).rgb, vec3<f32>(0.0)));
+  return dot(srgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// 5x7 bitmap glyphs packed as (lo: rows 0..3 in bits 0..19, hi: rows 4..6 in bits 0..14).
+// Row r, col c (0..4 from left) maps to bit (r * 5 + (4 - c)).
+fn glyphBits(glyphId: i32) -> vec2<u32> {
+  switch (glyphId) {
+    case 0:  { return vec2<u32>(0x00000u, 0x0000u); } // ' '
+    case 1:  { return vec2<u32>(0x00000u, 0x0198u); } // '.'
+    case 2:  { return vec2<u32>(0x018C0u, 0x018Cu); } // ':'
+    case 3:  { return vec2<u32>(0x70000u, 0x0000u); } // '-'
+    case 4:  { return vec2<u32>(0x07C00u, 0x003Eu); } // '='
+    case 5:  { return vec2<u32>(0xF9100u, 0x0084u); } // '+'
+    case 6:  { return vec2<u32>(0x57540u, 0x0451u); } // '*'
+    case 7:  { return vec2<u32>(0xFD6B5u, 0x2B5Fu); } // '@'
+    case 8:  { return vec2<u32>(0x21084u, 0x0842u); } // '|' (vertical edge)
+    case 9:  { return vec2<u32>(0xF8000u, 0x0000u); } // '-' (horizontal edge)
+    case 10: { return vec2<u32>(0x22201u, 0x4220u); } // '/' (slash edge)
+    case 11: { return vec2<u32>(0x20850u, 0x0421u); } // '\\' (backslash edge)
+    default: { return vec2<u32>(0x00000u, 0x0000u); }
+  }
+}
+
+fn evalGlyphMask(glyphId: i32, localUv: vec2<f32>) -> f32 {
+  // Leave subtle 1-unit padding around the 5x7 glyph inside the cell
+  let gx = i32(floor(localUv.x * 6.0)) - 0;
+  let gy = i32(floor(localUv.y * 8.0)) - 0;
+  if (gx < 0 || gx >= 5 || gy < 0 || gy >= 7) {
+    return 0.0;
+  }
+  let bits = glyphBits(glyphId);
+  let colBit = u32(4 - gx);
+  if (gy < 4) {
+    let shift = u32(gy * 5) + colBit;
+    return f32((bits.x >> shift) & 1u);
+  }
+  let shift = u32((gy - 4) * 5) + colBit;
+  return f32((bits.y >> shift) & 1u);
+}
+
+@fragment
+fn fs_ascii(inp: VsOut) -> @location(0) vec4<f32> {
+  let dims = max(u.a0.xy, vec2<f32>(1.0));
+  let cellSize = max(4.0, u.a0.z);
+  let mixAmt = clamp(u.a0.w, 0.0, 1.0);
+  let edgeThr = u.a1.x;
+  let colorMode = u.a1.y;
+  let fgCol = u.a2.rgb;
+  let bgCol = u.a3.rgb;
+
+  let origSrgb = linToSrgb(max(textureSampleLevel(hdrTex, samp, inp.uv, 0.0).rgb, vec3<f32>(0.0)));
+  if (mixAmt <= 0.001) {
+    return vec4<f32>(origSrgb, 1.0);
+  }
+
+  let cellCoord = floor(inp.pos.xy / cellSize);
+  let localUv = fract(inp.pos.xy / cellSize);
+  let cellUv = clamp(((cellCoord + vec2<f32>(0.5)) * cellSize) / dims, vec2<f32>(0.0005), vec2<f32>(0.9995));
+  let stepUv = vec2<f32>(cellSize) / dims;
+
+  let cellSrgb = linToSrgb(max(textureSampleLevel(hdrTex, samp, cellUv, 0.0).rgb, vec3<f32>(0.0)));
+  let lum = dot(cellSrgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+
+  // 3x3 Sobel edge detection at cell scale for crisp directional edge glyphs
+  let tl = sampleLum(cellUv + vec2<f32>(-stepUv.x, -stepUv.y));
+  let tc = sampleLum(cellUv + vec2<f32>( 0.0,      -stepUv.y));
+  let tr = sampleLum(cellUv + vec2<f32>( stepUv.x, -stepUv.y));
+  let ml = sampleLum(cellUv + vec2<f32>(-stepUv.x,  0.0));
+  let mr = sampleLum(cellUv + vec2<f32>( stepUv.x,  0.0));
+  let bl = sampleLum(cellUv + vec2<f32>(-stepUv.x,  stepUv.y));
+  let bc = sampleLum(cellUv + vec2<f32>( 0.0,       stepUv.y));
+  let br = sampleLum(cellUv + vec2<f32>( stepUv.x,  stepUv.y));
+
+  let gx = -tl - 2.0 * ml - bl + tr + 2.0 * mr + br;
+  let gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br;
+  let edgeMag = sqrt(gx * gx + gy * gy) * 0.25;
+
+  var glyphId = clamp(i32(floor(lum * 7.999)), 0, 7);
+  if (edgeMag > edgeThr) {
+    // Tangent direction is perpendicular to gradient (gx, gy)
+    let angle = atan2(gy, gx);
+    let absDeg = abs(angle) * 57.2957795;
+    if (absDeg < 22.5 || absDeg > 157.5) {
+      glyphId = 8; // '|' vertical edge for horizontal gradient
+    } else if (absDeg > 67.5 && absDeg < 112.5) {
+      glyphId = 9; // '-' horizontal edge for vertical gradient
+    } else if ((gx * gy) > 0.0) {
+      glyphId = 10; // '/' diagonal edge
+    } else {
+      glyphId = 11; // '\\' diagonal edge
+    }
+  }
+
+  let mask = evalGlyphMask(glyphId, localUv);
+
+  var inkCol = fgCol;
+  if (colorMode > 1.5) {
+    inkCol = cellSrgb;
+  } else if (colorMode > 0.5) {
+    inkCol = mix(fgCol, cellSrgb, 0.65);
+  }
+
+  let asciiCol = mix(bgCol, inkCol, mask);
+  return vec4<f32>(mix(origSrgb, asciiCol, mixAmt), 1.0);
+}
+`
+);
+var HALFTONE_COLOR_MODE_INDEX = {
+  duotone: 0,
+  source: 1
+};
+var HalftoneLook = class {
+  kind = "halftone";
+  cellSize;
+  angle;
+  mix;
+  fgColor;
+  bgColor;
+  colorMode;
+  constructor(opts = {}) {
+    this.cellSize = resolveLookProp(opts.cellSize, 8);
+    this.angle = resolveLookProp(opts.angle, 30);
+    this.mix = resolveLookProp(opts.mix, 1);
+    this.fgColor = resolveLookColorProp(opts.fgColor, "#18181B");
+    this.bgColor = resolveLookColorProp(opts.bgColor, "#F5F5F7");
+    this.colorMode = opts.colorMode ?? "duotone";
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [this.cellSize, this.angle, this.mix, this.fgColor, this.bgColor];
+  }
+};
+function halftoneLook(opts) {
+  return new HalftoneLook(opts);
+}
+function packHalftoneUniforms(look, width, height, t, frameIndex = 0) {
+  const buf = new Float32Array(16);
+  const cellVal = Math.max(2, evalLookProp(look.cellSize, t));
+  const angleDeg = evalLookProp(look.angle, t);
+  const angleRad = (Number.isFinite(angleDeg) ? angleDeg : 30) * (Math.PI / 180);
+  const mixVal = clamp(evalLookProp(look.mix, t), 0, 1);
+  const modeIdx = HALFTONE_COLOR_MODE_INDEX[look.colorMode] ?? 0;
+  const [fgR, fgG, fgB] = parseHexRgb01(evalLookProp(look.fgColor, t));
+  const [bgR, bgG, bgB] = parseHexRgb01(evalLookProp(look.bgColor, t));
+  buf[0] = Math.max(1, width);
+  buf[1] = Math.max(1, height);
+  buf[2] = cellVal;
+  buf[3] = angleRad;
+  buf[4] = mixVal;
+  buf[5] = modeIdx;
+  buf[6] = Number.isFinite(frameIndex) ? frameIndex : 0;
+  buf[7] = Number.isFinite(t) ? t : 0;
+  buf[8] = fgR;
+  buf[9] = fgG;
+  buf[10] = fgB;
+  buf[11] = 1;
+  buf[12] = bgR;
+  buf[13] = bgG;
+  buf[14] = bgB;
+  buf[15] = 1;
+  return buf;
+}
+var HALFTONE_POST_WGSL = (
+  /* wgsl */
+  `
+struct HalftoneUniforms {
+  // h0: (width, height, cellSize, angleRad)
+  h0: vec4<f32>,
+  // h1: (mix, colorModeIndex: 0=duotone, 1=source, frameIndex, timeSec)
+  h1: vec4<f32>,
+  // h2: (fgR, fgG, fgB, 1)
+  h2: vec4<f32>,
+  // h3: (bgR, bgG, bgB, 1)
+  h3: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var hdrTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> u: HalftoneUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_post(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+fn linToSrgb(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(
+    x * 12.92,
+    1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055),
+    x > vec3<f32>(0.0031308)
+  );
+}
+
+@fragment
+fn fs_halftone(inp: VsOut) -> @location(0) vec4<f32> {
+  let dims = max(u.h0.xy, vec2<f32>(1.0));
+  let cellSize = max(2.0, u.h0.z);
+  let angle = u.h0.w;
+  let mixAmt = clamp(u.h1.x, 0.0, 1.0);
+  let colorMode = u.h1.y;
+  let fgCol = u.h2.rgb;
+  let bgCol = u.h3.rgb;
+
+  let origSrgb = linToSrgb(max(textureSampleLevel(hdrTex, samp, inp.uv, 0.0).rgb, vec3<f32>(0.0)));
+  if (mixAmt <= 0.001) {
+    return vec4<f32>(origSrgb, 1.0);
+  }
+
+  let c = cos(angle);
+  let s = sin(angle);
+  let px = inp.pos.xy - dims * 0.5;
+  let rotPx = vec2<f32>(px.x * c - px.y * s, px.x * s + px.y * c);
+  let gridCoord = rotPx / cellSize;
+  let cellIdx = floor(gridCoord);
+  let cellCenterRot = (cellIdx + vec2<f32>(0.5)) * cellSize;
+  let cellCenterPx = vec2<f32>(
+    cellCenterRot.x * c + cellCenterRot.y * s,
+    -cellCenterRot.x * s + cellCenterRot.y * c
+  ) + dims * 0.5;
+  let sampleUv = clamp(cellCenterPx / dims, vec2<f32>(0.0005), vec2<f32>(0.9995));
+
+  let cellSrgb = linToSrgb(max(textureSampleLevel(hdrTex, samp, sampleUv, 0.0).rgb, vec3<f32>(0.0)));
+  let lum = dot(cellSrgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+
+  let local = fract(gridCoord) - vec2<f32>(0.5);
+  let dist = length(local);
+  // Larger ink dot for darker regions (print halftone convention)
+  let radius = sqrt(clamp(1.0 - lum, 0.0, 1.0)) * 0.62;
+  let aa = max(fwidth(dist), 0.025);
+  let dotMask = 1.0 - smoothstep(radius - aa, radius + aa, dist);
+
+  let dotCol = select(fgCol, cellSrgb, colorMode > 0.5);
+  let halftoneCol = mix(bgCol, dotCol, dotMask);
+  return vec4<f32>(mix(origSrgb, halftoneCol, mixAmt), 1.0);
+}
+`
+);
+
+// dist/looks/pixel.js
+var PIXEL_PALETTES = {
+  amberP3: ["#1A0A00", "#8F4200", "#FFB000", "#FFF0A8"],
+  greenP1: ["#041A08", "#146E24", "#33FF55", "#C8FFD0"],
+  gameboy: ["#0F380F", "#306230", "#8BAC0F", "#9BBC0F"],
+  pico8: [
+    "#000000",
+    "#1D2B53",
+    "#7E2553",
+    "#008751",
+    "#AB5236",
+    "#5F574F",
+    "#C2C3C7",
+    "#FFF1E8",
+    "#FF004D",
+    "#FFA300",
+    "#FFEC27",
+    "#00E436",
+    "#29ADFF",
+    "#83769C",
+    "#FF77A8",
+    "#FFCCAA"
+  ]
+};
+var PIXEL_PALETTE_PRESET_INDEX = {
+  none: 0,
+  snes: 1,
+  pico8: 2,
+  gameboy: 3,
+  amberP3: 4,
+  greenP1: 5
+};
+function resolveCrtOptions(crt) {
+  if (!crt) {
+    return { enabled: false, scanlines: 0, mask: 0, curvature: 0, bloom: 0 };
+  }
+  if (crt === true) {
+    return { enabled: true, scanlines: 0.42, mask: 0.35, curvature: 0.12, bloom: 0.28 };
   }
   return {
-    bg: "#FFFFFF",
-    border: "rgba(24, 24, 27, 0.12)",
-    plain: "#18181B",
-    lineNum: "#A1A1AA",
-    keyword: "#7C3AED",
-    string: "#059669",
-    comment: "#71717A",
-    number: "#D97706",
-    type: "#2563EB",
-    diffAdd: "#15803D",
-    diffAddBg: "rgba(34, 197, 94, 0.14)",
-    diffDel: "#B91C1C",
-    diffDelBg: "rgba(239, 68, 68, 0.13)",
-    diffHunk: "#2563EB",
-    cursor: "#18181B"
+    enabled: true,
+    scanlines: clamp(crt.scanlines ?? 0.42, 0, 1),
+    mask: clamp(crt.mask ?? 0.35, 0, 1),
+    curvature: clamp(crt.curvature ?? 0.12, 0, 0.5),
+    bloom: clamp(crt.bloom ?? 0.28, 0, 1.5)
   };
 }
-var CodeStream = class extends Node3D {
-  type = "codeStream";
-  code;
-  language;
-  theme;
-  fontSize;
-  lineHeight;
-  padding;
-  lineNumbers;
-  progress;
-  visibleChars;
-  focusLines;
-  showCursor;
-  radius;
-  constructor(opts) {
-    super({
-      ...opts,
-      width: opts.width ?? 840,
-      height: opts.height ?? 520,
-      castShadow: opts.castShadow ?? true
-    });
-    this.code = opts.code;
-    this.language = opts.language ?? "ts";
-    this.theme = opts.theme ?? "light";
-    this.fontSize = opts.fontSize ?? 15;
-    this.lineHeight = opts.lineHeight ?? 1.55;
-    this.padding = opts.padding ?? 24;
-    this.lineNumbers = opts.lineNumbers ?? true;
-    this.progress = new Prop(opts.progress ?? 1, "number");
-    this.visibleChars = new Prop(opts.visibleChars ?? -1, "number");
-    this.focusLines = opts.focusLines;
-    this.showCursor = opts.showCursor ?? true;
-    this.radius = Math.max(0, opts.radius ?? 12);
+var PixelLook = class {
+  kind = "pixel";
+  virtualHeight;
+  palette;
+  outline;
+  dither;
+  mix;
+  crt;
+  constructor(opts = {}) {
+    this.virtualHeight = Math.max(16, Math.round(opts.virtualHeight ?? 270));
+    this.palette = opts.palette ?? "none";
+    this.outline = resolveLookProp(opts.outline, 0.25);
+    this.dither = resolveLookProp(opts.dither, 0.35);
+    this.mix = resolveLookProp(opts.mix, 1);
+    this.crt = resolveCrtOptions(opts.crt);
   }
-  /** Animates `progress` from `0` to `1` to type out the code block. */
-  stream(opts = {}) {
-    return this.progress.fromTo(0, 1, {
-      duration: 1.6,
-      ease: "linear",
-      ...opts
-    });
+  /** Returns exact integer-snapped virtual framebuffer dimensions (e.g. 1920x1080 -> 480x270). */
+  getVirtualDimensions(outputWidth, outputHeight) {
+    const outW = Math.max(1, outputWidth);
+    const outH = Math.max(1, outputHeight);
+    const vh = Math.max(16, Math.round(this.virtualHeight));
+    const aspect = outW / outH;
+    const vw = Math.max(16, Math.round(vh * aspect));
+    return { width: vw, height: vh };
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getProps() {
-    return [...super.getProps(), this.progress, this.visibleChars];
-  }
-  getVisibleCharCount(t) {
-    const vc = this.visibleChars.at(t);
-    if (vc >= 0) {
-      return clamp(Math.floor(vc), 0, this.code.length);
-    }
-    return Math.round(clamp(this.progress.at(t), 0, 1) * this.code.length);
-  }
-  isCursorVisibleAt(t, visChars) {
-    if (!this.showCursor)
-      return false;
-    if (visChars < this.code.length)
-      return true;
-    return Math.floor(Math.max(0, t) * 2) % 2 === 0;
-  }
-  getDirtyHash(t) {
-    const w = Math.round(this.width.at(t));
-    const h = Math.round(this.height.at(t));
-    const visChars = this.getVisibleCharCount(t);
-    const cursorOn = this.isCursorVisibleAt(t, visChars) ? 1 : 0;
-    const focusKey = this.focusLines?.join(",") ?? "";
-    return `code:${w}x${h}:${visChars}:${cursorOn}:${this.theme}:${this.language}:${this.fontSize}:${this.lineHeight}:${this.padding}:${this.lineNumbers ? 1 : 0}:${this.radius}:${focusKey}:${fnv1a32(this.code)}`;
-  }
-  renderSurface(ctx, w, h, t) {
-    const pal = getCodePalette(this.theme);
-    const visChars = this.getVisibleCharCount(t);
-    const visibleCode = this.code.slice(0, visChars);
-    const lines = visibleCode.split("\n");
-    const allLineCount = this.code.split("\n").length;
-    const lineStep = this.fontSize * this.lineHeight;
-    const focusSet = this.focusLines && this.focusLines.length > 0 ? new Set(this.focusLines) : null;
-    ctx.save();
-    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
-    ctx.fillStyle = pal.bg;
-    ctx.fill();
-    ctx.clip();
-    ctx.font = `500 ${this.fontSize}px ${MONO_FONT_STACK}`;
-    ctx.textBaseline = "top";
-    ctx.textAlign = "left";
-    const gutterDigits = String(Math.max(1, allLineCount)).length;
-    const charW = this.fontSize * 0.6;
-    const gutterW = this.lineNumbers ? gutterDigits * charW + 22 : 0;
-    const codeStartX = this.padding + gutterW;
-    let caretX = codeStartX;
-    let caretY = this.padding;
-    for (let idx = 0; idx < lines.length; idx++) {
-      const lineText = lines[idx];
-      const y = this.padding + idx * lineStep;
-      if (y > h)
-        break;
-      const lineNo = idx + 1;
-      const lineAlpha = focusSet && !focusSet.has(lineNo) ? 0.35 : 1;
-      ctx.save();
-      ctx.globalAlpha = lineAlpha;
-      if (this.language === "diff") {
-        if (lineText.startsWith("+")) {
-          ctx.fillStyle = pal.diffAddBg;
-          ctx.fillRect(0, y - 2, w, lineStep);
-        } else if (lineText.startsWith("-")) {
-          ctx.fillStyle = pal.diffDelBg;
-          ctx.fillRect(0, y - 2, w, lineStep);
-        }
-      }
-      if (this.lineNumbers) {
-        ctx.fillStyle = pal.lineNum;
-        ctx.textAlign = "right";
-        ctx.fillText(String(lineNo), this.padding + gutterDigits * charW, y);
-        ctx.textAlign = "left";
-      }
-      const tokens = tokenizeCodeLine(lineText, this.language);
-      let x = codeStartX;
-      for (const tok of tokens) {
-        ctx.fillStyle = pal[tok.kind];
-        ctx.fillText(tok.text, x, y);
-        const measured = typeof ctx.measureText === "function" ? ctx.measureText(tok.text).width : tok.text.length * charW;
-        x += measured;
-      }
-      if (idx === lines.length - 1) {
-        caretX = x;
-        caretY = y;
-      }
-      ctx.restore();
-    }
-    if (this.isCursorVisibleAt(t, visChars)) {
-      ctx.fillStyle = pal.cursor;
-      ctx.fillRect(caretX + 1, caretY + 1, Math.max(2, this.fontSize * 0.14), this.fontSize * 1.12);
-    }
-    ctx.restore();
-    ctx.save();
-    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
-    ctx.strokeStyle = pal.border;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.restore();
+    return [this.outline, this.dither, this.mix];
   }
 };
-var Terminal3D = class extends Node3D {
-  type = "terminal3d";
-  lines;
-  prompt;
-  theme;
-  fontSize;
-  lineHeight;
-  padding;
-  progress;
-  showCursor;
-  radius;
-  constructor(opts) {
-    super({
-      ...opts,
-      width: opts.width ?? 760,
-      height: opts.height ?? 420,
-      castShadow: opts.castShadow ?? true
-    });
-    this.lines = opts.lines;
-    this.prompt = opts.prompt ?? "$ ";
-    this.theme = opts.theme ?? "dark";
-    this.fontSize = opts.fontSize ?? 14;
-    this.lineHeight = opts.lineHeight ?? 1.55;
-    this.padding = opts.padding ?? 22;
-    this.progress = new Prop(opts.progress ?? 1, "number");
-    this.showCursor = opts.showCursor ?? true;
-    this.radius = Math.max(0, opts.radius ?? 12);
-  }
-  /** Animates `progress` from `0` to `1` to stream terminal lines. */
-  run(opts = {}) {
-    return this.progress.fromTo(0, 1, {
-      duration: 1.4,
-      ease: "linear",
-      ...opts
-    });
-  }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getProps() {
-    return [...super.getProps(), this.progress];
-  }
-  normalizedLines() {
-    return this.lines.map((line, i) => typeof line === "string" ? { text: line, kind: i === 0 ? "cmd" : "out" } : { text: line.text, kind: line.kind ?? "out" });
-  }
-  getTotalChars(norm) {
-    let total = 0;
-    for (const l of norm) {
-      total += l.text.length + 1;
-    }
-    return Math.max(0, total - (norm.length > 0 ? 1 : 0));
-  }
-  isCursorVisibleAt(t, visChars, totalChars) {
-    if (!this.showCursor)
-      return false;
-    if (visChars < totalChars)
-      return true;
-    return Math.floor(Math.max(0, t) * 2) % 2 === 0;
-  }
-  getDirtyHash(t) {
-    const w = Math.round(this.width.at(t));
-    const h = Math.round(this.height.at(t));
-    const norm = this.normalizedLines();
-    const totalChars = this.getTotalChars(norm);
-    const visChars = Math.round(clamp(this.progress.at(t), 0, 1) * totalChars);
-    const cursorOn = this.isCursorVisibleAt(t, visChars, totalChars) ? 1 : 0;
-    const contentKey = fnv1a32(norm.map((l) => `${l.kind}:${l.text}`).join("\n"));
-    return `term:${w}x${h}:${visChars}:${cursorOn}:${this.theme}:${this.prompt}:${this.fontSize}:${this.radius}:${contentKey}`;
-  }
-  renderSurface(ctx, w, h, t) {
-    const isDark = this.theme === "dark";
-    const bg = isDark ? "#18181B" : "#FFFFFF";
-    const border = isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(24, 24, 27, 0.12)";
-    const colors = isDark ? {
-      cmd: "#F4F4F5",
-      out: "#D4D4D8",
-      ok: "#4ADE80",
-      err: "#F87171",
-      dim: "#71717A"
-    } : {
-      cmd: "#18181B",
-      out: "#3F3F46",
-      ok: "#15803D",
-      err: "#B91C1C",
-      dim: "#71717A"
-    };
-    const promptColor = isDark ? "#60A5FA" : "#2563EB";
-    const norm = this.normalizedLines();
-    const totalChars = this.getTotalChars(norm);
-    const visChars = Math.round(clamp(this.progress.at(t), 0, 1) * totalChars);
-    const lineStep = this.fontSize * this.lineHeight;
-    const charW = this.fontSize * 0.6;
-    ctx.save();
-    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
-    ctx.fillStyle = bg;
-    ctx.fill();
-    ctx.clip();
-    ctx.font = `500 ${this.fontSize}px ${MONO_FONT_STACK}`;
-    ctx.textBaseline = "top";
-    ctx.textAlign = "left";
-    let remaining = visChars;
-    let caretX = this.padding;
-    let caretY = this.padding;
-    for (let i = 0; i < norm.length; i++) {
-      if (remaining <= 0 && i > 0)
-        break;
-      const line = norm[i];
-      const y = this.padding + i * lineStep;
-      if (y > h)
-        break;
-      let x = this.padding;
-      if (line.kind === "cmd" && this.prompt) {
-        ctx.fillStyle = promptColor;
-        ctx.fillText(this.prompt, x, y);
-        const pw = typeof ctx.measureText === "function" ? ctx.measureText(this.prompt).width : this.prompt.length * charW;
-        x += pw;
-      }
-      const slice = line.text.slice(0, Math.max(0, remaining));
-      ctx.fillStyle = colors[line.kind];
-      ctx.fillText(slice, x, y);
-      const sw = typeof ctx.measureText === "function" ? ctx.measureText(slice).width : slice.length * charW;
-      caretX = x + sw;
-      caretY = y;
-      remaining -= line.text.length + 1;
-    }
-    if (this.isCursorVisibleAt(t, visChars, totalChars)) {
-      ctx.fillStyle = isDark ? "#F4F4F5" : "#18181B";
-      ctx.fillRect(caretX + 2, caretY + 1, Math.max(2, this.fontSize * 0.52), this.fontSize * 1.1);
-    }
-    ctx.restore();
-    ctx.save();
-    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
-    ctx.strokeStyle = border;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.restore();
-  }
+function pixelLook(opts) {
+  return new PixelLook(opts);
+}
+function mapLuminancePalette(r, g, b, palette) {
+  const stops = typeof palette === "string" ? PIXEL_PALETTES[palette] : palette;
+  const count = Math.max(2, stops.length);
+  const lum = clamp(0.2126 * clamp(r, 0, 1) + 0.7152 * clamp(g, 0, 1) + 0.0722 * clamp(b, 0, 1), 0, 1);
+  const idx = clamp(Math.floor(lum * count), 0, count - 1);
+  return stops[idx] ?? stops[0] ?? "#000000";
+}
+function packPixelUniforms(look, outputWidth, outputHeight, t, frameIndex = 0) {
+  const buf = new Float32Array(16);
+  const outW = Math.max(1, outputWidth);
+  const outH = Math.max(1, outputHeight);
+  const { width: vw, height: vh } = look.getVirtualDimensions(outW, outH);
+  buf[0] = outW;
+  buf[1] = outH;
+  buf[2] = vw;
+  buf[3] = vh;
+  buf[4] = PIXEL_PALETTE_PRESET_INDEX[look.palette] ?? 0;
+  buf[5] = clamp(evalLookProp(look.outline, t), 0, 1);
+  buf[6] = clamp(evalLookProp(look.dither, t), 0, 1);
+  buf[7] = clamp(evalLookProp(look.mix, t), 0, 1);
+  buf[8] = look.crt.enabled ? 1 : 0;
+  buf[9] = look.crt.scanlines;
+  buf[10] = look.crt.mask;
+  buf[11] = look.crt.curvature;
+  buf[12] = look.crt.bloom;
+  buf[13] = Number.isFinite(frameIndex) ? frameIndex : 0;
+  buf[14] = Number.isFinite(t) ? t : 0;
+  buf[15] = 0;
+  return buf;
+}
+var PIXEL_POST_WGSL = (
+  /* wgsl */
+  `
+struct PixelUniforms {
+  // p0: (outWidth, outHeight, virtualW, virtualH)
+  p0: vec4<f32>,
+  // p1: (paletteIndex: 0=none, 1=snes, 2=pico8, 3=gameboy, 4=amberP3, 5=greenP1; outline; dither; mix)
+  p1: vec4<f32>,
+  // p2: (crtEnabled, scanlines, mask, curvature)
+  p2: vec4<f32>,
+  // p3: (crtBloom, frameIndex, timeSec, 0)
+  p3: vec4<f32>,
 };
 
-// dist/nodes/cursor3d.js
-var Cursor3D = class extends Node3D {
-  type = "cursor3d";
-  rippleProgress = new Prop(0, "number");
-  pressed = new Prop(0, "number");
-  color;
-  outlineColor;
-  rippleColor;
-  constructor(opts = {}) {
-    super({
-      ...opts,
-      width: opts.width ?? 64,
-      height: opts.height ?? 64,
-      renderOrder: opts.renderOrder ?? 100,
-      castShadow: opts.castShadow ?? false
-    });
-    this.color = opts.color ?? "#18181B";
-    this.outlineColor = opts.outlineColor ?? "#FFFFFF";
-    this.rippleColor = opts.rippleColor ?? "#2563EB";
-  }
-  /**
-   * Moves the cursor smoothly (default `ease: 'minimumJerk'`) to a 3D world point or `Node3D`.
-   * When targeting a `Node3D`, transforms `(offsetX, offsetY, zOffset)` through `target.getWorldMatrix(arrivalTime)`.
-   */
-  moveTo(target, opts = {}) {
-    return createDeferredAction((startTime) => {
-      const ease = opts.ease ?? "minimumJerk";
-      const duration = opts.duration ?? 0.65;
-      const delay = Math.max(0, opts.delay ?? 0);
-      const offsetX = opts.offsetX ?? 0;
-      const offsetY = opts.offsetY ?? 0;
-      const zOffset = opts.zOffset ?? 2;
-      if (target instanceof Node3D) {
-        const arrivalTime = startTime + delay + resolveEaseDuration(ease, duration);
-        const wm = target.getWorldMatrix(arrivalTime);
-        const [wx, wy, wz] = mat4TransformPoint(wm, offsetX, offsetY, zOffset);
-        return this.position.to([wx, wy, wz], { duration, ease, delay });
-      }
-      const [tx, ty, tz] = unpackVec3(target);
-      return this.position.to([tx + offsetX, ty + offsetY, tz + zOffset], {
-        duration,
-        ease,
-        delay
-      });
-    });
-  }
-  /**
-   * Optionally glides to `target`, then performs a tactile press (`pressed` 0->1->0,
-   * cursor scale 1->0.86->1, `target.scale` 1->`targetDipScale`->1) + expanding click ripple.
-   */
-  click(target, opts = {}) {
-    return createDeferredAction(() => {
-      const pressDuration = opts.pressDuration ?? 0.09;
-      const releaseDuration = opts.releaseDuration ?? 0.16;
-      const rippleDuration = opts.rippleDuration ?? 0.42;
-      const targetDipScale = opts.targetDipScale ?? 0.94;
-      const delay = Math.max(0, opts.delay ?? 0);
-      const pressActions = [
-        this.pressed.to(1, { duration: pressDuration, ease: "easeOutCubic" }),
-        this.scale.to(0.86, { duration: pressDuration, ease: "easeOutCubic" })
-      ];
-      if (target) {
-        pressActions.push(target.scale.to(targetDipScale, { duration: pressDuration, ease: spring.snappy }));
-      }
-      const releaseActions = [
-        this.pressed.to(0, { duration: releaseDuration, ease: "easeOutCubic" }),
-        this.scale.to(1, { duration: releaseDuration, ease: spring.snappy }),
-        this.rippleProgress.fromTo(0, 1, { duration: rippleDuration, ease: "easeOutCubic" })
-      ];
-      if (target) {
-        releaseActions.push(target.scale.to(1, { duration: releaseDuration, ease: spring.snappy }));
-      }
-      const sequence = [];
-      if (target) {
-        sequence.push(this.moveTo(target, {
-          offsetX: opts.offsetX,
-          offsetY: opts.offsetY,
-          zOffset: opts.zOffset,
-          duration: opts.duration,
-          delay
-        }));
-      } else if (delay > 0) {
-        sequence.push({ kind: "wait", duration: delay });
-      }
-      sequence.push({ kind: "all", actions: pressActions });
-      sequence.push({ kind: "all", actions: releaseActions });
-      return { kind: "chain", actions: sequence };
-    });
-  }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getProps() {
-    return [...super.getProps(), this.rippleProgress, this.pressed];
-  }
-  getDirtyHash(t) {
-    const w = Math.round(this.width.at(t));
-    const h = Math.round(this.height.at(t));
-    const ripple = Math.round(clamp(this.rippleProgress.at(t), 0, 1) * 100);
-    const press = Math.round(clamp(this.pressed.at(t), 0, 1) * 100);
-    return `cursor:${w}x${h}:${ripple}:${press}:${this.color}:${this.outlineColor}:${this.rippleColor}`;
-  }
-  renderSurface(ctx, w, h, t) {
-    const cx = w * 0.5;
-    const cy = h * 0.5;
-    const ripple = clamp(this.rippleProgress.at(t), 0, 1);
-    const press = clamp(this.pressed.at(t), 0, 1);
-    if (ripple > 1e-3 && ripple < 0.999) {
-      const maxR = Math.min(w, h) * 0.44;
-      const radius = 3 + ripple * maxR;
-      const alpha = (1 - ripple) * 0.7;
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      ctx.strokeStyle = this.rippleColor;
-      ctx.lineWidth = Math.max(1.2, 2.8 * (1 - ripple * 0.6));
-      ctx.stroke();
-      ctx.restore();
-    }
-    const s = Math.min(w, h) / 64 * (1 - press * 0.08);
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.scale(s, s);
-    ctx.shadowColor = "rgba(0, 0, 0, 0.28)";
-    ctx.shadowBlur = 4;
-    ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 2;
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(0, 22);
-    ctx.lineTo(5.6, 16.8);
-    ctx.lineTo(9.4, 24.4);
-    ctx.lineTo(12.8, 22.7);
-    ctx.lineTo(9.1, 15.2);
-    ctx.lineTo(16.2, 15.2);
-    ctx.closePath();
-    ctx.fillStyle = this.color;
-    ctx.fill();
-    ctx.shadowColor = "transparent";
-    ctx.strokeStyle = this.outlineColor;
-    ctx.lineWidth = 1.8;
-    ctx.lineJoin = "round";
-    ctx.stroke();
-    ctx.restore();
-  }
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var hdrTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> u: PixelUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
 };
+
+@vertex
+fn vs_post(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+fn linToSrgb(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(
+    x * 12.92,
+    1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055),
+    x > vec3<f32>(0.0031308)
+  );
+}
+
+fn bayer2Bit(x: u32, y: u32) -> u32 {
+  return (((x & 1u) ^ (y & 1u)) << 1u) | (y & 1u);
+}
+
+fn bayer4Centered(cell: vec2<u32>) -> f32 {
+  let v = bayer2Bit(cell.x >> 1u, cell.y >> 1u) + 4u * bayer2Bit(cell.x, cell.y);
+  return (f32(v) + 0.5) / 16.0 - 0.5;
+}
+
+fn crispPixelSample(uv: vec2<f32>, vDims: vec2<f32>) -> vec3<f32> {
+  let cell = floor(clamp(uv, vec2<f32>(0.0), vec2<f32>(0.99999)) * vDims);
+  let snappedUv = clamp((cell + vec2<f32>(0.5)) / vDims, vec2<f32>(0.0005), vec2<f32>(0.9995));
+  let lin = max(textureSampleLevel(hdrTex, samp, snappedUv, 0.0).rgb, vec3<f32>(0.0));
+  return linToSrgb(lin);
+}
+
+fn mapAmberP3(col: vec3<f32>, ditherOff: f32) -> vec3<f32> {
+  let lum = clamp(dot(col, vec3<f32>(0.2126, 0.7152, 0.0722)) + ditherOff * 0.22, 0.0, 1.0);
+  let idx = clamp(i32(floor(lum * 4.0)), 0, 3);
+  if (idx == 0) { return vec3<f32>(0.102, 0.039, 0.000); } // #1A0A00
+  if (idx == 1) { return vec3<f32>(0.561, 0.259, 0.000); } // #8F4200
+  if (idx == 2) { return vec3<f32>(1.000, 0.690, 0.000); } // #FFB000
+  return vec3<f32>(1.000, 0.941, 0.659);                   // #FFF0A8
+}
+
+fn mapGreenP1(col: vec3<f32>, ditherOff: f32) -> vec3<f32> {
+  let lum = clamp(dot(col, vec3<f32>(0.2126, 0.7152, 0.0722)) + ditherOff * 0.22, 0.0, 1.0);
+  let idx = clamp(i32(floor(lum * 4.0)), 0, 3);
+  if (idx == 0) { return vec3<f32>(0.016, 0.102, 0.031); } // #041A08
+  if (idx == 1) { return vec3<f32>(0.078, 0.431, 0.141); } // #146E24
+  if (idx == 2) { return vec3<f32>(0.200, 1.000, 0.333); } // #33FF55
+  return vec3<f32>(0.784, 1.000, 0.816);                   // #C8FFD0
+}
+
+fn mapGameboy(col: vec3<f32>, ditherOff: f32) -> vec3<f32> {
+  let lum = clamp(dot(col, vec3<f32>(0.2126, 0.7152, 0.0722)) + ditherOff * 0.22, 0.0, 1.0);
+  let idx = clamp(i32(floor(lum * 4.0)), 0, 3);
+  if (idx == 0) { return vec3<f32>(0.059, 0.220, 0.059); } // #0F380F
+  if (idx == 1) { return vec3<f32>(0.188, 0.384, 0.188); } // #306230
+  if (idx == 2) { return vec3<f32>(0.545, 0.675, 0.059); } // #8BAC0F
+  return vec3<f32>(0.608, 0.737, 0.059);                   // #9BBC0F
+}
+
+fn mapPico8(col: vec3<f32>) -> vec3<f32> {
+  var pal = array<vec3<f32>, 16>(
+    vec3<f32>(0.000, 0.000, 0.000), vec3<f32>(0.114, 0.169, 0.325),
+    vec3<f32>(0.494, 0.145, 0.325), vec3<f32>(0.000, 0.529, 0.318),
+    vec3<f32>(0.671, 0.322, 0.212), vec3<f32>(0.373, 0.341, 0.310),
+    vec3<f32>(0.761, 0.765, 0.780), vec3<f32>(1.000, 0.945, 0.910),
+    vec3<f32>(1.000, 0.000, 0.302), vec3<f32>(1.000, 0.639, 0.000),
+    vec3<f32>(1.000, 0.925, 0.153), vec3<f32>(0.000, 0.894, 0.212),
+    vec3<f32>(0.161, 0.678, 1.000), vec3<f32>(0.514, 0.463, 0.612),
+    vec3<f32>(1.000, 0.467, 0.659), vec3<f32>(1.000, 0.800, 0.667)
+  );
+  var best = pal[0];
+  var bestDist = 1e9;
+  for (var i: i32 = 0; i < 16; i = i + 1) {
+    let d = col - pal[i];
+    let dist = dot(d, d);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = pal[i];
+    }
+  }
+  return best;
+}
+
+fn applyBarrelCurvature(uv: vec2<f32>, k: f32) -> vec2<f32> {
+  if (k <= 0.001) { return uv; }
+  let c = uv * 2.0 - vec2<f32>(1.0);
+  let r2 = dot(c, c);
+  let warped = c * (1.0 + k * 0.22 * r2);
+  return warped * 0.5 + vec2<f32>(0.5);
+}
+
+@fragment
+fn fs_pixel(inp: VsOut) -> @location(0) vec4<f32> {
+  let outDims = max(u.p0.xy, vec2<f32>(1.0));
+  let vDims = max(u.p0.zw, vec2<f32>(16.0));
+  let palIdx = u.p1.x;
+  let outlineAmt = clamp(u.p1.y, 0.0, 1.0);
+  let ditherAmt = clamp(u.p1.z, 0.0, 1.0);
+  let mixAmt = clamp(u.p1.w, 0.0, 1.0);
+
+  let crtEnabled = u.p2.x > 0.5;
+  let scanlineAmt = clamp(u.p2.y, 0.0, 1.0);
+  let maskAmt = clamp(u.p2.z, 0.0, 1.0);
+  let curvature = clamp(u.p2.w, 0.0, 0.5);
+  let crtBloom = clamp(u.p3.x, 0.0, 1.5);
+
+  let origSrgb = linToSrgb(max(textureSampleLevel(hdrTex, samp, inp.uv, 0.0).rgb, vec3<f32>(0.0)));
+  if (mixAmt <= 0.001) {
+    return vec4<f32>(origSrgb, 1.0);
+  }
+
+  let sampleUv = select(inp.uv, applyBarrelCurvature(inp.uv, curvature), crtEnabled);
+  let inBounds = sampleUv.x >= 0.0 && sampleUv.x <= 1.0 && sampleUv.y >= 0.0 && sampleUv.y <= 1.0;
+  if (!inBounds) {
+    return vec4<f32>(mix(origSrgb, vec3<f32>(0.012, 0.012, 0.016), mixAmt), 1.0);
+  }
+
+  let cellF = floor(sampleUv * vDims);
+  let cellU = vec2<u32>(max(cellF, vec2<f32>(0.0)));
+  let stepUv = vec2<f32>(1.0) / vDims;
+
+  let raw = crispPixelSample(sampleUv, vDims);
+  let b = bayer4Centered(cellU) * ditherAmt;
+
+  var col = raw;
+  if (palIdx > 4.5) {
+    col = mapGreenP1(raw, b);
+  } else if (palIdx > 3.5) {
+    col = mapAmberP3(raw, b);
+  } else if (palIdx > 2.5) {
+    col = mapGameboy(raw, b);
+  } else if (palIdx > 1.5) {
+    col = mapPico8(clamp(raw + vec3<f32>(b * 0.16), vec3<f32>(0.0), vec3<f32>(1.0)));
+  } else if (palIdx > 0.5) {
+    // Authentic 15-bit SNES RGB555 quantization (31 steps per channel)
+    let q = clamp(raw + vec3<f32>(b / 31.0), vec3<f32>(0.0), vec3<f32>(1.0));
+    col = floor(q * 31.0 + 0.5) / 31.0;
+  }
+
+  // 1-texel virtual-grid silhouette outline detection
+  if (outlineAmt > 0.01) {
+    let cL = crispPixelSample(sampleUv + vec2<f32>(-stepUv.x, 0.0), vDims);
+    let cR = crispPixelSample(sampleUv + vec2<f32>( stepUv.x, 0.0), vDims);
+    let cU = crispPixelSample(sampleUv + vec2<f32>(0.0, -stepUv.y), vDims);
+    let cD = crispPixelSample(sampleUv + vec2<f32>(0.0,  stepUv.y), vDims);
+    let diff = max(max(length(raw - cL), length(raw - cR)), max(length(raw - cU), length(raw - cD)));
+    let edge = smoothstep(0.22, 0.48, diff);
+    var inkCol = vec3<f32>(0.04, 0.03, 0.06);
+    if (palIdx > 4.5) {
+      inkCol = vec3<f32>(0.016, 0.102, 0.031);
+    } else if (palIdx > 3.5) {
+      inkCol = vec3<f32>(0.102, 0.039, 0.000);
+    } else if (palIdx > 2.5) {
+      inkCol = vec3<f32>(0.059, 0.220, 0.059);
+    }
+    col = mix(col, inkCol, edge * outlineAmt * 0.78);
+  }
+
+  // Optional post-upscale physical Sony PVM CRT stage
+  if (crtEnabled) {
+    // Beam-modulated scanlines (brighter phosphors widen the electron beam)
+    let vFrac = fract(sampleUv.y * vDims.y);
+    let scanDist = abs(vFrac - 0.5) * 2.0;
+    let lum = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let beamWidth = mix(0.62, 0.96, lum);
+    let scanMask = 1.0 - smoothstep(beamWidth * 0.45, beamWidth, scanDist);
+    col = col * mix(1.0, 0.42 + 0.68 * scanMask, scanlineAmt);
+
+    // Sony PVM RGB phosphor aperture grille triad mask
+    let triad = i32(floor(inp.pos.x)) % 3;
+    var grille = vec3<f32>(1.0);
+    if (triad == 0) {
+      grille = vec3<f32>(1.14, 0.86, 0.86);
+    } else if (triad == 1) {
+      grille = vec3<f32>(0.86, 1.14, 0.86);
+    } else {
+      grille = vec3<f32>(0.86, 0.86, 1.14);
+    }
+    col = col * mix(vec3<f32>(1.0), grille, maskAmt);
+
+    // Subtle phosphor bloom halo
+    if (crtBloom > 0.01) {
+      let bL = crispPixelSample(sampleUv + vec2<f32>(-stepUv.x, 0.0), vDims);
+      let bR = crispPixelSample(sampleUv + vec2<f32>( stepUv.x, 0.0), vDims);
+      let bU = crispPixelSample(sampleUv + vec2<f32>(0.0, -stepUv.y), vDims);
+      let bD = crispPixelSample(sampleUv + vec2<f32>(0.0,  stepUv.y), vDims);
+      let halo = (bL + bR + bU + bD) * 0.25;
+      col = clamp(col + halo * halo * crtBloom * 0.35, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+
+    // Subtle CRT glass reflection sheen + corner bezel vignette
+    let centered = sampleUv - vec2<f32>(0.5);
+    let vig = 1.0 - smoothstep(0.42, 0.76, length(centered));
+    let sheen = smoothstep(0.55, 1.0, 1.0 - length(sampleUv - vec2<f32>(0.24, 0.16))) * 0.035;
+    col = clamp(col * (0.88 + 0.12 * vig) + vec3<f32>(sheen), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+
+  return vec4<f32>(mix(origSrgb, col, mixAmt), 1.0);
+}
+`
+);
 
 // dist/htmlRaster.js
 var DEFAULT_FONT_STACK = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif';
@@ -6391,7 +5672,7 @@ async function prepareSceneFonts(scene) {
   }
   return cssBlocks.join("\n");
 }
-function fnv1a322(str) {
+function fnv1a32(str) {
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) {
     h ^= str.charCodeAt(i);
@@ -6409,7 +5690,7 @@ function gpuParticleHtmlCacheKey(layerId, target) {
   const dpr = Math.min(4, Math.max(1, target.dpr ?? 2));
   const html = target.html ?? "";
   const css = target.css ?? "";
-  const hash = fnv1a322(`${html}\0${css}`);
+  const hash = fnv1a32(`${html}\0${css}`);
   return `__gpup_html__:${layerId}:${w}x${h}@${dpr}:${hash}`;
 }
 var MAX_HTML_TEXTURE_DIM = 4096;
@@ -6594,156 +5875,6 @@ async function prepareSceneHtmlAssets(scene, assets, options) {
   }
   return resolved;
 }
-
-// dist/nodes/htmlSurface.js
-function fnv1a323(str) {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(16).padStart(8, "0");
-}
-function closeBitmapSafe(asset) {
-  if (asset && typeof asset.close === "function") {
-    try {
-      asset.close();
-    } catch {
-    }
-  }
-}
-var HtmlSurface = class extends Node3D {
-  type = "htmlSurface";
-  html;
-  css;
-  maxCacheEntries;
-  rasterizer;
-  cache = /* @__PURE__ */ new Map();
-  inFlight = /* @__PURE__ */ new Map();
-  lastReady = null;
-  disposed = false;
-  constructor(opts) {
-    const safeDpr = clamp(opts.dpr ?? 2, 1, 4);
-    super({
-      ...opts,
-      width: opts.width ?? 640,
-      height: opts.height ?? 360,
-      castShadow: opts.castShadow ?? true,
-      dpr: safeDpr
-    });
-    this.html = opts.html;
-    this.css = opts.css ?? "";
-    this.maxCacheEntries = Math.max(1, Math.round(opts.maxCacheEntries ?? 16));
-    this.rasterizer = opts.rasterizer ?? ((layer, dpr) => rasterizeHtmlLayer(layer, dpr));
-  }
-  /** Evaluates HTML + CSS at time `t` and returns a deterministic FNV-1a content hash. */
-  evaluateHtml(t) {
-    const html = typeof this.html === "function" ? this.html(t) : this.html;
-    const css = typeof this.css === "function" ? this.css(t) : this.css;
-    const w = Math.max(1, Math.round(this.width.at(t)));
-    const h = Math.max(1, Math.round(this.height.at(t)));
-    const dpr = clamp(this.dpr, 1, 4);
-    const hash = `html:${w}x${h}@${dpr}:${fnv1a323(`${html}\0${css}`)}`;
-    return { html, css, hash };
-  }
-  touchCache(hash) {
-    const existing = this.cache.get(hash);
-    if (existing !== void 0) {
-      this.cache.delete(hash);
-      this.cache.set(hash, existing);
-    }
-    return existing;
-  }
-  putCache(hash, asset) {
-    if (this.disposed) {
-      closeBitmapSafe(asset);
-      return;
-    }
-    if (this.cache.has(hash)) {
-      const prev = this.cache.get(hash);
-      this.cache.delete(hash);
-      if (prev !== asset)
-        closeBitmapSafe(prev);
-    }
-    this.cache.set(hash, asset);
-    this.lastReady = asset;
-    while (this.cache.size > this.maxCacheEntries) {
-      const oldestKey = this.cache.keys().next().value;
-      if (oldestKey === void 0)
-        break;
-      const evicted = this.cache.get(oldestKey);
-      this.cache.delete(oldestKey);
-      if (evicted === this.lastReady) {
-        this.lastReady = null;
-      }
-      closeBitmapSafe(evicted);
-    }
-  }
-  getDirtyHash(t) {
-    return this.evaluateHtml(t).hash;
-  }
-  async prepare(t) {
-    if (this.disposed)
-      return;
-    const { html, css, hash } = this.evaluateHtml(t);
-    const cached = this.touchCache(hash);
-    if (cached) {
-      this.lastReady = cached;
-      return;
-    }
-    const existingJob = this.inFlight.get(hash);
-    if (existingJob) {
-      await existingJob;
-      return;
-    }
-    const w = Math.max(1, Math.round(this.width.at(t)));
-    const h = Math.max(1, Math.round(this.height.at(t)));
-    const dpr = clamp(this.dpr, 1, 4);
-    const layer = {
-      id: this.id,
-      type: "html",
-      html,
-      css,
-      width: w,
-      height: h,
-      dpr
-    };
-    const job = (async () => {
-      try {
-        const asset = await this.rasterizer(layer, dpr);
-        this.putCache(hash, asset);
-      } finally {
-        this.inFlight.delete(hash);
-      }
-    })();
-    this.inFlight.set(hash, job);
-    await job;
-  }
-  getTextureSource(t) {
-    if (this.disposed)
-      return null;
-    const { hash } = this.evaluateHtml(t);
-    const cached = this.touchCache(hash);
-    if (cached) {
-      this.lastReady = cached;
-      return cached;
-    }
-    if (!this.inFlight.has(hash)) {
-      void this.prepare(t).catch(() => {
-      });
-    }
-    return this.lastReady;
-  }
-  dispose() {
-    this.disposed = true;
-    for (const asset of this.cache.values()) {
-      closeBitmapSafe(asset);
-    }
-    this.cache.clear();
-    this.inFlight.clear();
-    this.lastReady = null;
-  }
-};
 
 // dist/pixelFont.js
 var PIXEL_GLYPHS = {
@@ -8325,6 +7456,3250 @@ function sampleGpuParticleTarget(layerId, target, config, assets, countOverride)
   return result;
 }
 
+// dist/nodes/particleMorph.js
+var PARTICLE_MORPH_MIN_COUNT = 1e3;
+var PARTICLE_MORPH_MAX_COUNT = 15e4;
+var PARTICLE_MORPH_DEFAULT_COUNT = 12e4;
+var PARTICLE_MORPH_INSTANCE_FLOATS = 16;
+var PARTICLE_MORPH_INSTANCE_BYTES = PARTICLE_MORPH_INSTANCE_FLOATS * 4;
+var PARTICLE_MORPH_UNIFORM_FLOATS = 32;
+var PARTICLE_MORPH_UNIFORM_BYTES = PARTICLE_MORPH_UNIFORM_FLOATS * 4;
+var MORPH_STYLE_INDEX = {
+  vortex: 0,
+  shatter: 1,
+  swirl: 2,
+  pixelDust: 3
+};
+var MORPH_SHAPE_INDEX = {
+  spark: 0,
+  dot: 1,
+  square: 2,
+  tri: 3,
+  ring: 4
+};
+var MORPH_INTERACTIVE_MODE_INDEX = {
+  repel: 0,
+  vortex: 1,
+  attract: 2
+};
+var CANVAS2D_FALLBACK_MAX_PARTICLES = 4e3;
+var TAU = Math.PI * 2;
+var morphFieldSeq = 0;
+function smoothstep2(edge0, edge1, x) {
+  const span = edge1 - edge0;
+  if (Math.abs(span) < 1e-8)
+    return x >= edge1 ? 1 : 0;
+  const t = clamp((x - edge0) / span, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+function sourceFadeOut(p) {
+  return 1 - smoothstep2(0, 0.16, clamp(p, 0, 1));
+}
+function targetFadeIn(p) {
+  return smoothstep2(0.84, 1, clamp(p, 0, 1));
+}
+function particleAlpha(p) {
+  const c = clamp(p, 0, 1);
+  return smoothstep2(0, 0.08, c) * (1 - smoothstep2(0.92, 1, c));
+}
+function clampParticleCount(count) {
+  if (count === void 0 || !Number.isFinite(count)) {
+    return PARTICLE_MORPH_DEFAULT_COUNT;
+  }
+  return clamp(Math.round(count), PARTICLE_MORPH_MIN_COUNT, PARTICLE_MORPH_MAX_COUNT);
+}
+function quinticEase(p) {
+  const c = clamp(p, 0, 1);
+  return c * c * c * (c * (6 * c - 15) + 10);
+}
+function sampleNodeParticles(node, count, t, seed) {
+  const safeCount = Math.max(1, Math.floor(count));
+  const w = Math.max(1, node.width.at(t) || node.width.initial || 320);
+  const h = Math.max(1, node.height.at(t) || node.height.initial || 200);
+  const uSeed = seed >>> 0;
+  if (typeof document !== "undefined" && (typeof node.renderSurface === "function" || typeof node.getTextureSource === "function")) {
+    try {
+      const maxDim = 512;
+      const scale = Math.min(1, maxDim / Math.max(w, h));
+      const cw = Math.max(16, Math.round(w * scale));
+      const ch = Math.max(16, Math.round(h * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = cw;
+      canvas.height = ch;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        let drew = false;
+        if (typeof node.getTextureSource === "function") {
+          const texSrc = node.getTextureSource(t);
+          if (texSrc) {
+            ctx.drawImage(texSrc, 0, 0, cw, ch);
+            drew = true;
+          }
+        }
+        if (!drew && typeof node.renderSurface === "function") {
+          ctx.save();
+          ctx.scale(cw / w, ch / h);
+          node.renderSurface(ctx, w, h, t);
+          ctx.restore();
+          drew = true;
+        }
+        if (drew) {
+          const imgData = ctx.getImageData(0, 0, cw, ch);
+          const sampled = sampleImageDataImportance(imgData.data, cw, ch, safeCount, {
+            seed: uSeed,
+            targetX: -w * 0.5,
+            targetY: h * 0.5,
+            targetW: w,
+            targetH: -h,
+            edgeWeight: 3.5,
+            baseWeight: 0.35,
+            sampleThreshold: 0.04,
+            keepBackground: false,
+            stripBackground: true,
+            sortCoherent: true
+          });
+          if (sampled) {
+            return sampled;
+          }
+        }
+      }
+    } catch {
+    }
+  }
+  return sampleNodeGeometryFallback(w, h, safeCount, uSeed);
+}
+function sampleNodeGeometryFallback(w, h, count, seed) {
+  const out = new Float32Array(count * GPU_PARTICLE_TARGET_FLOATS);
+  const rng = mulberry32(seed >>> 0);
+  const halfW = w * 0.5;
+  const halfH = h * 0.5;
+  const edgeRatio = 0.35;
+  for (let i = 0; i < count; i++) {
+    const u0 = rng();
+    const u1 = rng();
+    const u2 = rng();
+    let lx;
+    let ly;
+    let edge;
+    if (u0 < edgeRatio) {
+      const side = Math.floor(u1 * 4) & 3;
+      const along = (u2 - 0.5) * 2;
+      const inset = (rng() - 0.5) * 0.04;
+      if (side === 0) {
+        lx = along * halfW;
+        ly = halfH * (1 - Math.abs(inset));
+      } else if (side === 1) {
+        lx = along * halfW;
+        ly = -halfH * (1 - Math.abs(inset));
+      } else if (side === 2) {
+        lx = -halfW * (1 - Math.abs(inset));
+        ly = along * halfH;
+      } else {
+        lx = halfW * (1 - Math.abs(inset));
+        ly = along * halfH;
+      }
+      edge = 0.85 + 0.15 * rng();
+    } else {
+      lx = (u1 - 0.5) * w;
+      ly = (u2 - 0.5) * h;
+      const nx = Math.abs(lx) / Math.max(halfW, 1e-4);
+      const ny = Math.abs(ly) / Math.max(halfH, 1e-4);
+      edge = clamp(Math.max(nx, ny) * 0.5, 0, 1);
+    }
+    const base = i * GPU_PARTICLE_TARGET_FLOATS;
+    const grad = clamp((lx / Math.max(w, 1) + 0.5) * 0.5 + (ly / Math.max(h, 1) + 0.5) * 0.5, 0, 1);
+    out[base] = lx;
+    out[base + 1] = ly;
+    out[base + 2] = edge;
+    out[base + 3] = 1;
+    out[base + 4] = lerp(0.86, 0.98, grad);
+    out[base + 5] = lerp(0.89, 0.98, grad);
+    out[base + 6] = lerp(0.95, 1, grad);
+    out[base + 7] = 1;
+  }
+  return out;
+}
+function evaluateMorphPosition3D(sx, sy, sz, dx, dy, dz, rank, rand, pRaw, style) {
+  const p = clamp(pRaw, 0, 1);
+  if (p <= 0)
+    return [sx, sy, sz];
+  if (p >= 1)
+    return [dx, dy, dz];
+  const e = quinticEase(p);
+  const sinP = Math.sin(Math.PI * p);
+  const env = sinP * sinP;
+  if (style === "pixelDust") {
+    const staggerSpan = 0.35;
+    const pLocal = clamp((p - rank * staggerSpan) / (1 - staggerSpan), 0, 1);
+    const eLocal = quinticEase(pLocal);
+    const sLocal = Math.sin(Math.PI * pLocal);
+    const envLocal = sLocal * sLocal;
+    const bx2 = lerp(sx, dx, eLocal);
+    const by2 = lerp(sy, dy, eLocal);
+    const bz2 = lerp(sz, dz, eLocal);
+    const grid = 16;
+    const qx = Math.round(bx2 / grid) * grid - bx2;
+    const qy = Math.round(by2 / grid) * grid - by2;
+    const liftZ = (35 + 110 * rand) * envLocal;
+    return [
+      bx2 + qx * envLocal * 0.85,
+      by2 + qy * envLocal * 0.85 + 24 * envLocal * (rand - 0.5),
+      bz2 + liftZ
+    ];
+  }
+  const bx = lerp(sx, dx, e);
+  const by = lerp(sy, dy, e);
+  const bz = lerp(sz, dz, e);
+  if (style === "vortex") {
+    const phi = rand * TAU + rank * 4;
+    const ang = phi + e * Math.PI * 2.5;
+    const radius = (40 + 180 * (0.35 + 0.65 * rand)) * env;
+    return [
+      bx + Math.cos(ang) * radius,
+      by + Math.sin(ang) * radius,
+      bz + Math.sin(ang * 1.5 + rank * TAU) * radius * 0.65
+    ];
+  }
+  if (style === "shatter") {
+    const az = rand * TAU + rank * 12.56637;
+    const el = (hash01(2654435769, Math.floor(rank * 1e6)) - 0.5) * Math.PI;
+    const cosEl = Math.cos(el);
+    const dirX = Math.cos(az) * cosEl;
+    const dirY = Math.sin(az) * cosEl;
+    const dirZ = Math.sin(el);
+    const blast = (70 + 220 * (0.25 + 0.75 * rand)) * env * (1.25 - 0.5 * p);
+    const springPull = clamp(e + 0.06 * Math.sin(p * Math.PI * 3) * env, 0, 1);
+    return [
+      lerp(sx, dx, springPull) + dirX * blast,
+      lerp(sy, dy, springPull) + dirY * blast,
+      lerp(sz, dz, springPull) + dirZ * blast * 1.15
+    ];
+  }
+  const freq = 45e-4;
+  const phase = p * TAU + rank * TAU;
+  const amp = (95 + 85 * rand) * env;
+  const curlX = Math.sin(by * freq + phase) * amp;
+  const curlY = -Math.cos(bx * freq + phase * 0.85) * amp;
+  const curlZ = Math.sin((bx + by) * freq * 0.7 + phase) * (60 + 50 * rand) * env;
+  return [bx + curlX, by + curlY, bz + curlZ];
+}
+var PARTICLE_MORPH_WGSL = (
+  /* wgsl */
+  `
+struct MorphUniforms {
+  vp: mat4x4<f32>,
+  // u0: (progress, particleAlpha, styleIndex, shapeIndex)
+  u0: vec4<f32>,
+  // u1: (viewportW, viewportH, pointScale, emissiveGain)
+  u1: vec4<f32>,
+  // u2: (pointerX, pointerY, pointerRadius, pointerStrength)
+  u2: vec4<f32>,
+  // u3: (pointerMode, deterministic, seed, timeSec)
+  u3: vec4<f32>,
+};
+
+struct MorphParticle {
+  // xyz = world source position at startTime, w = normalized rank [0..1]
+  srcPos: vec4<f32>,
+  // xyz = world target position at endTime, w = base size in px
+  dstPos: vec4<f32>,
+  // rgb = source linear RGB, a = deterministic rand01 [0..1]
+  colorSeed: vec4<f32>,
+  // rgb = target linear RGB, w = Sobel edge weight [0..1]
+  misc: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u: MorphUniforms;
+@group(0) @binding(1) var<storage, read> particles: array<MorphParticle>;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) localUv: vec2<f32>,
+  @location(1) color: vec4<f32>,
+  @location(2) shapeAndStretch: vec2<f32>,
+};
+
+const PI_F: f32 = 3.14159265359;
+const TAU_F: f32 = 6.28318530718;
+
+fn quinticEase(p: f32) -> f32 {
+  let c = clamp(p, 0.0, 1.0);
+  return c * c * c * (c * (6.0 * c - 15.0) + 10.0);
+}
+
+fn hash01_u(n: u32) -> f32 {
+  var x = n ^ 0x9e3779b9u;
+  x = x ^ (x >> 16u);
+  x = x * 0x7feb352du;
+  x = x ^ (x >> 15u);
+  x = x * 0x846ca68bu;
+  x = x ^ (x >> 16u);
+  return f32(x) / 4294967296.0;
+}
+
+fn evalMorphWorldPos(pt: MorphParticle, pRaw: f32, styleIdx: u32) -> vec3<f32> {
+  let p = clamp(pRaw, 0.0, 1.0);
+  let src = pt.srcPos.xyz;
+  let dst = pt.dstPos.xyz;
+  if (p <= 0.0) { return src; }
+  if (p >= 1.0) { return dst; }
+
+  let rank = pt.srcPos.w;
+  let rand = pt.colorSeed.w;
+  let e = quinticEase(p);
+  let sinP = sin(PI_F * p);
+  let env = sinP * sinP;
+
+  if (styleIdx == 3u) {
+    // pixelDust: quantized grid lift + staggered wave by particle rank
+    let staggerSpan = 0.35;
+    let pLocal = clamp((p - rank * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
+    let eLocal = quinticEase(pLocal);
+    let sLocal = sin(PI_F * pLocal);
+    let envLocal = sLocal * sLocal;
+    let base = mix(src, dst, eLocal);
+    let grid = 16.0;
+    let qx = round(base.x / grid) * grid - base.x;
+    let qy = round(base.y / grid) * grid - base.y;
+    let liftZ = (35.0 + 110.0 * rand) * envLocal;
+    return vec3<f32>(
+      base.x + qx * envLocal * 0.85,
+      base.y + qy * envLocal * 0.85 + 24.0 * envLocal * (rand - 0.5),
+      base.z + liftZ
+    );
+  }
+
+  let base = mix(src, dst, e);
+
+  if (styleIdx == 0u) {
+    // vortex: tangential helical orbit + radial expansion peak at p = 0.5
+    let phi = rand * TAU_F + rank * 4.0;
+    let ang = phi + e * PI_F * 2.5;
+    let radius = (40.0 + 180.0 * (0.35 + 0.65 * rand)) * env;
+    return base + vec3<f32>(
+      cos(ang) * radius,
+      sin(ang) * radius,
+      sin(ang * 1.5 + rank * TAU_F) * radius * 0.65
+    );
+  }
+
+  if (styleIdx == 1u) {
+    // shatter: ballistic radial explosion + Z scatter + spring pull
+    let az = rand * TAU_F + rank * 12.56637;
+    let el = (hash01_u(u32(rank * 1000000.0)) - 0.5) * PI_F;
+    let cosEl = cos(el);
+    let dir = vec3<f32>(cos(az) * cosEl, sin(az) * cosEl, sin(el));
+    let blast = (70.0 + 220.0 * (0.25 + 0.75 * rand)) * env * (1.25 - 0.5 * p);
+    let springPull = clamp(e + 0.06 * sin(p * PI_F * 3.0) * env, 0.0, 1.0);
+    return mix(src, dst, springPull) + vec3<f32>(dir.x * blast, dir.y * blast, dir.z * blast * 1.15);
+  }
+
+  // swirl: 2D curl-harmonic wave
+  let freq = 0.0045;
+  let phase = p * TAU_F + rank * TAU_F;
+  let amp = (95.0 + 85.0 * rand) * env;
+  let curlX = sin(base.y * freq + phase) * amp;
+  let curlY = -cos(base.x * freq + phase * 0.85) * amp;
+  let curlZ = sin((base.x + base.y) * freq * 0.7 + phase) * (60.0 + 50.0 * rand) * env;
+  return base + vec3<f32>(curlX, curlY, curlZ);
+}
+
+fn applyInteractiveForce(worldPos: vec3<f32>, p: f32) -> vec3<f32> {
+  // Strictly disabled when deterministic == 1.0 or pointerStrength <= 0
+  if (u.u3.y >= 0.5 || u.u2.w <= 1e-4) {
+    return worldPos;
+  }
+  let sinP = sin(PI_F * clamp(p, 0.0, 1.0));
+  let env = sinP * sinP;
+  let delta = worldPos.xy - u.u2.xy;
+  let dist = length(delta);
+  let radius = max(u.u2.z, 1.0);
+  let falloff = (1.0 - smoothstep(0.0, radius, dist)) * env;
+  if (falloff <= 1e-4) {
+    return worldPos;
+  }
+  let dir = delta / max(dist, 1e-4);
+  let strength = u.u2.w * falloff;
+  let mode = u32(u.u3.x + 0.5);
+  var disp = vec2<f32>(0.0);
+  if (mode == 0u) {
+    disp = dir * strength;
+  } else if (mode == 1u) {
+    disp = vec2<f32>(-dir.y, dir.x) * strength;
+  } else {
+    disp = -dir * strength;
+  }
+  return vec3<f32>(worldPos.x + disp.x, worldPos.y + disp.y, worldPos.z);
+}
+
+@vertex
+fn vs_morph(
+  @builtin(vertex_index) vid: u32,
+  @builtin(instance_index) iid: u32
+) -> VsOut {
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0,  1.0), vec2<f32>( 1.0, -1.0),
+    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0, -1.0), vec2<f32>(-1.0, -1.0)
+  );
+  let corner = corners[vid];
+  let pt = particles[iid];
+
+  let p = clamp(u.u0.x, 0.0, 1.0);
+  let pAlpha = clamp(u.u0.y, 0.0, 1.0);
+  let styleIdx = u32(u.u0.z + 0.5);
+  let shapeIdx = u32(u.u0.w + 0.5);
+
+  let worldCurr = applyInteractiveForce(evalMorphWorldPos(pt, p, styleIdx), p);
+  let pPrev = clamp(p - 0.012, 0.0, 1.0);
+  let worldPrev = applyInteractiveForce(evalMorphWorldPos(pt, pPrev, styleIdx), pPrev);
+
+  let clipCurr = u.vp * vec4<f32>(worldCurr, 1.0);
+  let clipPrev = u.vp * vec4<f32>(worldPrev, 1.0);
+
+  let viewport = max(u.u1.xy, vec2<f32>(1.0));
+  let ndcCurr = clipCurr.xy / max(clipCurr.w, 1e-3);
+  let ndcPrev = clipPrev.xy / max(clipPrev.w, 1e-3);
+  let velPx = (ndcCurr - ndcPrev) * 0.5 * viewport;
+  let speedPx = length(velPx);
+
+  let edgeBoost = 1.0 + pt.misc.w * 0.35;
+  let baseSize = max(1.0, pt.dstPos.w * u.u1.z * edgeBoost);
+
+  // Align spark streaks along projected screen-space velocity
+  var axisX = vec2<f32>(1.0, 0.0);
+  var axisY = vec2<f32>(0.0, 1.0);
+  var stretch = 1.0;
+  if (shapeIdx == 0u && speedPx > 0.25) {
+    axisX = velPx / speedPx;
+    axisY = vec2<f32>(-axisX.y, axisX.x);
+    stretch = clamp(1.0 + speedPx * 0.14, 1.0, 4.5);
+  }
+
+  let offsetPx = axisX * (corner.x * baseSize * stretch) + axisY * (corner.y * baseSize);
+  let ndcOffset = (offsetPx / (0.5 * viewport)) * max(clipCurr.w, 1e-3);
+
+  let rgb = mix(pt.colorSeed.rgb, pt.misc.rgb, quinticEase(p));
+  let emissive = max(1.0, u.u1.w);
+
+  var out: VsOut;
+  out.pos = vec4<f32>(clipCurr.x + ndcOffset.x, clipCurr.y + ndcOffset.y, clipCurr.z, clipCurr.w);
+  out.localUv = corner;
+  out.color = vec4<f32>(rgb * emissive, pAlpha);
+  out.shapeAndStretch = vec2<f32>(f32(shapeIdx), stretch);
+  return out;
+}
+
+fn sdRoundedBox(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
+  let q = abs(p) - b + vec2<f32>(r);
+  return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+fn sdEquilateralTriangle(pIn: vec2<f32>, r: f32) -> f32 {
+  let k = 1.7320508;
+  var p = pIn;
+  p.x = abs(p.x) - r;
+  p.y = p.y + r / k;
+  if (p.x + k * p.y > 0.0) {
+    p = vec2<f32>(p.x - k * p.y, -k * p.x - p.y) * 0.5;
+  }
+  p.x = p.x - clamp(p.x, -2.0 * r, 0.0);
+  return -length(p) * sign(p.y);
+}
+
+@fragment
+fn fs_morph(inp: VsOut) -> @location(0) vec4<f32> {
+  let uv = inp.localUv;
+  let shapeIdx = u32(inp.shapeAndStretch.x + 0.5);
+  let aa = 0.14;
+  var cov = 0.0;
+
+  if (shapeIdx == 0u) {
+    // spark: velocity-elongated luminous streak with hot core
+    let d = length(vec2<f32>(uv.x * 0.85, uv.y * 1.25));
+    let outer = 1.0 - smoothstep(0.25, 1.0, d);
+    let core = 1.0 - smoothstep(0.0, 0.45, d);
+    cov = clamp(outer * 0.85 + core * 0.55, 0.0, 1.0);
+  } else if (shapeIdx == 1u) {
+    // dot: crisp circular disc
+    let d = length(uv) - 0.82;
+    cov = 1.0 - smoothstep(-aa, aa, d);
+  } else if (shapeIdx == 2u) {
+    // square: crisp rounded voxel square
+    let d = sdRoundedBox(uv, vec2<f32>(0.76, 0.76), 0.16);
+    cov = 1.0 - smoothstep(-aa, aa, d);
+  } else if (shapeIdx == 3u) {
+    // tri: equilateral triangle shard
+    let d = sdEquilateralTriangle(uv * vec2<f32>(1.0, -1.0), 0.72);
+    cov = 1.0 - smoothstep(-aa, aa, d);
+  } else {
+    // ring: crisp hollow ring
+    let d = abs(length(uv) - 0.62) - 0.16;
+    cov = 1.0 - smoothstep(-aa, aa, d);
+  }
+
+  let alpha = cov * inp.color.a;
+  if (alpha <= 1e-4) {
+    discard;
+  }
+  return vec4<f32>(inp.color.rgb * alpha, alpha);
+}
+`
+);
+var ParticleMorphField = class extends Node3D {
+  type = "particleMorph";
+  sourceNode;
+  targetNode;
+  startTime;
+  endTime;
+  count;
+  style;
+  shape;
+  palette;
+  seed;
+  interactive;
+  deterministic = true;
+  pointerX = 0;
+  pointerY = 0;
+  pointerActive = false;
+  cachedSrcSamples = null;
+  cachedDstSamples = null;
+  cachedGpuBuffer = null;
+  cachedWindowKey = "";
+  constructor(sourceNode, targetNode, opts = {}) {
+    super({
+      ...opts,
+      id: opts.id ?? `particle-morph-${sourceNode.id}-to-${targetNode.id}-${++morphFieldSeq}`,
+      renderOrder: opts.renderOrder ?? 50,
+      castShadow: false
+    });
+    this.sourceNode = sourceNode;
+    this.targetNode = targetNode;
+    const dur = Math.max(0.05, opts.duration ?? 1.2);
+    this.startTime = opts.startTime ?? 0;
+    this.endTime = opts.endTime ?? this.startTime + dur;
+    this.count = clampParticleCount(opts.particles);
+    this.style = opts.style ?? "vortex";
+    this.shape = opts.shape ?? "spark";
+    this.palette = opts.palette ? [...opts.palette] : [];
+    this.seed = (opts.seed ?? 1337) >>> 0;
+    this.interactive = {
+      enabled: opts.interactive?.enabled ?? false,
+      mode: opts.interactive?.mode ?? "repel",
+      radius: Math.max(1, opts.interactive?.radius ?? 140),
+      strength: Math.max(0, opts.interactive?.strength ?? 120)
+    };
+  }
+  /** Updates the compiled `[startTime, endTime]` morph window and invalidates cached GPU buffers. */
+  setWindow(startTime, endTime) {
+    this.startTime = startTime;
+    this.endTime = Math.max(startTime + 1e-4, endTime);
+    this.invalidateCache();
+  }
+  /** Updates live interactive pointer coordinates (ignored when `deterministic === true`). */
+  setPointer(x, y, active = true) {
+    this.pointerX = x;
+    this.pointerY = y;
+    this.pointerActive = active;
+  }
+  /** Clears cached surface samples and GPU instance buffers. */
+  invalidateCache() {
+    this.cachedSrcSamples = null;
+    this.cachedDstSamples = null;
+    this.cachedGpuBuffer = null;
+    this.cachedWindowKey = "";
+  }
+  /** Pure normalized progress `p` in `[0, 1]` as a function of time `t`. */
+  getProgress(t) {
+    return clamp((t - this.startTime) / Math.max(1e-4, this.endTime - this.startTime), 0, 1);
+  }
+  /** Returns true when `t` lies inside the active `[startTime, endTime]` morph window. */
+  isActiveAt(t) {
+    return t >= this.startTime && t <= this.endTime;
+  }
+  /** Zero-pop crossfade curve for source node opacity. */
+  sourceFadeOut(p) {
+    return sourceFadeOut(p);
+  }
+  /** Zero-pop crossfade curve for target node opacity. */
+  targetFadeIn(p) {
+    return targetFadeIn(p);
+  }
+  /** Zero-pop crossfade curve for particle cloud alpha. */
+  particleAlpha(p) {
+    return particleAlpha(p);
+  }
+  ensureSamples() {
+    const key = `${this.startTime.toFixed(6)}:${this.endTime.toFixed(6)}`;
+    if (this.cachedSrcSamples && this.cachedDstSamples && this.cachedWindowKey === key) {
+      return { src: this.cachedSrcSamples, dst: this.cachedDstSamples };
+    }
+    this.cachedSrcSamples = sampleNodeParticles(this.sourceNode, this.count, this.startTime, this.seed);
+    this.cachedDstSamples = sampleNodeParticles(this.targetNode, this.count, this.endTime, (this.seed ^ 2654435769) >>> 0);
+    this.cachedWindowKey = key;
+    this.cachedGpuBuffer = null;
+    return { src: this.cachedSrcSamples, dst: this.cachedDstSamples };
+  }
+  /**
+   * Pure deterministic analytical 3D particle state evaluator at normalized progress `p`.
+   * Zero mutable state: identical inputs always produce bit-for-bit identical outputs.
+   */
+  evaluateParticleAt(index, p, srcWorld, dstWorld) {
+    const idx = clamp(Math.floor(index), 0, this.count - 1);
+    const { src, dst } = this.ensureSamples();
+    const sMat = srcWorld ?? this.sourceNode.getWorldMatrix(this.startTime);
+    const dMat = dstWorld ?? this.targetNode.getWorldMatrix(this.endTime);
+    const base = idx * GPU_PARTICLE_TARGET_FLOATS;
+    const [sx, sy, sz] = mat4TransformPoint(sMat, src[base], src[base + 1], 0);
+    const [dx, dy, dz] = mat4TransformPoint(dMat, dst[base], dst[base + 1], 0);
+    const rank = (idx + 0.5) / this.count;
+    const rand = hash01(this.seed ^ 1367130551, idx);
+    const cP = clamp(p, 0, 1);
+    const [x, y, z] = evaluateMorphPosition3D(sx, sy, sz, dx, dy, dz, rank, rand, cP, this.style);
+    const eps = 1e-3;
+    let vx = 0;
+    let vy = 0;
+    let vz = 0;
+    if (cP > 0 && cP < 1) {
+      const p0 = clamp(cP - eps, 0, 1);
+      const p1 = clamp(cP + eps, 0, 1);
+      const [x0, y0, z0] = evaluateMorphPosition3D(sx, sy, sz, dx, dy, dz, rank, rand, p0, this.style);
+      const [x1, y1, z1] = evaluateMorphPosition3D(sx, sy, sz, dx, dy, dz, rank, rand, p1, this.style);
+      const invSpan = 1 / Math.max(1e-6, p1 - p0);
+      vx = (x1 - x0) * invSpan;
+      vy = (y1 - y0) * invSpan;
+      vz = (z1 - z0) * invSpan;
+    }
+    const e = quinticEase(cP);
+    let r = lerp(src[base + 4], dst[base + 4], e);
+    let g = lerp(src[base + 5], dst[base + 5], e);
+    let b = lerp(src[base + 6], dst[base + 6], e);
+    if (this.palette.length > 0) {
+      const palHex = this.palette[idx % this.palette.length];
+      const [pr, pg, pb] = parseHexRgb01(palHex);
+      r = lerp(r, pr, 0.72);
+      g = lerp(g, pg, 0.72);
+      b = lerp(b, pb, 0.72);
+    }
+    const edge = Math.max(src[base + 2], dst[base + 2]);
+    const size = lerp(1.6, 3.4, rand) * (1 + edge * 0.35);
+    return {
+      x,
+      y,
+      z,
+      vx,
+      vy,
+      vz,
+      r,
+      g,
+      b,
+      a: particleAlpha(cP),
+      size
+    };
+  }
+  /**
+   * Builds (and caches) the per-instance GPU storage buffer (`count * 16` floats = 64 bytes/particle):
+   * - `srcPos`: `(worldSrcX, worldSrcY, worldSrcZ, rank)`
+   * - `dstPos`: `(worldDstX, worldDstY, worldDstZ, baseSizePx)`
+   * - `colorSeed`: `(srcLinR, srcLinG, srcLinB, rand01)`
+   * - `misc`: `(dstLinR, dstLinG, dstLinB, edgeWeight)`
+   *
+   * Built once per morph pair and cached so per-frame GPU rendering is O(1) uniform write.
+   */
+  buildGpuInstanceBuffer(_t) {
+    const { src, dst } = this.ensureSamples();
+    if (this.cachedGpuBuffer) {
+      return this.cachedGpuBuffer;
+    }
+    const srcWorld = this.sourceNode.getWorldMatrix(this.startTime);
+    const dstWorld = this.targetNode.getWorldMatrix(this.endTime);
+    const out = new Float32Array(this.count * PARTICLE_MORPH_INSTANCE_FLOATS);
+    const parsedPalette = this.palette.map((hex) => {
+      const [r, g, b] = parseHexRgb01(hex);
+      return [srgbChannelToLinear(r), srgbChannelToLinear(g), srgbChannelToLinear(b)];
+    });
+    const hasPalette = parsedPalette.length > 0;
+    for (let i = 0; i < this.count; i++) {
+      const sb = i * GPU_PARTICLE_TARGET_FLOATS;
+      const ob = i * PARTICLE_MORPH_INSTANCE_FLOATS;
+      const [sx, sy, sz] = mat4TransformPoint(srcWorld, src[sb], src[sb + 1], 0);
+      const [dx, dy, dz] = mat4TransformPoint(dstWorld, dst[sb], dst[sb + 1], 0);
+      const rank = (i + 0.5) / this.count;
+      const rand = hash01(this.seed ^ 1367130551, i);
+      const edge = clamp(Math.max(src[sb + 2], dst[sb + 2]), 0, 1);
+      const sizePx = lerp(1.6, 3.4, rand);
+      let sr = srgbChannelToLinear(src[sb + 4]);
+      let sg = srgbChannelToLinear(src[sb + 5]);
+      let sbl = srgbChannelToLinear(src[sb + 6]);
+      let dr = srgbChannelToLinear(dst[sb + 4]);
+      let dg = srgbChannelToLinear(dst[sb + 5]);
+      let dbl = srgbChannelToLinear(dst[sb + 6]);
+      if (hasPalette) {
+        const pal = parsedPalette[i % parsedPalette.length];
+        sr = lerp(sr, pal[0], 0.72);
+        sg = lerp(sg, pal[1], 0.72);
+        sbl = lerp(sbl, pal[2], 0.72);
+        dr = lerp(dr, pal[0], 0.72);
+        dg = lerp(dg, pal[1], 0.72);
+        dbl = lerp(dbl, pal[2], 0.72);
+      }
+      out[ob] = sx;
+      out[ob + 1] = sy;
+      out[ob + 2] = sz;
+      out[ob + 3] = rank;
+      out[ob + 4] = dx;
+      out[ob + 5] = dy;
+      out[ob + 6] = dz;
+      out[ob + 7] = sizePx;
+      out[ob + 8] = sr;
+      out[ob + 9] = sg;
+      out[ob + 10] = sbl;
+      out[ob + 11] = rand;
+      out[ob + 12] = dr;
+      out[ob + 13] = dg;
+      out[ob + 14] = dbl;
+      out[ob + 15] = edge;
+    }
+    this.cachedGpuBuffer = out;
+    return out;
+  }
+  /** Packs the O(1) per-frame 128-byte uniform buffer for `PARTICLE_MORPH_WGSL`. */
+  buildGpuUniformData(vpMatrix, t, viewportW, viewportH, pointScale = 1, worldOpacity, emissiveOverride) {
+    const out = new Float32Array(PARTICLE_MORPH_UNIFORM_FLOATS);
+    out.set(vpMatrix, 0);
+    const p = this.getProgress(t);
+    const effOp = worldOpacity ?? (this.opacity.isLive ? this.opacity.value : this.opacity.at(t));
+    const effEmissive = emissiveOverride ?? (this.emissive.isLive ? this.emissive.value : this.emissive.at(t));
+    const alpha = this.isActiveAt(t) ? particleAlpha(p) * clamp(effOp, 0, 1) : 0;
+    const allowPointer = !this.deterministic && this.interactive.enabled && this.pointerActive;
+    out[16] = p;
+    out[17] = alpha;
+    out[18] = MORPH_STYLE_INDEX[this.style];
+    out[19] = MORPH_SHAPE_INDEX[this.shape];
+    out[20] = Math.max(1, viewportW);
+    out[21] = Math.max(1, viewportH);
+    out[22] = Math.max(0.25, pointScale);
+    out[23] = 1 + Math.max(0, effEmissive);
+    out[24] = this.pointerX;
+    out[25] = this.pointerY;
+    out[26] = this.interactive.radius;
+    out[27] = allowPointer ? this.interactive.strength : 0;
+    out[28] = MORPH_INTERACTIVE_MODE_INDEX[this.interactive.mode];
+    out[29] = this.deterministic ? 1 : 0;
+    out[30] = this.seed;
+    out[31] = t;
+    return out;
+  }
+  /** Deterministic Canvas 2D fallback (capped at 4,000 particles) when WebGPU is unavailable. */
+  renderSurface(ctx, width, height, t) {
+    if (!this.isActiveAt(t))
+      return;
+    const p = this.getProgress(t);
+    const alpha = particleAlpha(p) * this.opacity.at(t);
+    if (alpha <= 1e-4)
+      return;
+    const srcWorld = this.sourceNode.getWorldMatrix(this.startTime);
+    const dstWorld = this.targetNode.getWorldMatrix(this.endTime);
+    const drawCount = Math.min(this.count, CANVAS2D_FALLBACK_MAX_PARTICLES);
+    const step = this.count / drawCount;
+    const cx = width * 0.5;
+    const cy = height * 0.5;
+    ctx.save();
+    for (let k = 0; k < drawCount; k++) {
+      const idx = Math.min(this.count - 1, Math.floor(k * step));
+      const pt = this.evaluateParticleAt(idx, p, srcWorld, dstWorld);
+      const sx = cx + pt.x;
+      const sy = cy - pt.y;
+      if (sx < -24 || sx > width + 24 || sy < -24 || sy > height + 24)
+        continue;
+      const r = Math.round(clamp(pt.r, 0, 1) * 255);
+      const g = Math.round(clamp(pt.g, 0, 1) * 255);
+      const b = Math.round(clamp(pt.b, 0, 1) * 255);
+      const a = clamp(alpha, 0, 1);
+      const rad = Math.max(0.8, pt.size * 0.65);
+      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
+      if (this.shape === "square") {
+        ctx.fillRect(sx - rad, sy - rad, rad * 2, rad * 2);
+      } else if (this.shape === "ring") {
+        ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
+        ctx.lineWidth = Math.max(1, rad * 0.45);
+        ctx.beginPath();
+        ctx.arc(sx, sy, rad, 0, TAU);
+        ctx.stroke();
+      } else if (this.shape === "tri") {
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - rad * 1.2);
+        ctx.lineTo(sx + rad * 1.05, sy + rad * 0.85);
+        ctx.lineTo(sx - rad * 1.05, sy + rad * 0.85);
+        ctx.closePath();
+        ctx.fill();
+      } else if (this.shape === "spark") {
+        const speed = Math.hypot(pt.vx, pt.vy);
+        const angle = speed > 1e-3 ? Math.atan2(-pt.vy, pt.vx) : 0;
+        const len = clamp(rad * (1 + speed * 2e-3), rad, rad * 4.5);
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.rotate(angle);
+        ctx.fillRect(-len, -rad * 0.45, len * 2, rad * 0.9);
+        ctx.restore();
+      } else {
+        ctx.beginPath();
+        ctx.arc(sx, sy, rad, 0, TAU);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+  dispose() {
+    this.invalidateCache();
+  }
+};
+function findStageRoot(node) {
+  let curr = node;
+  while (curr.parent) {
+    curr = curr.parent;
+  }
+  return curr !== node ? curr : null;
+}
+function createMorphAction(source, target, opts = {}) {
+  const field = new ParticleMorphField(source, target, opts);
+  const delay = Math.max(0, opts.delay ?? 0);
+  const duration = Math.max(0.05, opts.duration ?? 1.2);
+  const action = createDeferredAction((resolvedStart) => {
+    const startTime = resolvedStart + delay;
+    const endTime = startTime + duration;
+    field.setWindow(startTime, endTime);
+    if (!field.parent) {
+      const root = findStageRoot(source) ?? findStageRoot(target);
+      if (root) {
+        root.add(field);
+      }
+    }
+    if (target.opacity.getCompiledEnd() === 0 && target.opacity.initial === 1) {
+      target.opacity.setInitial(0);
+    }
+    const fadeOutDur = duration * 0.16;
+    const fadeInStartOffset = duration * 0.84;
+    const fadeInDur = duration * 0.16;
+    const sourceFadeAction = {
+      kind: "clip",
+      prop: source.opacity,
+      from: 1,
+      to: 0,
+      delay,
+      duration: fadeOutDur,
+      ease: "easeInOutSine"
+    };
+    const targetHoldZero = {
+      kind: "clip",
+      prop: target.opacity,
+      from: 0,
+      to: 0,
+      delay,
+      duration: fadeInStartOffset,
+      ease: "linear"
+    };
+    const targetFadeInAction = {
+      kind: "clip",
+      prop: target.opacity,
+      from: 0,
+      to: 1,
+      duration: fadeInDur,
+      ease: "easeInOutSine"
+    };
+    const targetSequence = {
+      kind: "chain",
+      actions: [targetHoldZero, targetFadeInAction]
+    };
+    return {
+      kind: "all",
+      actions: [sourceFadeAction, targetSequence]
+    };
+  });
+  return { action, field };
+}
+registerMorphActionFactory((source, target, opts) => createMorphAction(source, target, opts).action);
+
+// dist/gpuStage3d.js
+var MAX_MIP_LEVELS = 6;
+var MAX_SHADOW_CASTERS = 16;
+var BUF_UNIFORM = 64;
+var BUF_STORAGE = 128;
+var BUF_COPY_DST = 8;
+var TEX_COPY_DST = 2;
+var TEX_TEXTURE_BINDING = 4;
+var TEX_RENDER_ATTACHMENT = 16;
+var MIP_CONVERT_WGSL = (
+  /* wgsl */
+  `
+struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var srcTex: texture_2d<f32>;
+
+@vertex
+fn vs_full(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+fn srgbToLin(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(x / 12.92, pow((x + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), x > vec3<f32>(0.04045));
+}
+
+@fragment
+fn fs_convert(inp: VsOut) -> @location(0) vec4<f32> {
+  let s = textureSampleLevel(srcTex, samp, inp.uv, 0.0);
+  if (s.a <= 1e-4) { return vec4<f32>(0.0); }
+  // copyExternalImageToTexture defaults to straight alpha (premultipliedAlpha: false)
+  let lin = srgbToLin(clamp(s.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
+  return vec4<f32>(lin * s.a, s.a);
+}
+
+@fragment
+fn fs_down(inp: VsOut) -> @location(0) vec4<f32> {
+  let dims = vec2<f32>(textureDimensions(srcTex, 0));
+  let t = vec2<f32>(0.5) / max(dims, vec2<f32>(1.0));
+  let c0 = textureSampleLevel(srcTex, samp, clamp(inp.uv + vec2<f32>(-t.x, -t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  let c1 = textureSampleLevel(srcTex, samp, clamp(inp.uv + vec2<f32>( t.x, -t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  let c2 = textureSampleLevel(srcTex, samp, clamp(inp.uv + vec2<f32>(-t.x,  t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  let c3 = textureSampleLevel(srcTex, samp, clamp(inp.uv + vec2<f32>( t.x,  t.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  return (c0 + c1 + c2 + c3) * 0.25;
+}
+`
+);
+var STUDIO_FLOOR_WGSL = (
+  /* wgsl */
+  `
+struct FloorUniforms {
+  vp: mat4x4<f32>,
+  // f0: (floorY, gridSpacing, fadeRadius, shadowOpacity)
+  f0: vec4<f32>,
+  // f1: (floorR, floorG, floorB, casterCount)
+  f1: vec4<f32>,
+  // f2: (gridR, gridG, gridB, bgR)
+  f2: vec4<f32>,
+  // f3: (bgG, bgB, camX, camZ)
+  f3: vec4<f32>,
+  // 16 casters x 2 vec4s: [2*i] = (cx, elevation, cz, halfW), [2*i+1] = (halfD, opacity, 0, 0)
+  casters: array<vec4<f32>, 32>,
+};
+
+@group(0) @binding(0) var<uniform> u: FloorUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) worldPos: vec3<f32>,
+};
+
+@vertex
+fn vs_floor(@builtin(vertex_index) vid: u32) -> VsOut {
+  let extent = max(2400.0, u.f0.z * 2.2);
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0)
+  );
+  let c = corners[vid];
+  let wp = vec3<f32>(u.f3.z + c.x * extent, u.f0.x, u.f3.w + c.y * extent);
+  var out: VsOut;
+  out.pos = u.vp * vec4<f32>(wp, 1.0);
+  out.worldPos = wp;
+  return out;
+}
+
+@fragment
+fn fs_floor(inp: VsOut) -> @location(0) vec4<f32> {
+  let spacing = max(16.0, u.f0.y);
+  let fadeR = max(200.0, u.f0.z);
+  let shadowOp = u.f0.w;
+  let floorCol = u.f1.rgb;
+  let count = i32(u.f1.w + 0.5);
+  let gridCol = u.f2.rgb;
+  let bgCol = vec3<f32>(u.f2.w, u.f3.x, u.f3.y);
+
+  let coord = inp.worldPos.xz / spacing;
+  let gridUv = abs(fract(coord - 0.5) - 0.5) / max(fwidth(coord), vec2<f32>(0.002));
+  let line = 1.0 - min(min(gridUv.x, gridUv.y), 1.0);
+
+  let distCam = length(inp.worldPos.xz - vec2<f32>(u.f3.z, u.f3.w));
+  let fade = 1.0 - smoothstep(fadeR * 0.35, fadeR, distCam);
+  var col = mix(floorCol, gridCol, line * 0.22 * fade);
+
+  var shadow = 0.0;
+  for (var i: i32 = 0; i < 16; i = i + 1) {
+    if (i >= count) { break; }
+    let c0 = u.casters[i * 2];
+    let c1 = u.casters[i * 2 + 1];
+    let elev = max(0.0, c0.y);
+    let halfW = max(12.0, c0.w);
+    let halfD = max(12.0, c1.x);
+    let op = c1.y;
+    let dx = abs(inp.worldPos.x - c0.x) - halfW * 0.78;
+    let dz = abs(inp.worldPos.z - c0.z) - halfD * 0.78;
+    let dBox = length(max(vec2<f32>(dx, dz), vec2<f32>(0.0)));
+    let spread = 24.0 + elev * 0.42;
+    let contact = exp(-dBox * dBox / max(100.0, spread * spread * 0.35)) * (1.0 / (1.0 + elev * 0.0055));
+    let ambient = exp(-dBox / max(32.0, spread * 1.45)) * 0.45 * (1.0 / (1.0 + elev * 0.0028));
+    shadow = max(shadow, (contact * 0.65 + ambient) * op);
+  }
+
+  col = col * (1.0 - clamp(shadow * shadowOp, 0.0, 0.65) * fade);
+  let outCol = mix(bgCol, col, fade);
+  return vec4<f32>(outCol, 1.0);
+}
+`
+);
+var STAGE3D_QUAD_WGSL = (
+  /* wgsl */
+  `
+struct QuadUniforms {
+  currMVP: mat4x4<f32>,
+  prevMVP: mat4x4<f32>,
+  modelView: mat4x4<f32>,
+  // q0: (halfW, halfH, opacity, emissiveGain)
+  q0: vec4<f32>,
+  // q1: (focusDistance, aperture, frameIndex, maxMip)
+  q1: vec4<f32>,
+  // q2: (outW, outH, texW, texH)
+  q2: vec4<f32>,
+  // q3: (nearPlane, velocityScale, 0, 0)
+  q3: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var quadTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> u: QuadUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) viewDepth: f32,
+  @location(2) velUv: vec2<f32>,
+};
+
+@vertex
+fn vs_quad(@builtin(vertex_index) vid: u32) -> VsOut {
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0,  1.0), vec2<f32>( 1.0, -1.0),
+    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0, -1.0), vec2<f32>(-1.0, -1.0)
+  );
+  let c = corners[vid];
+  let localPos = vec4<f32>(c.x * u.q0.x, c.y * u.q0.y, 0.0, 1.0);
+  let currClip = u.currMVP * localPos;
+  let prevClip = u.prevMVP * localPos;
+  let viewPos = u.modelView * localPos;
+  let vDepth = -viewPos.z;
+
+  // Screen-space velocity with smooth near-plane guard to avoid NaN/streaks on fly-throughs
+  let currNdc = currClip.xy / max(currClip.w, 1e-3);
+  let prevNdc = prevClip.xy / max(prevClip.w, 1e-3);
+  let nearFade = smoothstep(u.q3.x, u.q3.x * 4.0, vDepth);
+  let rawPx = (currNdc - prevNdc) * 0.5 * u.q2.xy * u.q3.y * nearFade;
+  let pxLen = length(rawPx);
+  let clampedPx = select(rawPx, rawPx * (96.0 / max(pxLen, 1e-4)), pxLen > 96.0);
+  // NDC is +Y up while texture UV is +V down, so negate Y for screen-space velocity
+  let velUv = vec2<f32>(clampedPx.x, -clampedPx.y) / max(u.q2.zw, vec2<f32>(1.0));
+
+  var out: VsOut;
+  out.pos = currClip;
+  out.uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+  out.viewDepth = vDepth;
+  out.velUv = velUv;
+  return out;
+}
+
+fn ignQ(px: vec2<f32>, frame: f32) -> f32 {
+  let p = px + vec2<f32>(frame * 5.588238, frame * 2.138923);
+  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+@fragment
+fn fs_quad(inp: VsOut) -> @location(0) vec4<f32> {
+  let op = u.q0.z;
+  let emGain = u.q0.w;
+  let focusDist = u.q1.x;
+  let aperture = u.q1.y;
+  let frame = u.q1.z;
+  let maxMip = u.q1.w;
+  let texSize = max(u.q2.zw, vec2<f32>(1.0));
+
+  let cocPx = clamp(abs(inp.viewDepth - focusDist) * aperture * 0.055, 0.0, 44.0);
+  let velPx = length(inp.velUv * texSize);
+  var sampleCol = vec4<f32>(0.0);
+
+  if (cocPx < 0.45 && velPx < 0.75) {
+    sampleCol = textureSampleLevel(quadTex, samp, inp.uv, 0.0);
+  } else if (velPx >= 0.75) {
+    let n = ignQ(inp.pos.xy, frame);
+    let halfTaps = select(4, 8, velPx > 8.0);
+    let invN = 1.0 / f32(halfTaps);
+    let mip = clamp(log2(max(1.0, cocPx * 0.45)), 0.0, maxMip);
+    var acc = vec4<f32>(0.0);
+    var wSum = 0.0;
+    for (var i: i32 = -halfTaps; i <= halfTaps; i = i + 1) {
+      let f = (f32(i) + (n - 0.5)) * invN;
+      let w = 1.0 - abs(f) * 0.45;
+      let suv = inp.uv - inp.velUv * f * 0.5;
+      if (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0) {
+        acc = acc + textureSampleLevel(quadTex, samp, suv, mip) * w;
+      }
+      wSum = wSum + w;
+    }
+    sampleCol = acc / max(wSum, 1e-4);
+  } else {
+    let n = ignQ(inp.pos.xy, frame);
+    let baseAngle = n * 6.2831853;
+    let mip = clamp(log2(max(1.0, cocPx * 0.28)), 0.0, maxMip);
+    let radiusUv = vec2<f32>(cocPx) / texSize;
+    var acc = vec4<f32>(0.0);
+    var wSum = 0.0;
+    for (var k: i32 = 0; k < 20; k = k + 1) {
+      let fk = f32(k);
+      let r = sqrt((fk + 0.5) / 20.0);
+      let theta = fk * 2.3999632 + baseAngle;
+      let off = vec2<f32>(cos(theta), sin(theta)) * r * radiusUv;
+      let suv = inp.uv + off;
+      if (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0) {
+        acc = acc + textureSampleLevel(quadTex, samp, suv, mip);
+      }
+      wSum = wSum + 1.0;
+    }
+    sampleCol = acc / max(wSum, 1e-4);
+  }
+
+  let a = sampleCol.a * op;
+  if (a <= 1e-4) { discard; }
+  return vec4<f32>(sampleCol.rgb * op * emGain, a);
+}
+
+fn linToSrgbQ(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(x * 12.92, 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), x > vec3<f32>(0.0031308));
+}
+
+@fragment
+fn fs_quad_srgb(inp: VsOut) -> @location(0) vec4<f32> {
+  let op = u.q0.z;
+  let sampleCol = textureSampleLevel(quadTex, samp, inp.uv, 0.0);
+  let a = sampleCol.a * op;
+  if (a <= 1e-4) { discard; }
+  let straightLin = sampleCol.rgb / max(sampleCol.a, 1e-4);
+  let srgb = linToSrgbQ(straightLin);
+  return vec4<f32>(srgb * a, a);
+}
+`
+);
+var TONEMAP_WGSL = (
+  /* wgsl */
+  `
+struct ToneUniforms {
+  // t0: (toneMapMode: 0=none, 1=agx, 2=aces; frameIndex; 0; 0)
+  t0: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var hdrTex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> u: ToneUniforms;
+
+struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+
+@vertex
+fn vs_tone(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+fn linToSrgb(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(x * 12.92, 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), x > vec3<f32>(0.0031308));
+}
+
+fn ignT(px: vec2<f32>, frame: f32) -> f32 {
+  let p = px + vec2<f32>(frame * 5.588238, frame * 2.138923);
+  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+fn toneMapHighlight(colIn: vec3<f32>, mode: f32) -> vec3<f32> {
+  let col = max(colIn, vec3<f32>(0.0));
+  let maxC = max(col.r, max(col.g, col.b));
+  if (mode < 0.5 || maxC <= 1.0) { return clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)); }
+  let excess = maxC - 1.0;
+  let normCol = col / maxC;
+  if (mode < 1.5) {
+    let agx = mat3x3<f32>(
+      vec3<f32>(0.84247906, 0.04232824, 0.04237565),
+      vec3<f32>(0.07843360, 0.87846864, 0.07843360),
+      vec3<f32>(0.07922375, 0.07916613, 0.87914297)
+    );
+    let rot = agx * col;
+    let rMax = max(rot.r, max(rot.g, rot.b));
+    let hue = mix(normCol, rot / max(rMax, 1e-5), 1.0 - exp(-excess * 0.72));
+    return clamp(mix(hue, vec3<f32>(1.0), 1.0 - exp(-excess * 0.44)), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+  let aces = mat3x3<f32>(
+    vec3<f32>(0.790, 0.070, 0.045),
+    vec3<f32>(0.155, 0.845, 0.115),
+    vec3<f32>(0.055, 0.085, 0.840)
+  );
+  let rot = aces * col;
+  let rMax = max(rot.r, max(rot.g, rot.b));
+  let hue = mix(normCol, rot / max(rMax, 1e-5), 1.0 - exp(-excess * 0.88));
+  return clamp(mix(hue, vec3<f32>(1.0), 1.0 - 1.0 / (1.0 + excess * 0.62)), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@fragment
+fn fs_tone(inp: VsOut) -> @location(0) vec4<f32> {
+  let raw = textureSampleLevel(hdrTex, samp, inp.uv, 0.0).rgb;
+  let mapped = toneMapHighlight(raw, u.t0.x);
+  let srgb = linToSrgb(mapped);
+  let dither = (ignT(inp.pos.xy, u.t0.y) - 0.5) / 255.0;
+  return vec4<f32>(clamp(srgb + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+`
+);
+var GpuStage3D = class _GpuStage3D {
+  canvas;
+  usedWebGPU;
+  width;
+  height;
+  dpr;
+  toneMap;
+  floorOpts;
+  maxTextureDim;
+  // WebGPU resources (null in Canvas 2D fallback mode)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  device = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  gpuCtx = null;
+  swapFormat = "bgra8unorm";
+  stageFormat = "rgba16float";
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  sampler = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  hdrTex = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  hdrView = null;
+  hdrW = 0;
+  hdrH = 0;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  floorPipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  floorUniformBuf = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  floorBindGroup = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  quadPipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  swapQuadPipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  morphPipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  convertPipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  downPipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  tonePipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  toneUniformBuf = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  toneBindGroup = null;
+  // Epic 3 Look post-process pipelines, uniform buffers, and bindGroups
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  lookPipelines = {};
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  lookUniformBufs = {};
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  lookBindGroups = {};
+  gpuCache = /* @__PURE__ */ new Map();
+  morphCache = /* @__PURE__ */ new Map();
+  scratchCanvas = null;
+  scratchCtx = null;
+  // Canvas 2D fallback
+  ctx2d = null;
+  cache2d = /* @__PURE__ */ new Map();
+  frameCounter = 0;
+  constructor(canvas, device, opts) {
+    this.canvas = canvas;
+    this.width = opts.width ?? (canvas.width || 1280);
+    this.height = opts.height ?? (canvas.height || 720);
+    const defaultDpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    this.dpr = clamp(opts.dpr ?? defaultDpr, 1, 4);
+    this.toneMap = opts.toneMap ?? "agx";
+    this.maxTextureDim = clamp(opts.maxTextureDim ?? 4096, 256, 4096);
+    this.floorOpts = opts.floor === true ? {} : opts.floor && typeof opts.floor === "object" ? opts.floor : null;
+    if (device) {
+      this.device = device;
+      this.initWebGPU();
+    } else {
+      this.ctx2d = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+    }
+    this.usedWebGPU = this.device !== null && this.gpuCtx !== null;
+    this.resize(this.width, this.height, this.dpr);
+  }
+  static async create(canvas, opts = {}) {
+    let device = null;
+    if (opts.preferWebGPU !== false && typeof navigator !== "undefined" && "gpu" in navigator) {
+      device = await getSharedWebGPUDevice();
+    }
+    return new _GpuStage3D(canvas, device, opts);
+  }
+  initWebGPU() {
+    const dev = this.device;
+    const navGpu = navigator.gpu;
+    this.swapFormat = navGpu?.getPreferredCanvasFormat?.() ?? "bgra8unorm";
+    this.gpuCtx = this.canvas.getContext("webgpu");
+    if (!this.gpuCtx) {
+      this.device = null;
+      this.ctx2d = this.canvas.getContext("2d");
+      return;
+    }
+    this.gpuCtx.configure({
+      device: dev,
+      format: this.swapFormat,
+      alphaMode: "opaque"
+    });
+    this.sampler = dev.createSampler({
+      magFilter: "linear",
+      minFilter: "linear",
+      mipmapFilter: "linear",
+      addressModeU: "clamp-to-edge",
+      addressModeV: "clamp-to-edge"
+    });
+    const mipMod = dev.createShaderModule({ code: MIP_CONVERT_WGSL });
+    this.convertPipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: mipMod, entryPoint: "vs_full" },
+      fragment: {
+        module: mipMod,
+        entryPoint: "fs_convert",
+        targets: [{ format: this.stageFormat }]
+      },
+      primitive: { topology: "triangle-list" }
+    });
+    this.downPipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: mipMod, entryPoint: "vs_full" },
+      fragment: {
+        module: mipMod,
+        entryPoint: "fs_down",
+        targets: [{ format: this.stageFormat }]
+      },
+      primitive: { topology: "triangle-list" }
+    });
+    const floorMod = dev.createShaderModule({ code: STUDIO_FLOOR_WGSL });
+    this.floorPipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: floorMod, entryPoint: "vs_floor" },
+      fragment: {
+        module: floorMod,
+        entryPoint: "fs_floor",
+        targets: [{ format: this.stageFormat }]
+      },
+      primitive: { topology: "triangle-list" }
+    });
+    this.floorUniformBuf = dev.createBuffer({
+      size: 640,
+      usage: BUF_UNIFORM | BUF_COPY_DST
+    });
+    this.floorBindGroup = dev.createBindGroup({
+      layout: this.floorPipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: this.floorUniformBuf } }]
+    });
+    const quadMod = dev.createShaderModule({ code: STAGE3D_QUAD_WGSL });
+    this.quadPipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: quadMod, entryPoint: "vs_quad" },
+      fragment: {
+        module: quadMod,
+        entryPoint: "fs_quad",
+        targets: [
+          {
+            format: this.stageFormat,
+            blend: {
+              color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" }
+            }
+          }
+        ]
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" }
+    });
+    this.swapQuadPipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: quadMod, entryPoint: "vs_quad" },
+      fragment: {
+        module: quadMod,
+        entryPoint: "fs_quad_srgb",
+        targets: [
+          {
+            format: this.swapFormat,
+            blend: {
+              color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" }
+            }
+          }
+        ]
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" }
+    });
+    const morphMod = dev.createShaderModule({ code: PARTICLE_MORPH_WGSL });
+    this.morphPipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: morphMod, entryPoint: "vs_morph" },
+      fragment: {
+        module: morphMod,
+        entryPoint: "fs_morph",
+        targets: [
+          {
+            format: this.stageFormat,
+            blend: {
+              color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" }
+            }
+          }
+        ]
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" }
+    });
+    const toneMod = dev.createShaderModule({ code: TONEMAP_WGSL });
+    this.tonePipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: toneMod, entryPoint: "vs_tone" },
+      fragment: {
+        module: toneMod,
+        entryPoint: "fs_tone",
+        targets: [{ format: this.swapFormat }]
+      },
+      primitive: { topology: "triangle-list" }
+    });
+    this.toneUniformBuf = dev.createBuffer({
+      size: 16,
+      usage: BUF_UNIFORM | BUF_COPY_DST
+    });
+    const lookSpecs = [
+      { kind: "spatialGlass", code: SPATIAL_GLASS_POST_WGSL, entry: "fs_spatial_glass", uniformBytes: 64 },
+      { kind: "dither", code: DITHER_POST_WGSL, entry: "fs_dither", uniformBytes: 112 },
+      { kind: "ascii", code: ASCII_POST_WGSL, entry: "fs_ascii", uniformBytes: 64 },
+      { kind: "halftone", code: HALFTONE_POST_WGSL, entry: "fs_halftone", uniformBytes: 64 },
+      { kind: "pixel", code: PIXEL_POST_WGSL, entry: "fs_pixel", uniformBytes: 64 }
+    ];
+    for (const spec of lookSpecs) {
+      const mod = dev.createShaderModule({ code: spec.code });
+      this.lookPipelines[spec.kind] = dev.createRenderPipeline({
+        layout: "auto",
+        vertex: { module: mod, entryPoint: "vs_post" },
+        fragment: {
+          module: mod,
+          entryPoint: spec.entry,
+          targets: [{ format: this.swapFormat }]
+        },
+        primitive: { topology: "triangle-list" }
+      });
+      this.lookUniformBufs[spec.kind] = dev.createBuffer({
+        size: spec.uniformBytes,
+        usage: BUF_UNIFORM | BUF_COPY_DST
+      });
+    }
+  }
+  ensureHdrTarget(w, h) {
+    if (!this.device || this.hdrW === w && this.hdrH === h && this.hdrTex)
+      return;
+    this.hdrTex?.destroy?.();
+    this.hdrTex = this.device.createTexture({
+      size: [w, h, 1],
+      format: this.stageFormat,
+      usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING
+    });
+    this.hdrView = this.hdrTex.createView();
+    this.hdrW = w;
+    this.hdrH = h;
+    this.toneBindGroup = this.device.createBindGroup({
+      layout: this.tonePipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: this.hdrView },
+        { binding: 2, resource: { buffer: this.toneUniformBuf } }
+      ]
+    });
+    for (const kind of Object.keys(this.lookPipelines)) {
+      this.lookBindGroups[kind] = this.device.createBindGroup({
+        layout: this.lookPipelines[kind].getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: this.sampler },
+          { binding: 1, resource: this.hdrView },
+          { binding: 2, resource: { buffer: this.lookUniformBufs[kind] } }
+        ]
+      });
+    }
+  }
+  resize(width, height, dpr = this.dpr) {
+    this.width = Math.max(2, Math.round(width));
+    this.height = Math.max(2, Math.round(height));
+    this.dpr = clamp(dpr, 1, 4);
+    const pw = Math.max(2, Math.round(this.width * this.dpr));
+    const ph = Math.max(2, Math.round(this.height * this.dpr));
+    if (this.canvas.width !== pw || this.canvas.height !== ph) {
+      this.canvas.width = pw;
+      this.canvas.height = ph;
+    }
+    if (this.device) {
+      this.ensureHdrTarget(pw, ph);
+    }
+  }
+  /** Prepares async node assets (e.g. `HtmlSurface`, `VideoPlate`) before deterministic export frames. */
+  async prepareFrame(stage, t) {
+    const tasks = [];
+    stage.traverse((node) => {
+      if (node.prepare) {
+        tasks.push(node.prepare(t));
+      }
+    });
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
+    }
+  }
+  /** Flattens visible renderable nodes + active GPU/2D particle morph fields, sorted back-to-front. */
+  collectRenderables(stage, t, prevT, V, useLive) {
+    const list = [];
+    const morphFields = [];
+    const near = stage.camera.near;
+    let orderIndex = 0;
+    const walk = (node, parentOpacity, parentVisible) => {
+      const vis = parentVisible && (useLive ? node.visible.value : node.visible.at(t));
+      if (!vis)
+        return;
+      const op = parentOpacity * (useLive ? node.opacity.value : node.opacity.at(t));
+      if (op <= 1e-4)
+        return;
+      if (node instanceof ParticleMorphField) {
+        if (node.isActiveAt(t)) {
+          morphFields.push({
+            field: node,
+            worldOpacity: clamp(op, 0, 1),
+            emissive: Math.max(0, useLive ? node.emissive.value : node.emissive.at(t))
+          });
+        }
+        for (const child of node.children) {
+          walk(child, op, vis);
+        }
+        return;
+      }
+      const isRenderable = Boolean(node.renderSurface || node.getTextureSource);
+      if (isRenderable) {
+        const w = useLive ? node.width.value : node.width.at(t);
+        const h = useLive ? node.height.value : node.height.at(t);
+        if (w > 0 && h > 0) {
+          const worldMatrix = useLive ? node.getWorldMatrix() : node.getWorldMatrix(t);
+          const prevWorldMatrix = useLive ? worldMatrix : node.getWorldMatrix(prevT);
+          const mv = mat4Multiply(V, worldMatrix);
+          const hw = w * 0.5;
+          const hh = h * 0.5;
+          const c0 = mat4TransformPoint(mv, -hw, hh, 0);
+          const c1 = mat4TransformPoint(mv, hw, hh, 0);
+          const c2 = mat4TransformPoint(mv, hw, -hh, 0);
+          const c3 = mat4TransformPoint(mv, -hw, -hh, 0);
+          if (c0[2] <= -near || c1[2] <= -near || c2[2] <= -near || c3[2] <= -near) {
+            const center = mat4TransformPoint(mv, 0, 0, 0);
+            list.push({
+              node,
+              worldMatrix,
+              prevWorldMatrix,
+              worldOpacity: clamp(op, 0, 1),
+              viewDepth: -center[2],
+              width: w,
+              height: h,
+              emissive: Math.max(0, useLive ? node.emissive.value : node.emissive.at(t)),
+              bloomBoost: Math.max(0, useLive ? node.bloomBoost.value : node.bloomBoost.at(t)),
+              orderIndex: orderIndex++
+            });
+          }
+        }
+      }
+      for (const child of node.children) {
+        walk(child, op, vis);
+      }
+    };
+    walk(stage.root, 1, true);
+    list.sort((a, b) => {
+      if (a.node.renderOrder !== b.node.renderOrder) {
+        return a.node.renderOrder - b.node.renderOrder;
+      }
+      if (Math.abs(b.viewDepth - a.viewDepth) > 1e-3) {
+        return b.viewDepth - a.viewDepth;
+      }
+      return a.orderIndex - b.orderIndex;
+    });
+    return { items: list, morphFields };
+  }
+  /** Renders `stage` at time `t` (or current live state when `opts.skipSeek === true`). */
+  render(stage, t, opts = {}) {
+    const useLive = opts.skipSeek === true;
+    if (!useLive) {
+      stage.seek(t);
+    }
+    const dt = opts.dt ?? 1 / Math.max(24, stage.fps);
+    const shutter = useLive ? stage.camera.shutterAngle.value : stage.camera.shutterAngle.at(t);
+    const shutterSec = clamp(shutter, 0, 360) / 360 * dt;
+    const prevT = Math.max(0, t - shutterSec);
+    const frameIndex = opts.frameIndex ?? this.frameCounter++;
+    const evalT = useLive ? void 0 : t;
+    const aspect = this.width / Math.max(1, this.height);
+    const V = stage.camera.getViewMatrix(evalT);
+    const P = stage.camera.getProjectionMatrix(aspect, evalT);
+    const VP = mat4Multiply(P, V);
+    const prevVP = useLive ? VP : stage.camera.getViewProjectionMatrix(aspect, prevT);
+    const hasGpu = Boolean(this.device && this.gpuCtx);
+    const { items, morphFields } = this.collectRenderables(stage, t, prevT, V, useLive);
+    if (!hasGpu) {
+      this.renderCanvas2DFallback(stage, items, morphFields, evalT, t);
+      return;
+    }
+    const dev = this.device;
+    const look = stage.look ?? null;
+    const lookMix = look ? clamp(evalLookProp(look.mix, t), 0, 1) : 0;
+    const isStylizedLook = look !== null && lookMix > 1e-3 && (look instanceof DitherLook || look instanceof AsciiLook || look instanceof HalftoneLook || look instanceof PixelLook);
+    let targetW = this.canvas.width;
+    let targetH = this.canvas.height;
+    if (look instanceof PixelLook && lookMix >= 0.999) {
+      const vDims = look.getVirtualDimensions(this.canvas.width, this.canvas.height);
+      targetW = vDims.width;
+      targetH = vDims.height;
+    }
+    this.ensureHdrTarget(targetW, targetH);
+    const stageItems = isStylizedLook ? items.filter((it) => it.node.stylize !== false) : items;
+    const overlayItems = isStylizedLook ? items.filter((it) => it.node.stylize === false) : [];
+    const mipJobs = [];
+    for (const item of items) {
+      const entry = this.ensureNodeGpuTexture(item, t);
+      if (entry.needsMip) {
+        mipJobs.push(entry.cache);
+      }
+    }
+    const encoder = dev.createCommandEncoder();
+    for (const cache of mipJobs) {
+      this.encodeMipChain(encoder, cache);
+    }
+    const bgHex = useLive ? stage.background.value : stage.background.at(t);
+    const [bgSr, bgSg, bgSb] = parseHexRgb01(bgHex);
+    const bgR = srgbChannelToLinear(bgSr);
+    const bgG = srgbChannelToLinear(bgSg);
+    const bgB = srgbChannelToLinear(bgSb);
+    const stagePass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: this.hdrView,
+          clearValue: { r: bgR, g: bgG, b: bgB, a: 1 },
+          loadOp: "clear",
+          storeOp: "store"
+        }
+      ]
+    });
+    if (this.floorOpts) {
+      this.encodeFloor(stagePass, stage, stageItems, VP, [bgR, bgG, bgB], evalT);
+    }
+    const focusDist = stage.camera.getEffectiveFocusDistance(evalT);
+    const aperture = useLive ? stage.camera.aperture.value : stage.camera.aperture.at(t);
+    const velScale = shutterSec > 0 && !useLive ? 1 : 0;
+    stagePass.setPipeline(this.quadPipeline);
+    for (const item of stageItems) {
+      const cache = this.gpuCache.get(item.node.id);
+      if (!cache)
+        continue;
+      this.writeQuadUniforms(cache, item, VP, prevVP, V, focusDist, aperture, frameIndex, targetW, targetH, stage.camera.near, velScale);
+      stagePass.setBindGroup(0, cache.quadBindGroup);
+      stagePass.draw(6);
+    }
+    if (morphFields.length > 0 && this.morphPipeline) {
+      stagePass.setPipeline(this.morphPipeline);
+      for (const mf of morphFields) {
+        this.encodeParticleMorph(stagePass, mf, VP, t, targetW, targetH);
+      }
+    }
+    stagePass.end();
+    const swapView = this.gpuCtx.getCurrentTexture().createView();
+    const outPass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: swapView,
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          loadOp: "clear",
+          storeOp: "store"
+        }
+      ]
+    });
+    if (look instanceof SpatialGlassLook && lookMix > 1e-3) {
+      const uBuf = packSpatialGlassUniforms(look, t, frameIndex, this.toneMap);
+      dev.queue.writeBuffer(this.lookUniformBufs.spatialGlass, 0, uBuf);
+      outPass.setPipeline(this.lookPipelines.spatialGlass);
+      outPass.setBindGroup(0, this.lookBindGroups.spatialGlass);
+    } else if (look instanceof DitherLook && lookMix > 1e-3) {
+      const uBuf = packDitherUniforms(look, this.canvas.width, this.canvas.height, t, frameIndex);
+      dev.queue.writeBuffer(this.lookUniformBufs.dither, 0, uBuf);
+      outPass.setPipeline(this.lookPipelines.dither);
+      outPass.setBindGroup(0, this.lookBindGroups.dither);
+    } else if (look instanceof AsciiLook && lookMix > 1e-3) {
+      const uBuf = packAsciiUniforms(look, this.canvas.width, this.canvas.height, t, frameIndex);
+      dev.queue.writeBuffer(this.lookUniformBufs.ascii, 0, uBuf);
+      outPass.setPipeline(this.lookPipelines.ascii);
+      outPass.setBindGroup(0, this.lookBindGroups.ascii);
+    } else if (look instanceof HalftoneLook && lookMix > 1e-3) {
+      const uBuf = packHalftoneUniforms(look, this.canvas.width, this.canvas.height, t, frameIndex);
+      dev.queue.writeBuffer(this.lookUniformBufs.halftone, 0, uBuf);
+      outPass.setPipeline(this.lookPipelines.halftone);
+      outPass.setBindGroup(0, this.lookBindGroups.halftone);
+    } else if (look instanceof PixelLook && lookMix > 1e-3) {
+      const uBuf = packPixelUniforms(look, this.canvas.width, this.canvas.height, t, frameIndex);
+      dev.queue.writeBuffer(this.lookUniformBufs.pixel, 0, uBuf);
+      outPass.setPipeline(this.lookPipelines.pixel);
+      outPass.setBindGroup(0, this.lookBindGroups.pixel);
+    } else {
+      const toneMode = this.toneMap === "agx" ? 1 : this.toneMap === "aces" ? 2 : 0;
+      dev.queue.writeBuffer(this.toneUniformBuf, 0, new Float32Array([toneMode, frameIndex, 0, 0]));
+      outPass.setPipeline(this.tonePipeline);
+      outPass.setBindGroup(0, this.toneBindGroup);
+    }
+    outPass.draw(3);
+    if (overlayItems.length > 0 && this.swapQuadPipeline) {
+      outPass.setPipeline(this.swapQuadPipeline);
+      for (const item of overlayItems) {
+        const cache = this.gpuCache.get(item.node.id);
+        if (!cache)
+          continue;
+        this.writeQuadUniforms(cache, item, VP, prevVP, V, focusDist, aperture, frameIndex, this.canvas.width, this.canvas.height, stage.camera.near, velScale);
+        outPass.setBindGroup(0, cache.swapQuadBindGroup);
+        outPass.draw(6);
+      }
+    }
+    outPass.end();
+    dev.queue.submit([encoder.finish()]);
+  }
+  writeQuadUniforms(cache, item, VP, prevVP, V, focusDist, aperture, frameIndex, outW, outH, near, velScale) {
+    const currMVP = mat4Multiply(VP, item.worldMatrix);
+    const prevMVP = mat4Multiply(prevVP, item.prevWorldMatrix);
+    const modelView = mat4Multiply(V, item.worldMatrix);
+    const glassBoost = item.node.glass?.enabled ? (item.node.glass.rimSpecular ?? 0.35) * 0.2 : 0;
+    const emissiveGain = 1 + item.emissive + item.bloomBoost * 0.85 + glassBoost;
+    const uData = new Float32Array(64);
+    uData.set(currMVP, 0);
+    uData.set(prevMVP, 16);
+    uData.set(modelView, 32);
+    uData[48] = item.width * 0.5;
+    uData[49] = item.height * 0.5;
+    uData[50] = item.worldOpacity;
+    uData[51] = emissiveGain;
+    uData[52] = focusDist;
+    uData[53] = aperture;
+    uData[54] = frameIndex;
+    uData[55] = Math.max(0, cache.mipLevels - 1);
+    uData[56] = outW;
+    uData[57] = outH;
+    uData[58] = cache.texW;
+    uData[59] = cache.texH;
+    uData[60] = Math.max(0.1, near);
+    uData[61] = velScale;
+    this.device.queue.writeBuffer(cache.uniformBuf, 0, uData);
+  }
+  encodeParticleMorph(pass, mf, VP, t, stageW, stageH) {
+    const dev = this.device;
+    const { field, worldOpacity, emissive } = mf;
+    const cpuData = field.buildGpuInstanceBuffer(t);
+    let entry = this.morphCache.get(field.id);
+    if (!entry || entry.bufferRef !== cpuData || entry.count !== field.count) {
+      entry?.storageBuf?.destroy?.();
+      const storageBuf = dev.createBuffer({
+        size: cpuData.byteLength,
+        usage: BUF_STORAGE | BUF_COPY_DST
+      });
+      dev.queue.writeBuffer(storageBuf, 0, cpuData);
+      const uniformBuf = entry?.uniformBuf ?? dev.createBuffer({
+        size: PARTICLE_MORPH_UNIFORM_BYTES,
+        usage: BUF_UNIFORM | BUF_COPY_DST
+      });
+      const bindGroup = dev.createBindGroup({
+        layout: this.morphPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: uniformBuf } },
+          { binding: 1, resource: { buffer: storageBuf } }
+        ]
+      });
+      entry = { count: field.count, bufferRef: cpuData, storageBuf, uniformBuf, bindGroup };
+      this.morphCache.set(field.id, entry);
+    }
+    const pointScale = clamp(stageH / 720, 0.4, 3);
+    const uData = field.buildGpuUniformData(VP, t, stageW, stageH, pointScale, worldOpacity, emissive);
+    dev.queue.writeBuffer(entry.uniformBuf, 0, uData);
+    pass.setBindGroup(0, entry.bindGroup);
+    pass.draw(6, entry.count);
+  }
+  ensureNodeGpuTexture(item, t) {
+    const dev = this.device;
+    const node = item.node;
+    const hash = node.getDirtyHash ? node.getDirtyHash(t) : null;
+    const directSrc = node.getTextureSource ? node.getTextureSource(t) : null;
+    let src = directSrc;
+    let texW = 0;
+    let texH = 0;
+    if (directSrc) {
+      const rawW = "videoWidth" in directSrc ? directSrc.videoWidth : "naturalWidth" in directSrc ? directSrc.naturalWidth : directSrc.width;
+      const rawH = "videoHeight" in directSrc ? directSrc.videoHeight : "naturalHeight" in directSrc ? directSrc.naturalHeight : directSrc.height;
+      if (rawW <= 0 || rawH <= 0) {
+        src = null;
+      } else {
+        texW = rawW;
+        texH = rawH;
+      }
+    }
+    if (!src) {
+      const nodeDpr = clamp(node.dpr || 2, 1, 4);
+      texW = clamp(Math.round(item.width * nodeDpr), 2, this.maxTextureDim);
+      texH = clamp(Math.round(item.height * nodeDpr), 2, this.maxTextureDim);
+    }
+    texW = Math.max(2, texW);
+    texH = Math.max(2, texH);
+    let cache = this.gpuCache.get(node.id);
+    if (cache && hash !== null && cache.hash === hash && cache.texW === texW && cache.texH === texH) {
+      return { cache, needsMip: false };
+    }
+    if (!src && node.renderSurface) {
+      if (!this.scratchCanvas) {
+        this.scratchCanvas = document.createElement("canvas");
+        this.scratchCtx = this.scratchCanvas.getContext("2d");
+      }
+      if (this.scratchCanvas && this.scratchCtx) {
+        if (this.scratchCanvas.width !== texW || this.scratchCanvas.height !== texH) {
+          this.scratchCanvas.width = texW;
+          this.scratchCanvas.height = texH;
+        }
+        const sctx = this.scratchCtx;
+        sctx.save();
+        sctx.setTransform(1, 0, 0, 1, 0, 0);
+        sctx.clearRect(0, 0, texW, texH);
+        sctx.scale(texW / item.width, texH / item.height);
+        node.renderSurface(sctx, item.width, item.height, t);
+        sctx.restore();
+        src = this.scratchCanvas;
+      }
+    }
+    const effectiveHash = src ? hash : null;
+    const mipLevels = Math.min(MAX_MIP_LEVELS, Math.max(1, Math.floor(Math.log2(Math.max(texW, texH))) + 1));
+    if (!cache || cache.texW !== texW || cache.texH !== texH) {
+      cache?.rgbaTex?.destroy?.();
+      cache?.mipTex?.destroy?.();
+      const rgbaTex = dev.createTexture({
+        size: [texW, texH, 1],
+        format: "rgba8unorm",
+        usage: TEX_TEXTURE_BINDING | TEX_COPY_DST | TEX_RENDER_ATTACHMENT
+      });
+      const mipTex = dev.createTexture({
+        size: [texW, texH, 1],
+        mipLevelCount: mipLevels,
+        format: this.stageFormat,
+        usage: TEX_TEXTURE_BINDING | TEX_RENDER_ATTACHMENT
+      });
+      const uniformBuf = cache?.uniformBuf ?? dev.createBuffer({ size: 256, usage: BUF_UNIFORM | BUF_COPY_DST });
+      const mipView = mipTex.createView();
+      const quadBindGroup = dev.createBindGroup({
+        layout: this.quadPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: this.sampler },
+          { binding: 1, resource: mipView },
+          { binding: 2, resource: { buffer: uniformBuf } }
+        ]
+      });
+      const swapQuadBindGroup = dev.createBindGroup({
+        layout: this.swapQuadPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: this.sampler },
+          { binding: 1, resource: mipView },
+          { binding: 2, resource: { buffer: uniformBuf } }
+        ]
+      });
+      cache = {
+        hash: effectiveHash,
+        texW,
+        texH,
+        mipLevels,
+        rgbaTex,
+        mipTex,
+        uniformBuf,
+        quadBindGroup,
+        swapQuadBindGroup
+      };
+      this.gpuCache.set(node.id, cache);
+    } else {
+      cache.hash = effectiveHash;
+    }
+    if (!src) {
+      return { cache, needsMip: false };
+    }
+    dev.queue.copyExternalImageToTexture({ source: src }, { texture: cache.rgbaTex }, [texW, texH]);
+    return { cache, needsMip: true };
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  encodeMipChain(encoder, cache) {
+    const dev = this.device;
+    const bg0 = dev.createBindGroup({
+      layout: this.convertPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: this.sampler },
+        { binding: 1, resource: cache.rgbaTex.createView() }
+      ]
+    });
+    const p0 = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: cache.mipTex.createView({ baseMipLevel: 0, mipLevelCount: 1 }),
+          clearValue: { r: 0, g: 0, b: 0, a: 0 },
+          loadOp: "clear",
+          storeOp: "store"
+        }
+      ]
+    });
+    p0.setPipeline(this.convertPipeline);
+    p0.setBindGroup(0, bg0);
+    p0.draw(3);
+    p0.end();
+    for (let lvl = 1; lvl < cache.mipLevels; lvl++) {
+      const bg = dev.createBindGroup({
+        layout: this.downPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: this.sampler },
+          { binding: 1, resource: cache.mipTex.createView({ baseMipLevel: lvl - 1, mipLevelCount: 1 }) }
+        ]
+      });
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: cache.mipTex.createView({ baseMipLevel: lvl, mipLevelCount: 1 }),
+            clearValue: { r: 0, g: 0, b: 0, a: 0 },
+            loadOp: "clear",
+            storeOp: "store"
+          }
+        ]
+      });
+      pass.setPipeline(this.downPipeline);
+      pass.setBindGroup(0, bg);
+      pass.draw(3);
+      pass.end();
+    }
+  }
+  encodeFloor(pass, stage, items, VP, bgLin, evalT) {
+    const f = this.floorOpts;
+    const floorY = f.y ?? -320;
+    const isLightBg = bgLin[0] * 0.2126 + bgLin[1] * 0.7152 + bgLin[2] * 0.0722 > 0.35;
+    const [fr, fg, fb] = f.color ? parseHexRgb01(f.color).map(srgbChannelToLinear) : bgLin;
+    const [gr, gg, gb] = parseHexRgb01(f.gridColor ?? (isLightBg ? "#CBD5E1" : "#27272A")).map(srgbChannelToLinear);
+    const camPos = evalT !== void 0 ? stage.camera.position.at(evalT) : stage.camera.position.value;
+    const data = new Float32Array(160);
+    data.set(VP, 0);
+    data[16] = floorY;
+    data[17] = f.gridSpacing ?? 120;
+    data[18] = f.fadeRadius ?? 2400;
+    data[19] = f.shadowOpacity ?? 0.34;
+    data[20] = fr;
+    data[21] = fg;
+    data[22] = fb;
+    let casterCount = 0;
+    for (const item of items) {
+      if (!item.node.castShadow || casterCount >= MAX_SHADOW_CASTERS)
+        continue;
+      const m = item.worldMatrix;
+      const cx = m[12];
+      const cy = m[13];
+      const cz = m[14];
+      const elev = cy - item.height * 0.5 - floorY;
+      const off = 32 + casterCount * 8;
+      data[off] = cx;
+      data[off + 1] = Math.max(0, elev);
+      data[off + 2] = cz;
+      data[off + 3] = item.width * 0.5;
+      data[off + 4] = Math.max(40, item.height * 0.25);
+      data[off + 5] = item.worldOpacity;
+      casterCount++;
+    }
+    data[23] = casterCount;
+    data[24] = gr;
+    data[25] = gg;
+    data[26] = gb;
+    data[27] = bgLin[0];
+    data[28] = bgLin[1];
+    data[29] = bgLin[2];
+    data[30] = camPos[0];
+    data[31] = camPos[2];
+    this.device.queue.writeBuffer(this.floorUniformBuf, 0, data);
+    pass.setPipeline(this.floorPipeline);
+    pass.setBindGroup(0, this.floorBindGroup);
+    pass.draw(6);
+  }
+  renderCanvas2DFallback(stage, items, morphFields, evalT, t) {
+    const ctx = this.ctx2d;
+    if (!ctx)
+      return;
+    const cw = this.canvas.width;
+    const ch = this.canvas.height;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = evalT !== void 0 ? stage.background.at(evalT) : stage.background.value;
+    ctx.fillRect(0, 0, cw, ch);
+    for (const item of items) {
+      const m = item.worldMatrix;
+      const center = stage.camera.projectPoint([m[12], m[13], m[14]], cw, ch, evalT);
+      if (!center.visible)
+        continue;
+      const rightPt = stage.camera.projectPoint([m[12] + m[0] * item.width * 0.5, m[13] + m[1] * item.width * 0.5, m[14] + m[2] * item.width * 0.5], cw, ch, evalT);
+      const upPt = stage.camera.projectPoint([m[12] + m[4] * item.height * 0.5, m[13] + m[5] * item.height * 0.5, m[14] + m[6] * item.height * 0.5], cw, ch, evalT);
+      const drawW = Math.max(2, Math.hypot(rightPt.x - center.x, rightPt.y - center.y) * 2);
+      const drawH = Math.max(2, Math.hypot(upPt.x - center.x, upPt.y - center.y) * 2);
+      const hash = item.node.getDirtyHash ? item.node.getDirtyHash(t) : null;
+      const directSrc = item.node.getTextureSource ? item.node.getTextureSource(t) : null;
+      let drawSource = directSrc;
+      if (!drawSource && item.node.renderSurface) {
+        let entry = this.cache2d.get(item.node.id);
+        const targetW = Math.max(2, Math.round(item.width));
+        const targetH = Math.max(2, Math.round(item.height));
+        const needDraw = !entry || hash === null || entry.hash !== hash || entry.canvas.width !== targetW || entry.canvas.height !== targetH;
+        if (!entry && typeof document !== "undefined") {
+          const c = document.createElement("canvas");
+          c.width = targetW;
+          c.height = targetH;
+          const c2 = c.getContext("2d");
+          if (c2) {
+            entry = { hash: null, canvas: c, ctx: c2 };
+            this.cache2d.set(item.node.id, entry);
+          }
+        }
+        if (entry && needDraw) {
+          if (entry.canvas.width !== targetW || entry.canvas.height !== targetH) {
+            entry.canvas.width = targetW;
+            entry.canvas.height = targetH;
+          }
+          entry.ctx.clearRect(0, 0, entry.canvas.width, entry.canvas.height);
+          item.node.renderSurface(entry.ctx, item.width, item.height, t);
+          entry.hash = hash;
+        } else if (!entry) {
+          ctx.save();
+          ctx.globalAlpha = item.worldOpacity;
+          ctx.translate(center.x - drawW * 0.5, center.y - drawH * 0.5);
+          item.node.renderSurface(ctx, item.width, item.height, t);
+          ctx.restore();
+          continue;
+        }
+        drawSource = entry.canvas;
+      }
+      if (drawSource) {
+        ctx.save();
+        ctx.globalAlpha = item.worldOpacity;
+        ctx.drawImage(drawSource, center.x - drawW * 0.5, center.y - drawH * 0.5, drawW, drawH);
+        ctx.restore();
+      }
+    }
+    for (const mf of morphFields) {
+      ctx.save();
+      ctx.globalAlpha = mf.worldOpacity;
+      mf.field.renderSurface(ctx, cw, ch, t);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+  dispose() {
+    this.hdrTex?.destroy?.();
+    this.floorUniformBuf?.destroy?.();
+    this.toneUniformBuf?.destroy?.();
+    for (const buf of Object.values(this.lookUniformBufs)) {
+      buf?.destroy?.();
+    }
+    this.lookUniformBufs = {};
+    this.lookBindGroups = {};
+    for (const c of this.gpuCache.values()) {
+      c.rgbaTex?.destroy?.();
+      c.mipTex?.destroy?.();
+      c.uniformBuf?.destroy?.();
+    }
+    this.gpuCache.clear();
+    for (const m of this.morphCache.values()) {
+      m.storageBuf?.destroy?.();
+      m.uniformBuf?.destroy?.();
+    }
+    this.morphCache.clear();
+    this.cache2d.clear();
+  }
+};
+
+// dist/nodes/videoPlate.js
+function isVideoElement(src) {
+  return typeof src === "object" && src !== null && "readyState" in src && "currentTime" in src && "videoWidth" in src;
+}
+function isFrameProvider(src) {
+  return typeof src === "object" && src !== null && "frameAt" in src && typeof src.frameAt === "function";
+}
+function isImageBitmapLike(src) {
+  if (typeof ImageBitmap !== "undefined" && src instanceof ImageBitmap) {
+    return true;
+  }
+  return typeof src === "object" && src !== null && "close" in src && typeof src.close === "function" && "width" in src && "height" in src;
+}
+function traceRoundedRect(ctx, x, y, w, h, r) {
+  const rad = clamp(r, 0, Math.min(w, h) * 0.5);
+  ctx.beginPath();
+  if (rad <= 0) {
+    ctx.rect(x, y, w, h);
+    return;
+  }
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+function inferDimensions(src) {
+  if (isVideoElement(src)) {
+    return [src.videoWidth || 960, src.videoHeight || 540];
+  }
+  if (typeof src === "object" && src !== null && "width" in src && "height" in src) {
+    return [src.width || 960, src.height || 540];
+  }
+  return [960, 540];
+}
+var VideoPlate = class extends Node3D {
+  type = "videoPlate";
+  source;
+  trimStart;
+  playbackRate;
+  loop;
+  radius;
+  borderColor;
+  borderWidth;
+  constructor(opts) {
+    const [inferredW, inferredH] = inferDimensions(opts.source);
+    super({
+      ...opts,
+      width: opts.width ?? inferredW,
+      height: opts.height ?? inferredH,
+      castShadow: opts.castShadow ?? true
+    });
+    this.source = opts.source;
+    this.trimStart = opts.trimStart ?? 0;
+    this.playbackRate = opts.playbackRate ?? 1;
+    this.loop = opts.loop ?? true;
+    this.radius = Math.max(0, opts.radius ?? 16);
+    this.borderColor = opts.borderColor ?? "rgba(24, 24, 27, 0.14)";
+    this.borderWidth = Math.max(0, opts.borderWidth ?? 0);
+  }
+  getSourceDuration() {
+    if (isVideoElement(this.source)) {
+      return Number.isFinite(this.source.duration) && this.source.duration > 0 ? this.source.duration : 0;
+    }
+    if (isFrameProvider(this.source)) {
+      return Number.isFinite(this.source.duration) && this.source.duration > 0 ? this.source.duration : 0;
+    }
+    return 0;
+  }
+  /** Computes mapped media timestamp for scene time `t` with trim, playbackRate, and looping. */
+  getMediaTime(t) {
+    const raw = Math.max(0, this.trimStart + t * this.playbackRate);
+    const dur = this.getSourceDuration();
+    if (dur > 0) {
+      if (this.loop) {
+        return (raw % dur + dur) % dur;
+      }
+      return Math.min(raw, dur);
+    }
+    return raw;
+  }
+  resolveFrame(t) {
+    const mediaT = this.getMediaTime(t);
+    if (typeof this.source === "function") {
+      return this.source(mediaT);
+    }
+    if (isFrameProvider(this.source)) {
+      return this.source.frameAt(mediaT);
+    }
+    if (isVideoElement(this.source)) {
+      return this.source.readyState >= 2 ? this.source : null;
+    }
+    return this.source;
+  }
+  getDirtyHash(_t) {
+    return null;
+  }
+  getTextureSource(t) {
+    if (this.radius !== 0 || this.borderWidth !== 0) {
+      return null;
+    }
+    const frame = this.resolveFrame(t);
+    if (!frame)
+      return null;
+    if (isVideoElement(frame)) {
+      return frame.readyState >= 2 ? frame : null;
+    }
+    if (isImageBitmapLike(frame)) {
+      return frame;
+    }
+    return null;
+  }
+  async prepare(t) {
+    if (!isVideoElement(this.source))
+      return;
+    const video = this.source;
+    const targetTime = this.getMediaTime(t);
+    if (Math.abs(video.currentTime - targetTime) < 1e-3 && video.readyState >= 2) {
+      return;
+    }
+    await new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled)
+          return;
+        settled = true;
+        clearTimeout(timer);
+        if (typeof video.removeEventListener === "function") {
+          video.removeEventListener("seeked", done);
+        }
+        resolve();
+      };
+      const timer = setTimeout(done, 150);
+      if (typeof video.addEventListener === "function") {
+        video.addEventListener("seeked", done, { once: true });
+      }
+      try {
+        video.currentTime = targetTime;
+      } catch {
+        done();
+      }
+    });
+  }
+  renderSurface(ctx, w, h, t) {
+    const frame = this.resolveFrame(t);
+    const halfBorder = this.borderWidth * 0.5;
+    ctx.save();
+    traceRoundedRect(ctx, halfBorder, halfBorder, w - this.borderWidth, h - this.borderWidth, this.radius);
+    ctx.clip();
+    if (frame) {
+      ctx.drawImage(frame, 0, 0, w, h);
+    } else {
+      ctx.fillStyle = "#18181B";
+      ctx.fillRect(0, 0, w, h);
+    }
+    ctx.restore();
+    if (this.borderWidth > 0) {
+      ctx.save();
+      traceRoundedRect(ctx, halfBorder, halfBorder, w - this.borderWidth, h - this.borderWidth, this.radius);
+      ctx.strokeStyle = this.borderColor;
+      ctx.lineWidth = this.borderWidth;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+};
+
+// dist/nodes/window3d.js
+var FONT_STACK = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif';
+function traceRoundedRect2(ctx, x, y, w, h, r) {
+  const rad = clamp(r, 0, Math.min(w, h) * 0.5);
+  ctx.beginPath();
+  if (rad <= 0) {
+    ctx.rect(x, y, w, h);
+    return;
+  }
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+var Window3D = class extends Node3D {
+  type = "window3d";
+  title;
+  url;
+  theme;
+  chrome;
+  radius;
+  fill;
+  borderColor;
+  titleBarHeight;
+  constructor(opts = {}) {
+    super({
+      ...opts,
+      width: opts.width ?? 960,
+      height: opts.height ?? 600,
+      castShadow: opts.castShadow ?? true
+    });
+    this.title = new Prop(opts.title ?? "", "discrete");
+    this.url = opts.url ?? "";
+    this.theme = opts.theme ?? "light";
+    this.chrome = opts.chrome ?? "macos";
+    this.radius = Math.max(0, opts.radius ?? 14);
+    this.fill = opts.fill ?? (this.theme === "dark" ? "#18181B" : "#FFFFFF");
+    this.borderColor = opts.borderColor ?? (this.theme === "dark" ? "rgba(255, 255, 255, 0.14)" : "rgba(24, 24, 27, 0.12)");
+    this.titleBarHeight = opts.titleBarHeight !== void 0 ? Math.max(0, opts.titleBarHeight) : this.chrome === "minimal" ? 0 : 40;
+  }
+  /** Elevates a child card/panel off the window surface along +Z with a subtle scale lift. */
+  popOut(child, opts = {}) {
+    const z = opts.z ?? 64;
+    const scale = opts.scale ?? 1.03;
+    const tweenOpts = {
+      duration: opts.duration,
+      ease: opts.ease ?? spring.snappy,
+      delay: opts.delay
+    };
+    return createAllAction([child.z.to(z, tweenOpts), child.scale.to(scale, tweenOpts)]);
+  }
+  /** Returns an elevated child back onto the window surface (`z = 0`, `scale = 1`). */
+  popIn(child, opts = {}) {
+    const tweenOpts = {
+      duration: opts.duration,
+      ease: opts.ease ?? spring.snappy,
+      delay: opts.delay
+    };
+    return createAllAction([child.z.to(0, tweenOpts), child.scale.to(1, tweenOpts)]);
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [...super.getProps(), this.title];
+  }
+  getDirtyHash(t) {
+    const w = Math.round(this.width.at(t));
+    const h = Math.round(this.height.at(t));
+    const titleStr = this.title.at(t);
+    let shadowKey = "";
+    for (const child of this.children) {
+      if (!child.visible.at(t))
+        continue;
+      const cz = child.z.at(t);
+      if (cz <= 0.5)
+        continue;
+      const cop = child.opacity.at(t);
+      if (cop <= 0.01)
+        continue;
+      const cx = Math.round(child.x.at(t) * 2);
+      const cy = Math.round(child.y.at(t) * 2);
+      const qz = Math.round(cz * 2);
+      const qop = Math.round(cop * 100);
+      const cw = Math.round(child.width.at(t) * child.scaleX.at(t));
+      const ch = Math.round(child.height.at(t) * child.scaleY.at(t));
+      shadowKey += `|${child.id}:${cx},${cy},${qz},${qop},${cw}x${ch}`;
+    }
+    return `win:${w}x${h}:${this.theme}:${this.chrome}:${this.radius}:${this.titleBarHeight}:${this.fill}:${this.borderColor}:${titleStr}:${this.url}${shadowKey}`;
+  }
+  renderSurface(ctx, w, h, t) {
+    const isDark = this.theme === "dark";
+    const titleStr = this.title.at(t);
+    ctx.save();
+    traceRoundedRect2(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    ctx.fillStyle = this.fill;
+    ctx.fill();
+    ctx.clip();
+    if (this.chrome !== "minimal" && this.titleBarHeight > 0) {
+      const tbH = this.titleBarHeight;
+      ctx.fillStyle = isDark ? "#202024" : "#F5F5F7";
+      ctx.fillRect(0, 0, w, tbH);
+      ctx.fillStyle = isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(24, 24, 27, 0.08)";
+      ctx.fillRect(0, tbH - 1, w, 1);
+      const dotY = tbH * 0.5;
+      const dotColors = ["#FF5F56", "#FFBD2E", "#27C93F"];
+      for (let i = 0; i < 3; i++) {
+        ctx.beginPath();
+        ctx.arc(20 + i * 20, dotY, 6, 0, Math.PI * 2);
+        ctx.fillStyle = dotColors[i];
+        ctx.fill();
+      }
+      if (this.chrome === "browser") {
+        const barW = clamp(w * 0.46, 160, 480);
+        const barH = Math.min(26, tbH - 12);
+        const barX = (w - barW) * 0.5;
+        const barY = (tbH - barH) * 0.5;
+        traceRoundedRect2(ctx, barX, barY, barW, barH, 7);
+        ctx.fillStyle = isDark ? "#27272A" : "#FFFFFF";
+        ctx.fill();
+        ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.1)" : "rgba(24, 24, 27, 0.1)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        const label = this.url || titleStr;
+        if (label) {
+          ctx.fillStyle = isDark ? "#A1A1AA" : "#52525B";
+          ctx.font = `500 12px ${FONT_STACK}`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(label, w * 0.5, tbH * 0.5 + 0.5, barW - 20);
+        }
+      } else if (titleStr) {
+        ctx.fillStyle = isDark ? "#E4E4E7" : "#18181B";
+        ctx.font = `600 13px ${FONT_STACK}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(titleStr, w * 0.5, tbH * 0.5 + 0.5, w - 160);
+      }
+    }
+    for (const child of this.children) {
+      if (!child.visible.at(t))
+        continue;
+      const cz = child.z.at(t);
+      if (cz <= 0.5)
+        continue;
+      const cop = clamp(child.opacity.at(t), 0, 1);
+      if (cop <= 0.01)
+        continue;
+      const cw = Math.max(16, child.width.at(t) * Math.abs(child.scaleX.at(t)));
+      const ch = Math.max(16, child.height.at(t) * Math.abs(child.scaleY.at(t)));
+      const cx = w * 0.5 + child.x.at(t);
+      const cy = h * 0.5 - child.y.at(t);
+      const atten = 1 / (1 + cz / 120);
+      const shadowAlpha = clamp((isDark ? 0.44 : 0.24) * atten * cop, 0, 0.48);
+      const blur = clamp(8 + cz * 0.52, 4, 72);
+      const offsetY = clamp(cz * 0.26, 2, 48);
+      ctx.save();
+      ctx.shadowColor = `rgba(0, 0, 0, ${shadowAlpha.toFixed(3)})`;
+      ctx.shadowBlur = blur;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = offsetY;
+      ctx.fillStyle = `rgba(0, 0, 0, ${(shadowAlpha * 0.4).toFixed(3)})`;
+      traceRoundedRect2(ctx, cx - cw * 0.5, cy - ch * 0.5, cw, ch, Math.min(12, cw * 0.1, ch * 0.1));
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+    ctx.save();
+    traceRoundedRect2(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    ctx.strokeStyle = this.borderColor;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+};
+
+// dist/nodes/codeStream.js
+var MONO_FONT_STACK = 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace';
+var TS_KEYWORDS = /* @__PURE__ */ new Set([
+  "async",
+  "await",
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "false",
+  "finally",
+  "for",
+  "from",
+  "function",
+  "if",
+  "implements",
+  "import",
+  "in",
+  "instanceof",
+  "interface",
+  "let",
+  "new",
+  "null",
+  "of",
+  "override",
+  "private",
+  "protected",
+  "public",
+  "readonly",
+  "return",
+  "static",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "type",
+  "typeof",
+  "undefined",
+  "var",
+  "void",
+  "while",
+  "yield"
+]);
+var WGSL_KEYWORDS = /* @__PURE__ */ new Set([
+  "alias",
+  "break",
+  "case",
+  "const",
+  "continue",
+  "default",
+  "discard",
+  "else",
+  "enable",
+  "false",
+  "fn",
+  "for",
+  "if",
+  "let",
+  "loop",
+  "override",
+  "return",
+  "struct",
+  "switch",
+  "true",
+  "var",
+  "while"
+]);
+var WGSL_TYPES = /* @__PURE__ */ new Set([
+  "bool",
+  "f16",
+  "f32",
+  "i32",
+  "u32",
+  "vec2",
+  "vec3",
+  "vec4",
+  "mat2x2",
+  "mat3x3",
+  "mat4x4",
+  "array",
+  "sampler",
+  "texture_2d",
+  "texture_storage_2d"
+]);
+function fnv1a322(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+function traceRoundedRect3(ctx, x, y, w, h, r) {
+  const rad = clamp(r, 0, Math.min(w, h) * 0.5);
+  ctx.beginPath();
+  if (rad <= 0) {
+    ctx.rect(x, y, w, h);
+    return;
+  }
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+function tokenizeCodeLine(line, language) {
+  if (language === "plain" || line.length === 0) {
+    return [{ text: line, kind: "plain" }];
+  }
+  if (language === "diff") {
+    if (line.startsWith("@@"))
+      return [{ text: line, kind: "diffHunk" }];
+    if (line.startsWith("+"))
+      return [{ text: line, kind: "diffAdd" }];
+    if (line.startsWith("-"))
+      return [{ text: line, kind: "diffDel" }];
+    return [{ text: line, kind: "plain" }];
+  }
+  const tokens = [];
+  const len = line.length;
+  let i = 0;
+  while (i < len) {
+    const ch = line[i];
+    if (language === "toml" && ch === "#" || language !== "toml" && ch === "/" && line[i + 1] === "/") {
+      tokens.push({ text: line.slice(i), kind: "comment" });
+      break;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const quote = ch;
+      let j2 = i + 1;
+      while (j2 < len) {
+        if (line[j2] === "\\") {
+          j2 += 2;
+          continue;
+        }
+        if (line[j2] === quote) {
+          j2++;
+          break;
+        }
+        j2++;
+      }
+      tokens.push({ text: line.slice(i, j2), kind: "string" });
+      i = j2;
+      continue;
+    }
+    if (language === "toml" && ch === "[") {
+      const close = line.indexOf("]", i);
+      if (close !== -1) {
+        tokens.push({ text: line.slice(i, close + 1), kind: "keyword" });
+        i = close + 1;
+        continue;
+      }
+    }
+    if (/[0-9]/.test(ch) && (i === 0 || !/[A-Za-z0-9_$]/.test(line[i - 1]))) {
+      let j2 = i + 1;
+      while (j2 < len && /[0-9a-fA-FxX._]/.test(line[j2]))
+        j2++;
+      tokens.push({ text: line.slice(i, j2), kind: "number" });
+      i = j2;
+      continue;
+    }
+    if (/[A-Za-z_$@]/.test(ch)) {
+      let j2 = i + 1;
+      while (j2 < len && /[A-Za-z0-9_$]/.test(line[j2]))
+        j2++;
+      const word = line.slice(i, j2);
+      if (language === "wgsl") {
+        if (ch === "@" || WGSL_KEYWORDS.has(word)) {
+          tokens.push({ text: word, kind: "keyword" });
+        } else if (WGSL_TYPES.has(word) || /^[A-Z]/.test(word)) {
+          tokens.push({ text: word, kind: "type" });
+        } else {
+          tokens.push({ text: word, kind: "plain" });
+        }
+      } else if (language === "toml") {
+        if (word === "true" || word === "false") {
+          tokens.push({ text: word, kind: "keyword" });
+        } else {
+          tokens.push({ text: word, kind: "plain" });
+        }
+      } else {
+        if (TS_KEYWORDS.has(word)) {
+          tokens.push({ text: word, kind: "keyword" });
+        } else if (/^[A-Z][A-Za-z0-9_]*$/.test(word)) {
+          tokens.push({ text: word, kind: "type" });
+        } else {
+          tokens.push({ text: word, kind: "plain" });
+        }
+      }
+      i = j2;
+      continue;
+    }
+    let j = i + 1;
+    while (j < len && !/[A-Za-z0-9_$@"'`/#\[]/.test(line[j]))
+      j++;
+    tokens.push({ text: line.slice(i, j), kind: "plain" });
+    i = j;
+  }
+  return tokens;
+}
+function getCodePalette(theme) {
+  if (theme === "dark") {
+    return {
+      bg: "#18181B",
+      border: "rgba(255, 255, 255, 0.12)",
+      plain: "#F4F4F5",
+      lineNum: "#71717A",
+      keyword: "#C084FC",
+      string: "#34D399",
+      comment: "#71717A",
+      number: "#FBBF24",
+      type: "#60A5FA",
+      diffAdd: "#4ADE80",
+      diffAddBg: "rgba(34, 197, 94, 0.16)",
+      diffDel: "#F87171",
+      diffDelBg: "rgba(239, 68, 68, 0.16)",
+      diffHunk: "#60A5FA",
+      cursor: "#F4F4F5"
+    };
+  }
+  return {
+    bg: "#FFFFFF",
+    border: "rgba(24, 24, 27, 0.12)",
+    plain: "#18181B",
+    lineNum: "#A1A1AA",
+    keyword: "#7C3AED",
+    string: "#059669",
+    comment: "#71717A",
+    number: "#D97706",
+    type: "#2563EB",
+    diffAdd: "#15803D",
+    diffAddBg: "rgba(34, 197, 94, 0.14)",
+    diffDel: "#B91C1C",
+    diffDelBg: "rgba(239, 68, 68, 0.13)",
+    diffHunk: "#2563EB",
+    cursor: "#18181B"
+  };
+}
+var CodeStream = class extends Node3D {
+  type = "codeStream";
+  code;
+  language;
+  theme;
+  fontSize;
+  lineHeight;
+  padding;
+  lineNumbers;
+  progress;
+  visibleChars;
+  focusLines;
+  showCursor;
+  radius;
+  constructor(opts) {
+    super({
+      ...opts,
+      width: opts.width ?? 840,
+      height: opts.height ?? 520,
+      castShadow: opts.castShadow ?? true
+    });
+    this.code = opts.code;
+    this.language = opts.language ?? "ts";
+    this.theme = opts.theme ?? "light";
+    this.fontSize = opts.fontSize ?? 15;
+    this.lineHeight = opts.lineHeight ?? 1.55;
+    this.padding = opts.padding ?? 24;
+    this.lineNumbers = opts.lineNumbers ?? true;
+    this.progress = new Prop(opts.progress ?? 1, "number");
+    this.visibleChars = new Prop(opts.visibleChars ?? -1, "number");
+    this.focusLines = opts.focusLines;
+    this.showCursor = opts.showCursor ?? true;
+    this.radius = Math.max(0, opts.radius ?? 12);
+  }
+  /** Animates `progress` from `0` to `1` to type out the code block. */
+  stream(opts = {}) {
+    return this.progress.fromTo(0, 1, {
+      duration: 1.6,
+      ease: "linear",
+      ...opts
+    });
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [...super.getProps(), this.progress, this.visibleChars];
+  }
+  getVisibleCharCount(t) {
+    const vc = this.visibleChars.at(t);
+    if (vc >= 0) {
+      return clamp(Math.floor(vc), 0, this.code.length);
+    }
+    return Math.round(clamp(this.progress.at(t), 0, 1) * this.code.length);
+  }
+  isCursorVisibleAt(t, visChars) {
+    if (!this.showCursor)
+      return false;
+    if (visChars < this.code.length)
+      return true;
+    return Math.floor(Math.max(0, t) * 2) % 2 === 0;
+  }
+  getDirtyHash(t) {
+    const w = Math.round(this.width.at(t));
+    const h = Math.round(this.height.at(t));
+    const visChars = this.getVisibleCharCount(t);
+    const cursorOn = this.isCursorVisibleAt(t, visChars) ? 1 : 0;
+    const focusKey = this.focusLines?.join(",") ?? "";
+    return `code:${w}x${h}:${visChars}:${cursorOn}:${this.theme}:${this.language}:${this.fontSize}:${this.lineHeight}:${this.padding}:${this.lineNumbers ? 1 : 0}:${this.radius}:${focusKey}:${fnv1a322(this.code)}`;
+  }
+  renderSurface(ctx, w, h, t) {
+    const pal = getCodePalette(this.theme);
+    const visChars = this.getVisibleCharCount(t);
+    const visibleCode = this.code.slice(0, visChars);
+    const lines = visibleCode.split("\n");
+    const allLineCount = this.code.split("\n").length;
+    const lineStep = this.fontSize * this.lineHeight;
+    const focusSet = this.focusLines && this.focusLines.length > 0 ? new Set(this.focusLines) : null;
+    ctx.save();
+    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    ctx.fillStyle = pal.bg;
+    ctx.fill();
+    ctx.clip();
+    ctx.font = `500 ${this.fontSize}px ${MONO_FONT_STACK}`;
+    ctx.textBaseline = "top";
+    ctx.textAlign = "left";
+    const gutterDigits = String(Math.max(1, allLineCount)).length;
+    const charW = this.fontSize * 0.6;
+    const gutterW = this.lineNumbers ? gutterDigits * charW + 22 : 0;
+    const codeStartX = this.padding + gutterW;
+    let caretX = codeStartX;
+    let caretY = this.padding;
+    for (let idx = 0; idx < lines.length; idx++) {
+      const lineText = lines[idx];
+      const y = this.padding + idx * lineStep;
+      if (y > h)
+        break;
+      const lineNo = idx + 1;
+      const lineAlpha = focusSet && !focusSet.has(lineNo) ? 0.35 : 1;
+      ctx.save();
+      ctx.globalAlpha = lineAlpha;
+      if (this.language === "diff") {
+        if (lineText.startsWith("+")) {
+          ctx.fillStyle = pal.diffAddBg;
+          ctx.fillRect(0, y - 2, w, lineStep);
+        } else if (lineText.startsWith("-")) {
+          ctx.fillStyle = pal.diffDelBg;
+          ctx.fillRect(0, y - 2, w, lineStep);
+        }
+      }
+      if (this.lineNumbers) {
+        ctx.fillStyle = pal.lineNum;
+        ctx.textAlign = "right";
+        ctx.fillText(String(lineNo), this.padding + gutterDigits * charW, y);
+        ctx.textAlign = "left";
+      }
+      const tokens = tokenizeCodeLine(lineText, this.language);
+      let x = codeStartX;
+      for (const tok of tokens) {
+        ctx.fillStyle = pal[tok.kind];
+        ctx.fillText(tok.text, x, y);
+        const measured = typeof ctx.measureText === "function" ? ctx.measureText(tok.text).width : tok.text.length * charW;
+        x += measured;
+      }
+      if (idx === lines.length - 1) {
+        caretX = x;
+        caretY = y;
+      }
+      ctx.restore();
+    }
+    if (this.isCursorVisibleAt(t, visChars)) {
+      ctx.fillStyle = pal.cursor;
+      ctx.fillRect(caretX + 1, caretY + 1, Math.max(2, this.fontSize * 0.14), this.fontSize * 1.12);
+    }
+    ctx.restore();
+    ctx.save();
+    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    ctx.strokeStyle = pal.border;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+};
+var Terminal3D = class extends Node3D {
+  type = "terminal3d";
+  lines;
+  prompt;
+  theme;
+  fontSize;
+  lineHeight;
+  padding;
+  progress;
+  showCursor;
+  radius;
+  constructor(opts) {
+    super({
+      ...opts,
+      width: opts.width ?? 760,
+      height: opts.height ?? 420,
+      castShadow: opts.castShadow ?? true
+    });
+    this.lines = opts.lines;
+    this.prompt = opts.prompt ?? "$ ";
+    this.theme = opts.theme ?? "dark";
+    this.fontSize = opts.fontSize ?? 14;
+    this.lineHeight = opts.lineHeight ?? 1.55;
+    this.padding = opts.padding ?? 22;
+    this.progress = new Prop(opts.progress ?? 1, "number");
+    this.showCursor = opts.showCursor ?? true;
+    this.radius = Math.max(0, opts.radius ?? 12);
+  }
+  /** Animates `progress` from `0` to `1` to stream terminal lines. */
+  run(opts = {}) {
+    return this.progress.fromTo(0, 1, {
+      duration: 1.4,
+      ease: "linear",
+      ...opts
+    });
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [...super.getProps(), this.progress];
+  }
+  normalizedLines() {
+    return this.lines.map((line, i) => typeof line === "string" ? { text: line, kind: i === 0 ? "cmd" : "out" } : { text: line.text, kind: line.kind ?? "out" });
+  }
+  getTotalChars(norm) {
+    let total = 0;
+    for (const l of norm) {
+      total += l.text.length + 1;
+    }
+    return Math.max(0, total - (norm.length > 0 ? 1 : 0));
+  }
+  isCursorVisibleAt(t, visChars, totalChars) {
+    if (!this.showCursor)
+      return false;
+    if (visChars < totalChars)
+      return true;
+    return Math.floor(Math.max(0, t) * 2) % 2 === 0;
+  }
+  getDirtyHash(t) {
+    const w = Math.round(this.width.at(t));
+    const h = Math.round(this.height.at(t));
+    const norm = this.normalizedLines();
+    const totalChars = this.getTotalChars(norm);
+    const visChars = Math.round(clamp(this.progress.at(t), 0, 1) * totalChars);
+    const cursorOn = this.isCursorVisibleAt(t, visChars, totalChars) ? 1 : 0;
+    const contentKey = fnv1a322(norm.map((l) => `${l.kind}:${l.text}`).join("\n"));
+    return `term:${w}x${h}:${visChars}:${cursorOn}:${this.theme}:${this.prompt}:${this.fontSize}:${this.radius}:${contentKey}`;
+  }
+  renderSurface(ctx, w, h, t) {
+    const isDark = this.theme === "dark";
+    const bg = isDark ? "#18181B" : "#FFFFFF";
+    const border = isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(24, 24, 27, 0.12)";
+    const colors = isDark ? {
+      cmd: "#F4F4F5",
+      out: "#D4D4D8",
+      ok: "#4ADE80",
+      err: "#F87171",
+      dim: "#71717A"
+    } : {
+      cmd: "#18181B",
+      out: "#3F3F46",
+      ok: "#15803D",
+      err: "#B91C1C",
+      dim: "#71717A"
+    };
+    const promptColor = isDark ? "#60A5FA" : "#2563EB";
+    const norm = this.normalizedLines();
+    const totalChars = this.getTotalChars(norm);
+    const visChars = Math.round(clamp(this.progress.at(t), 0, 1) * totalChars);
+    const lineStep = this.fontSize * this.lineHeight;
+    const charW = this.fontSize * 0.6;
+    ctx.save();
+    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    ctx.fillStyle = bg;
+    ctx.fill();
+    ctx.clip();
+    ctx.font = `500 ${this.fontSize}px ${MONO_FONT_STACK}`;
+    ctx.textBaseline = "top";
+    ctx.textAlign = "left";
+    let remaining = visChars;
+    let caretX = this.padding;
+    let caretY = this.padding;
+    for (let i = 0; i < norm.length; i++) {
+      if (remaining <= 0 && i > 0)
+        break;
+      const line = norm[i];
+      const y = this.padding + i * lineStep;
+      if (y > h)
+        break;
+      let x = this.padding;
+      if (line.kind === "cmd" && this.prompt) {
+        ctx.fillStyle = promptColor;
+        ctx.fillText(this.prompt, x, y);
+        const pw = typeof ctx.measureText === "function" ? ctx.measureText(this.prompt).width : this.prompt.length * charW;
+        x += pw;
+      }
+      const slice = line.text.slice(0, Math.max(0, remaining));
+      ctx.fillStyle = colors[line.kind];
+      ctx.fillText(slice, x, y);
+      const sw = typeof ctx.measureText === "function" ? ctx.measureText(slice).width : slice.length * charW;
+      caretX = x + sw;
+      caretY = y;
+      remaining -= line.text.length + 1;
+    }
+    if (this.isCursorVisibleAt(t, visChars, totalChars)) {
+      ctx.fillStyle = isDark ? "#F4F4F5" : "#18181B";
+      ctx.fillRect(caretX + 2, caretY + 1, Math.max(2, this.fontSize * 0.52), this.fontSize * 1.1);
+    }
+    ctx.restore();
+    ctx.save();
+    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+};
+
+// dist/nodes/cursor3d.js
+var Cursor3D = class extends Node3D {
+  type = "cursor3d";
+  rippleProgress = new Prop(0, "number");
+  pressed = new Prop(0, "number");
+  color;
+  outlineColor;
+  rippleColor;
+  constructor(opts = {}) {
+    super({
+      ...opts,
+      width: opts.width ?? 64,
+      height: opts.height ?? 64,
+      renderOrder: opts.renderOrder ?? 100,
+      castShadow: opts.castShadow ?? false
+    });
+    this.color = opts.color ?? "#18181B";
+    this.outlineColor = opts.outlineColor ?? "#FFFFFF";
+    this.rippleColor = opts.rippleColor ?? "#2563EB";
+  }
+  /**
+   * Moves the cursor smoothly (default `ease: 'minimumJerk'`) to a 3D world point or `Node3D`.
+   * When targeting a `Node3D`, transforms `(offsetX, offsetY, zOffset)` through `target.getWorldMatrix(arrivalTime)`.
+   */
+  moveTo(target, opts = {}) {
+    return createDeferredAction((startTime) => {
+      const ease = opts.ease ?? "minimumJerk";
+      const duration = opts.duration ?? 0.65;
+      const delay = Math.max(0, opts.delay ?? 0);
+      const offsetX = opts.offsetX ?? 0;
+      const offsetY = opts.offsetY ?? 0;
+      const zOffset = opts.zOffset ?? 2;
+      if (target instanceof Node3D) {
+        const arrivalTime = startTime + delay + resolveEaseDuration(ease, duration);
+        const wm = target.getWorldMatrix(arrivalTime);
+        const [wx, wy, wz] = mat4TransformPoint(wm, offsetX, offsetY, zOffset);
+        return this.position.to([wx, wy, wz], { duration, ease, delay });
+      }
+      const [tx, ty, tz] = unpackVec3(target);
+      return this.position.to([tx + offsetX, ty + offsetY, tz + zOffset], {
+        duration,
+        ease,
+        delay
+      });
+    });
+  }
+  /**
+   * Optionally glides to `target`, then performs a tactile press (`pressed` 0->1->0,
+   * cursor scale 1->0.86->1, `target.scale` 1->`targetDipScale`->1) + expanding click ripple.
+   */
+  click(target, opts = {}) {
+    return createDeferredAction(() => {
+      const pressDuration = opts.pressDuration ?? 0.09;
+      const releaseDuration = opts.releaseDuration ?? 0.16;
+      const rippleDuration = opts.rippleDuration ?? 0.42;
+      const targetDipScale = opts.targetDipScale ?? 0.94;
+      const delay = Math.max(0, opts.delay ?? 0);
+      const pressActions = [
+        this.pressed.to(1, { duration: pressDuration, ease: "easeOutCubic" }),
+        this.scale.to(0.86, { duration: pressDuration, ease: "easeOutCubic" })
+      ];
+      if (target) {
+        pressActions.push(target.scale.to(targetDipScale, { duration: pressDuration, ease: spring.snappy }));
+      }
+      const releaseActions = [
+        this.pressed.to(0, { duration: releaseDuration, ease: "easeOutCubic" }),
+        this.scale.to(1, { duration: releaseDuration, ease: spring.snappy }),
+        this.rippleProgress.fromTo(0, 1, { duration: rippleDuration, ease: "easeOutCubic" })
+      ];
+      if (target) {
+        releaseActions.push(target.scale.to(1, { duration: releaseDuration, ease: spring.snappy }));
+      }
+      const sequence = [];
+      if (target) {
+        sequence.push(this.moveTo(target, {
+          offsetX: opts.offsetX,
+          offsetY: opts.offsetY,
+          zOffset: opts.zOffset,
+          duration: opts.duration,
+          delay
+        }));
+      } else if (delay > 0) {
+        sequence.push({ kind: "wait", duration: delay });
+      }
+      sequence.push({ kind: "all", actions: pressActions });
+      sequence.push({ kind: "all", actions: releaseActions });
+      return { kind: "chain", actions: sequence };
+    });
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [...super.getProps(), this.rippleProgress, this.pressed];
+  }
+  getDirtyHash(t) {
+    const w = Math.round(this.width.at(t));
+    const h = Math.round(this.height.at(t));
+    const ripple = Math.round(clamp(this.rippleProgress.at(t), 0, 1) * 100);
+    const press = Math.round(clamp(this.pressed.at(t), 0, 1) * 100);
+    return `cursor:${w}x${h}:${ripple}:${press}:${this.color}:${this.outlineColor}:${this.rippleColor}`;
+  }
+  renderSurface(ctx, w, h, t) {
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const ripple = clamp(this.rippleProgress.at(t), 0, 1);
+    const press = clamp(this.pressed.at(t), 0, 1);
+    if (ripple > 1e-3 && ripple < 0.999) {
+      const maxR = Math.min(w, h) * 0.44;
+      const radius = 3 + ripple * maxR;
+      const alpha = (1 - ripple) * 0.7;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = this.rippleColor;
+      ctx.lineWidth = Math.max(1.2, 2.8 * (1 - ripple * 0.6));
+      ctx.stroke();
+      ctx.restore();
+    }
+    const s = Math.min(w, h) / 64 * (1 - press * 0.08);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(s, s);
+    ctx.shadowColor = "rgba(0, 0, 0, 0.28)";
+    ctx.shadowBlur = 4;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, 22);
+    ctx.lineTo(5.6, 16.8);
+    ctx.lineTo(9.4, 24.4);
+    ctx.lineTo(12.8, 22.7);
+    ctx.lineTo(9.1, 15.2);
+    ctx.lineTo(16.2, 15.2);
+    ctx.closePath();
+    ctx.fillStyle = this.color;
+    ctx.fill();
+    ctx.shadowColor = "transparent";
+    ctx.strokeStyle = this.outlineColor;
+    ctx.lineWidth = 1.8;
+    ctx.lineJoin = "round";
+    ctx.stroke();
+    ctx.restore();
+  }
+};
+
+// dist/nodes/htmlSurface.js
+function fnv1a323(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+function closeBitmapSafe(asset) {
+  if (asset && typeof asset.close === "function") {
+    try {
+      asset.close();
+    } catch {
+    }
+  }
+}
+var HtmlSurface = class extends Node3D {
+  type = "htmlSurface";
+  html;
+  css;
+  maxCacheEntries;
+  rasterizer;
+  cache = /* @__PURE__ */ new Map();
+  inFlight = /* @__PURE__ */ new Map();
+  lastReady = null;
+  disposed = false;
+  constructor(opts) {
+    const safeDpr = clamp(opts.dpr ?? 2, 1, 4);
+    super({
+      ...opts,
+      width: opts.width ?? 640,
+      height: opts.height ?? 360,
+      castShadow: opts.castShadow ?? true,
+      dpr: safeDpr
+    });
+    this.html = opts.html;
+    this.css = opts.css ?? "";
+    this.maxCacheEntries = Math.max(1, Math.round(opts.maxCacheEntries ?? 16));
+    this.rasterizer = opts.rasterizer ?? ((layer, dpr) => rasterizeHtmlLayer(layer, dpr));
+  }
+  /** Evaluates HTML + CSS at time `t` and returns a deterministic FNV-1a content hash. */
+  evaluateHtml(t) {
+    const html = typeof this.html === "function" ? this.html(t) : this.html;
+    const css = typeof this.css === "function" ? this.css(t) : this.css;
+    const w = Math.max(1, Math.round(this.width.at(t)));
+    const h = Math.max(1, Math.round(this.height.at(t)));
+    const dpr = clamp(this.dpr, 1, 4);
+    const hash = `html:${w}x${h}@${dpr}:${fnv1a323(`${html}\0${css}`)}`;
+    return { html, css, hash };
+  }
+  touchCache(hash) {
+    const existing = this.cache.get(hash);
+    if (existing !== void 0) {
+      this.cache.delete(hash);
+      this.cache.set(hash, existing);
+    }
+    return existing;
+  }
+  putCache(hash, asset) {
+    if (this.disposed) {
+      closeBitmapSafe(asset);
+      return;
+    }
+    if (this.cache.has(hash)) {
+      const prev = this.cache.get(hash);
+      this.cache.delete(hash);
+      if (prev !== asset)
+        closeBitmapSafe(prev);
+    }
+    this.cache.set(hash, asset);
+    this.lastReady = asset;
+    while (this.cache.size > this.maxCacheEntries) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey === void 0)
+        break;
+      const evicted = this.cache.get(oldestKey);
+      this.cache.delete(oldestKey);
+      if (evicted === this.lastReady) {
+        this.lastReady = null;
+      }
+      closeBitmapSafe(evicted);
+    }
+  }
+  getDirtyHash(t) {
+    return this.evaluateHtml(t).hash;
+  }
+  async prepare(t) {
+    if (this.disposed)
+      return;
+    const { html, css, hash } = this.evaluateHtml(t);
+    const cached = this.touchCache(hash);
+    if (cached) {
+      this.lastReady = cached;
+      return;
+    }
+    const existingJob = this.inFlight.get(hash);
+    if (existingJob) {
+      await existingJob;
+      return;
+    }
+    const w = Math.max(1, Math.round(this.width.at(t)));
+    const h = Math.max(1, Math.round(this.height.at(t)));
+    const dpr = clamp(this.dpr, 1, 4);
+    const layer = {
+      id: this.id,
+      type: "html",
+      html,
+      css,
+      width: w,
+      height: h,
+      dpr
+    };
+    const job = (async () => {
+      try {
+        const asset = await this.rasterizer(layer, dpr);
+        this.putCache(hash, asset);
+      } finally {
+        this.inFlight.delete(hash);
+      }
+    })();
+    this.inFlight.set(hash, job);
+    await job;
+  }
+  getTextureSource(t) {
+    if (this.disposed)
+      return null;
+    const { hash } = this.evaluateHtml(t);
+    const cached = this.touchCache(hash);
+    if (cached) {
+      this.lastReady = cached;
+      return cached;
+    }
+    if (!this.inFlight.has(hash)) {
+      void this.prepare(t).catch(() => {
+      });
+    }
+    return this.lastReady;
+  }
+  dispose() {
+    this.disposed = true;
+    for (const asset of this.cache.values()) {
+      closeBitmapSafe(asset);
+    }
+    this.cache.clear();
+    this.inFlight.clear();
+    this.lastReady = null;
+  }
+};
+
 // dist/gpuParticlesEngine.js
 var WORKGROUP_SIZE = 256;
 var PARTICLE_BYTES = 64;
@@ -8336,7 +10711,7 @@ var SNAPSHOT_INTERVAL = 120;
 var BUF_COPY_SRC = 4;
 var BUF_COPY_DST2 = 8;
 var BUF_UNIFORM2 = 64;
-var BUF_STORAGE = 128;
+var BUF_STORAGE2 = 128;
 var TEX_TEXTURE_BINDING2 = 4;
 var TEX_RENDER_ATTACHMENT2 = 16;
 var STAGE_VERTEX = 1;
@@ -9417,7 +11792,7 @@ var GpuParticlesEngine = class _GpuParticlesEngine {
     const count = config.count;
     const particleBuffer = this.device.createBuffer({
       size: count * PARTICLE_BYTES,
-      usage: BUF_STORAGE | BUF_COPY_SRC | BUF_COPY_DST2
+      usage: BUF_STORAGE2 | BUF_COPY_SRC | BUF_COPY_DST2
     });
     const stepUniformRingBuffer = this.device.createBuffer({
       size: MAX_STEPS_PER_BATCH * STEP_UNIFORM_STRIDE_BYTES,
@@ -9480,7 +11855,7 @@ var GpuParticlesEngine = class _GpuParticlesEngine {
     }
     const buf = this.device.createBuffer({
       size: sampled.data.byteLength,
-      usage: BUF_STORAGE | BUF_COPY_DST2
+      usage: BUF_STORAGE2 | BUF_COPY_DST2
     });
     this.device.queue.writeBuffer(buf, 0, sampled.data);
     const entry = { key: sampled.key, buffer: buf, count: sampled.count };
@@ -9849,7 +12224,7 @@ var GpuParticlesEngine = class _GpuParticlesEngine {
 
 // dist/gpuParticlesFallback2d.js
 var FALLBACK_2D_MAX_PARTICLES = 4e3;
-var TAU = Math.PI * 2;
+var TAU2 = Math.PI * 2;
 var CPU_SNAPSHOT_INTERVAL = 120;
 var CPU_MAX_SNAPSHOTS = 8;
 var fallbackCache = /* @__PURE__ */ new Map();
@@ -9893,7 +12268,7 @@ function curlNoise2D(x, y, scale, time, seed) {
   const dPsiDx = (psiField(qx + eps, qy, seed) - psiField(qx - eps, qy, seed)) * inv2Eps;
   return [dPsiDy, -dPsiDx];
 }
-function smoothstep2(e0, e1, x) {
+function smoothstep3(e0, e1, x) {
   if (e1 <= e0)
     return x >= e1 ? 1 : 0;
   const t = clamp((x - e0) / (e1 - e0), 0, 1);
@@ -9959,12 +12334,12 @@ function initCpuState(layerId, config, layerFrom, count, sig, assets) {
     let px = 0;
     let py = 0;
     if (initNearTarget && sampled0[tb + 3] > 0.5) {
-      const ja = h2 * TAU;
+      const ja = h2 * TAU2;
       const jr = h3 * 22;
       px = sampled0[tb] + Math.cos(ja) * jr;
       py = sampled0[tb + 1] + Math.sin(ja) * jr;
     } else if (repR > 1) {
-      const ang = (i + h0) / count * TAU;
+      const ang = (i + h0) / count * TAU2;
       const rMin = repR * 1.08;
       const rMax = Math.min(w, h) * 0.48;
       const rad = rMin + Math.pow(h1, 0.78) * Math.max(32, rMax - rMin);
@@ -10003,7 +12378,7 @@ function initCpuState(layerId, config, layerFrom, count, sig, assets) {
     st.b[i] = rgb[2];
     st.a[i] = 1;
     st.seed01[i] = h0;
-    st.rot[i] = h1 * TAU;
+    st.rot[i] = h1 * TAU2;
     st.angVel[i] = (h3 - 0.5) * 2.8;
     st.shapeId[i] = shapeId;
     st.isShard[i] = isShard;
@@ -10053,7 +12428,7 @@ function stepCpuSimulation(st, layerId, config, layerFrom, step, assets) {
   const rxBound = Math.max(64, w * 0.47);
   const ryBound = Math.max(64, h * 0.47);
   const effRepR = evalT.activeInnerRadius;
-  const voidGate = 1 - smoothstep2(0.35, 0.76, springLock);
+  const voidGate = 1 - smoothstep3(0.35, 0.76, springLock);
   const kBase = config.springStiffness * evalT.springEnvelope * evalT.springStrengthScale;
   const dampScale = isTightTarget ? 1 : 0.28;
   const seed = config.seed >>> 0;
@@ -10079,7 +12454,7 @@ function stepCpuSimulation(st, layerId, config, layerFrom, step, assets) {
     const rCenter = Math.hypot(dx, dy);
     const invR = 1 / Math.max(rCenter, 1);
     if (Math.abs(config.vortex) > 0.01) {
-      const falloff = smoothstep2(12, 96, rCenter) / (1 + rCenter * 2e-3);
+      const falloff = smoothstep3(12, 96, rCenter) / (1 + rCenter * 2e-3);
       ax += -dy * invR * config.vortex * falloff * flowDamp;
       ay += dx * invR * config.vortex * falloff * flowDamp;
     }
@@ -10093,9 +12468,9 @@ function stepCpuSimulation(st, layerId, config, layerFrom, step, assets) {
     if (effRepR > 1 && config.repellerStrength > 0.1 && springLock < 0.78) {
       const outerVoid = effRepR * 1.45;
       if (rCenter < outerVoid) {
-        const push = smoothstep2(outerVoid, effRepR * 0.55, rCenter) * config.repellerStrength * voidGate;
-        const rxDir = rCenter > 0.5 ? dx * invR : Math.cos(s01 * TAU);
-        const ryDir = rCenter > 0.5 ? dy * invR : Math.sin(s01 * TAU);
+        const push = smoothstep3(outerVoid, effRepR * 0.55, rCenter) * config.repellerStrength * voidGate;
+        const rxDir = rCenter > 0.5 ? dx * invR : Math.cos(s01 * TAU2);
+        const ryDir = rCenter > 0.5 ? dy * invR : Math.sin(s01 * TAU2);
         ax += rxDir * push;
         ay += ryDir * push;
       }
@@ -10107,7 +12482,7 @@ function stepCpuSimulation(st, layerId, config, layerFrom, step, assets) {
         tx = prevData[tb] + (tx - prevData[tb]) * evalT.targetBlend;
         ty = prevData[tb + 1] + (ty - prevData[tb + 1]) * evalT.targetBlend;
       }
-      const kEff = kBase * (isTightTarget ? 1 + 1.6 * smoothstep2(0.75, 1, springLock) : isOuterDust ? 0.28 : 1);
+      const kEff = kBase * (isTightTarget ? 1 + 1.6 * smoothstep3(0.75, 1, springLock) : isOuterDust ? 0.28 : 1);
       const cSpring = 2 * Math.sqrt(Math.max(0.01, kEff)) * config.springDamping * dampScale;
       ax += (tx - px) * kEff - vx * cSpring * evalT.springEnvelope;
       ay += (ty - py) * kEff - vy * cSpring * evalT.springEnvelope;
@@ -10117,8 +12492,8 @@ function stepCpuSimulation(st, layerId, config, layerFrom, step, assets) {
       const dby = py - evalT.burstCy;
       const rb = Math.hypot(dbx, dby);
       const bRand = hash01U32((seed ^ Math.imul(i, 2654435769) ^ Math.imul(step, 2246822507)) >>> 0);
-      const rdx = rb > 1 ? dbx / rb : Math.cos(s01 * TAU);
-      const rdy = rb > 1 ? dby / rb : Math.sin(s01 * TAU);
+      const rdx = rb > 1 ? dbx / rb : Math.cos(s01 * TAU2);
+      const rdy = rb > 1 ? dby / rb : Math.sin(s01 * TAU2);
       if (evalT.burstKind === 1) {
         vx += (rdx * (0.62 + 0.76 * bRand) + cxN * 0.42) * evalT.burstImpulse;
         vy += (rdy * (0.62 + 0.76 * bRand) + cyN * 0.42) * evalT.burstImpulse;
@@ -10177,7 +12552,7 @@ function stepCpuSimulation(st, layerId, config, layerFrom, step, assets) {
     } else if (evalT.colorMode === "velocity") {
       const tv = clamp(speedSmooth / 520, 0, 1);
       const base = samplePaletteRgb(palRgb, tv);
-      const hot = smoothstep2(0.62, 1, tv) * 0.55;
+      const hot = smoothstep3(0.62, 1, tv) * 0.55;
       const mr = clamp(dt * 8, 0.02, 1);
       tr += (base[0] + (1 - base[0]) * hot - tr) * mr;
       tg += (base[1] + (0.98 - base[1]) * hot - tg) * mr;
@@ -10213,7 +12588,7 @@ function drawWireframeShape2D(ctx, shapeId, x, y, rad, rot, strokeRatio, colorCs
   if (shapeId === 3) {
     const r = rad * 0.85;
     for (let k = 0; k < 3; k++) {
-      const a = -Math.PI / 2 + k * TAU / 3;
+      const a = -Math.PI / 2 + k * TAU2 / 3;
       const px = Math.cos(a) * r;
       const py = Math.sin(a) * r;
       if (k === 0)
@@ -10233,7 +12608,7 @@ function drawWireframeShape2D(ctx, shapeId, x, y, rad, rot, strokeRatio, colorCs
     ctx.lineTo(-s, 0);
     ctx.closePath();
   } else if (shapeId === 6) {
-    ctx.arc(0, 0, rad * 0.72, 0, TAU);
+    ctx.arc(0, 0, rad * 0.72, 0, TAU2);
   } else {
     const s = rad * 0.75;
     ctx.moveTo(-s, 0);
@@ -10337,7 +12712,7 @@ function renderGpuParticlesFallback2D(ctx, layer, tSec, sceneW, sceneH, assets) 
     } else {
       ctx.fillStyle = css;
       ctx.beginPath();
-      ctx.arc(px, py, Math.max(0.8, rad * (shapeId === 2 ? 1.35 : 0.95)), 0, TAU);
+      ctx.arc(px, py, Math.max(0.8, rad * (shapeId === 2 ? 1.35 : 0.95)), 0, TAU2);
       ctx.fill();
     }
   }
@@ -10809,10 +13184,10 @@ var FLOATS_PER_INSTANCE = 12;
 var BYTES_PER_INSTANCE = FLOATS_PER_INSTANCE * 4;
 var UNIFORM_FLOATS2 = 20;
 var UNIFORM_BYTES = UNIFORM_FLOATS2 * 4;
-var BUF_STORAGE2 = 128;
+var BUF_STORAGE3 = 128;
 var BUF_UNIFORM3 = 64;
 var BUF_COPY_DST3 = 8;
-function smoothstep3(edge0, edge1, x) {
+function smoothstep4(edge0, edge1, x) {
   const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
 }
@@ -11222,7 +13597,7 @@ var GpuFieldEngine = class {
       });
       const instanceBuffer = this.device.createBuffer({
         size: cap * BYTES_PER_INSTANCE,
-        usage: BUF_STORAGE2 | BUF_COPY_DST3
+        usage: BUF_STORAGE3 | BUF_COPY_DST3
       });
       const bindGroup = this.device.createBindGroup({
         layout: this.bindGroupLayout,
@@ -11256,7 +13631,7 @@ var GpuFieldEngine = class {
       }
       slot.instanceBuffer = this.device.createBuffer({
         size: cap * BYTES_PER_INSTANCE,
-        usage: BUF_STORAGE2 | BUF_COPY_DST3
+        usage: BUF_STORAGE3 | BUF_COPY_DST3
       });
       slot.instanceCapacity = cap;
       slot.staging = new Float32Array(cap * FLOATS_PER_INSTANCE);
@@ -11386,7 +13761,7 @@ var GpuFieldEngine = class {
         const rawU = (s / colCount + colPhase) % 1;
         const sliceU = rawU < 0 ? rawU + 1 : rawU;
         const tCol = sliceU * 2 - 1;
-        const wrapFade = 1 - smoothstep3(0.92, 1, Math.abs(tCol));
+        const wrapFade = 1 - smoothstep4(0.92, 1, Math.abs(tCol));
         if (wrapFade <= 0.01)
           continue;
         const ux = Math.sin(tCol * Math.PI * 0.465);
@@ -11410,7 +13785,7 @@ var GpuFieldEngine = class {
         const isPillCol = pillWave > 0.64;
         const frontCutY = -0.21 + 0.17 * Math.sin(ux * 2.8 + localT * speed * 1.7 + phase) + 0.09 * Math.cos(ux * 4.6 - localT * speed * 1.25 + seed * 0.37) + 0.11 * ux * Math.cos(localT * speed * 0.48 + 0.4) + (merEnergy - 0.5) * 0.12;
         const lowerBowlStart = clamp(frontCutY + 0.42 + cavityLevel * 0.56, 0.3, 0.76);
-        const sideLimb = smoothstep3(0.75, 0.96, Math.abs(ux));
+        const sideLimb = smoothstep4(0.75, 0.96, Math.abs(ux));
         for (const side of [-1, 1]) {
           const isBack = side < 0;
           const steps = isBack ? backSteps : frontSteps;
@@ -11442,20 +13817,20 @@ var GpuFieldEngine = class {
             const zNorm = clamp(z2 / (radius * 1.08), -1, 1);
             const depth01 = (zNorm + 1) * 0.5;
             const ny = clamp(y3 / (radius * 1.02), -1, 1);
-            const upperBand = 1 - smoothstep3(frontCutY - 0.05, frontCutY + 0.07, ny);
-            const lowerBowl = smoothstep3(lowerBowlStart - 0.12, lowerBowlStart + 0.26, ny);
-            const rimArc = sideLimb * (1 - smoothstep3(0.68, 0.94, ny)) * smoothstep3(-0.72, -0.35, ny);
+            const upperBand = 1 - smoothstep4(frontCutY - 0.05, frontCutY + 0.07, ny);
+            const lowerBowl = smoothstep4(lowerBowlStart - 0.12, lowerBowlStart + 0.26, ny);
+            const rimArc = sideLimb * (1 - smoothstep4(0.68, 0.94, ny)) * smoothstep4(-0.72, -0.35, ny);
             let alpha = 0;
             let crest = 0;
             if (!isBack) {
               const cavityMask = cavityLevel > 0.04 ? Math.max(upperBand, rimArc * 0.96) : 1;
-              crest = upperBand * smoothstep3(-0.08, 0.32, zNorm);
+              crest = upperBand * smoothstep4(-0.08, 0.32, zNorm);
               const archAlpha = upperBand * (0.9 + 0.1 * merEnergy) * (0.78 + 0.22 * depth01);
               const rimAlpha = rimArc * (0.8 + 0.18 * merEnergy);
               alpha = clamp(Math.max(archAlpha, rimAlpha) * lerp(1, cavityMask, clamp(cavityLevel * 2.5, 0, 1)) * wrapFade, 0, 0.99);
             } else {
-              const bowlAlpha = lowerBowl * (0.24 + 0.34 * sideLimb + 0.12 * merEnergy) * (1 - smoothstep3(0.92, 1.04, ny));
-              const backSideAlpha = sideLimb * smoothstep3(-0.1, 0.72, ny) * 0.32;
+              const bowlAlpha = lowerBowl * (0.24 + 0.34 * sideLimb + 0.12 * merEnergy) * (1 - smoothstep4(0.92, 1.04, ny));
+              const backSideAlpha = sideLimb * smoothstep4(-0.1, 0.72, ny) * 0.32;
               alpha = clamp(Math.max(bowlAlpha, backSideAlpha) * wrapFade, 0, 0.52);
             }
             const dotR = baseDotR * proj * lerp(0.72, 1.18, depth01) * (0.86 + 0.22 * crest + 0.12 * merEnergy);
@@ -13108,7 +15483,7 @@ var GpuLayerEngine = class {
 };
 
 // dist/primitives.js
-function smoothstep4(edge0, edge1, x) {
+function smoothstep5(edge0, edge1, x) {
   const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
 }
@@ -13820,7 +16195,7 @@ function drawField(ctx, layer, t) {
       const rawU = (s / colCount + colPhase) % 1;
       const sliceU = rawU < 0 ? rawU + 1 : rawU;
       const tCol = sliceU * 2 - 1;
-      const wrapFade = 1 - smoothstep4(0.92, 1, Math.abs(tCol));
+      const wrapFade = 1 - smoothstep5(0.92, 1, Math.abs(tCol));
       if (wrapFade <= 0.01)
         continue;
       const ux = Math.sin(tCol * Math.PI * 0.465);
@@ -13844,7 +16219,7 @@ function drawField(ctx, layer, t) {
       const isPillCol = pillWave > 0.64;
       const frontCutY = -0.21 + 0.17 * Math.sin(ux * 2.8 + localT * speed * 1.7 + phase) + 0.09 * Math.cos(ux * 4.6 - localT * speed * 1.25 + seed * 0.37) + 0.11 * ux * Math.cos(localT * speed * 0.48 + 0.4) + (merEnergy - 0.5) * 0.12;
       const lowerBowlStart = clamp(frontCutY + 0.42 + cavityLevel * 0.56, 0.3, 0.76);
-      const sideLimb = smoothstep4(0.75, 0.96, Math.abs(ux));
+      const sideLimb = smoothstep5(0.75, 0.96, Math.abs(ux));
       for (const side of [-1, 1]) {
         const isBack = side < 0;
         const steps = isBack ? backSteps : frontSteps;
@@ -13876,20 +16251,20 @@ function drawField(ctx, layer, t) {
           const zNorm = clamp(z2 / (radius * 1.08), -1, 1);
           const depth01 = (zNorm + 1) * 0.5;
           const ny = clamp(y3 / (radius * 1.02), -1, 1);
-          const upperBand = 1 - smoothstep4(frontCutY - 0.05, frontCutY + 0.07, ny);
-          const lowerBowl = smoothstep4(lowerBowlStart - 0.12, lowerBowlStart + 0.26, ny);
-          const rimArc = sideLimb * (1 - smoothstep4(0.68, 0.94, ny)) * smoothstep4(-0.72, -0.35, ny);
+          const upperBand = 1 - smoothstep5(frontCutY - 0.05, frontCutY + 0.07, ny);
+          const lowerBowl = smoothstep5(lowerBowlStart - 0.12, lowerBowlStart + 0.26, ny);
+          const rimArc = sideLimb * (1 - smoothstep5(0.68, 0.94, ny)) * smoothstep5(-0.72, -0.35, ny);
           let alpha = 0;
           let crest = 0;
           if (!isBack) {
             const cavityMask = cavityLevel > 0.04 ? Math.max(upperBand, rimArc * 0.96) : 1;
-            crest = upperBand * smoothstep4(-0.08, 0.32, zNorm);
+            crest = upperBand * smoothstep5(-0.08, 0.32, zNorm);
             const archAlpha = upperBand * (0.9 + 0.1 * merEnergy) * (0.78 + 0.22 * depth01);
             const rimAlpha = rimArc * (0.8 + 0.18 * merEnergy);
             alpha = clamp(Math.max(archAlpha, rimAlpha) * lerp(1, cavityMask, clamp(cavityLevel * 2.5, 0, 1)) * wrapFade, 0, 0.99);
           } else {
-            const bowlAlpha = lowerBowl * (0.24 + 0.34 * sideLimb + 0.12 * merEnergy) * (1 - smoothstep4(0.92, 1.04, ny));
-            const backSideAlpha = sideLimb * smoothstep4(-0.1, 0.72, ny) * 0.32;
+            const bowlAlpha = lowerBowl * (0.24 + 0.34 * sideLimb + 0.12 * merEnergy) * (1 - smoothstep5(0.92, 1.04, ny));
+            const backSideAlpha = sideLimb * smoothstep5(-0.1, 0.72, ny) * 0.32;
             alpha = clamp(Math.max(bowlAlpha, backSideAlpha) * wrapFade, 0, 0.52);
           }
           const dotR = baseDotR * proj * lerp(0.72, 1.18, depth01) * (0.86 + 0.22 * crest + 0.12 * merEnergy);
@@ -51005,12 +53380,19 @@ function autoChoreographTake(take, opts = {}) {
 }
 export {
   ALL_SHADER_PRESETS,
+  ASCII_COLOR_MODE_INDEX,
+  ASCII_POST_WGSL,
+  AsciiLook,
   BOKEH_SHAPE_INDEX,
   COLOR_GRADE_INDEX,
   Camera3D,
   Camera3D as CameraProxy,
   CodeStream,
   Cursor3D,
+  DITHER_MODE_INDEX,
+  DITHER_PALETTES,
+  DITHER_POST_WGSL,
+  DitherLook,
   FALLBACK_2D_MAX_PARTICLES,
   GPU_PARTICLE_COLOR_MODE_INDEX,
   GPU_PARTICLE_FIXED_DT,
@@ -51026,14 +53408,35 @@ export {
   GpuStage3D,
   Group3D,
   HALATION_TINT_INDEX,
+  HALFTONE_COLOR_MODE_INDEX,
+  HALFTONE_POST_WGSL,
+  HalftoneLook,
   HtmlSurface,
   MAX_GPU_LIGHT_LOBES,
+  MORPH_INTERACTIVE_MODE_INDEX,
+  MORPH_SHAPE_INDEX,
+  MORPH_STYLE_INDEX,
   MotionCompositor,
   Node3D,
+  PARTICLE_MORPH_DEFAULT_COUNT,
+  PARTICLE_MORPH_INSTANCE_BYTES,
+  PARTICLE_MORPH_INSTANCE_FLOATS,
+  PARTICLE_MORPH_MAX_COUNT,
+  PARTICLE_MORPH_MIN_COUNT,
+  PARTICLE_MORPH_UNIFORM_BYTES,
+  PARTICLE_MORPH_UNIFORM_FLOATS,
+  PARTICLE_MORPH_WGSL,
+  PIXEL_PALETTES,
   PIXEL_PALETTE_INDEX,
+  PIXEL_PALETTE_PRESET_INDEX,
+  PIXEL_POST_WGSL,
+  ParticleMorphField,
+  PixelLook,
   Prop,
+  SPATIAL_GLASS_POST_WGSL,
   SPRING_PRESETS,
   Soundtrack,
+  SpatialGlassLook,
   Stage,
   TONE_MAP_INDEX,
   Terminal3D,
@@ -51045,8 +53448,10 @@ export {
   applyEasing,
   applyEdgeFadeMask,
   applyMidtonePreservingToneMap,
+  asciiLook,
   autoChoreographTake,
   clamp,
+  clampParticleCount,
   clearGpuParticleSamplerCache,
   clearGpuParticlesFallback2DCache,
   compileAct,
@@ -51054,11 +53459,13 @@ export {
   countLeadingGpuLightingLayers,
   createAllAction,
   createDeferredAction,
+  createMorphAction,
   createSoundtrackFromPcm,
   createSoundtrackHandle,
   createVec3Proxy,
   decodeSoundtrack,
   decodeVideoClip,
+  ditherLook,
   drawEdgeFade,
   drawField,
   drawGradient,
@@ -51068,11 +53475,15 @@ export {
   evalAnimatable,
   evalCamera,
   evalCursor,
+  evalLookProp,
+  evaluateDitherPixel,
+  evaluateDitherThreshold,
   evaluateGpuParticleTargetsAtStep,
   exportSceneToMp4,
   fnv1aHash,
   getSharedWebGPUDevice,
   gpuParticleHtmlCacheKey,
+  halftoneLook,
   hasVisibleFixedLayers,
   hash01,
   hashU32,
@@ -51085,6 +53496,7 @@ export {
   lerpColorOKLab,
   linearChannelToSrgb,
   loadSoundtrack,
+  mapLuminancePalette,
   mat4FromTRS,
   mat4Identity,
   mat4LookAt,
@@ -51094,19 +53506,29 @@ export {
   measureLayerLocalBounds,
   mulberry32,
   needsGpuLayerPass,
+  packAsciiUniforms,
+  packDitherUniforms,
+  packHalftoneUniforms,
+  packPixelUniforms,
+  packSpatialGlassUniforms,
   parseHexRgb01,
   parseShaderPresetSpec,
+  particleAlpha,
   perceptualLinearAlpha,
+  pixelLook,
   prepareSceneFonts,
   prepareSceneHtmlAssets,
   quadraticArcPoint,
   rasterizeHtmlLayer,
+  registerMorphActionFactory,
   renderContactSheetPng,
   renderGpuParticlesFallback2D,
   renderLayerLocalToCanvas,
   renderScene2D,
   resolveEaseDuration,
   resolveGpuParticlesConfig,
+  resolveLookColorProp,
+  resolveLookProp,
   resolveSceneShaderAtTime,
   resolveSceneTimeRange,
   resolveShaderPreset,
@@ -51114,14 +53536,19 @@ export {
   sampleGeometricTarget,
   sampleGpuParticleTarget,
   sampleImageDataImportance,
+  sampleNodeParticles,
   samplePolyline,
   sliceSoundtrackPcm,
+  smoothstep2 as smoothstep,
   solveCubicBezier,
   solveSpring,
+  sourceFadeOut,
+  spatialGlassLook,
   spring,
   springTo,
   srgbChannelToLinear,
   stack,
+  targetFadeIn,
   targetSpringStrengthScale,
   tokenizeCodeLine,
   unpackVec3

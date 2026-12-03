@@ -6,6 +6,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using s
 ## [Unreleased]
 
 ### Added
+- **Signature Art-Directed WebGPU Looks (`src/looks/`) & `GpuStage3D` Look Post-Pipeline**:
+  - `spatialGlassLook()` (`src/looks/spatialGlass.ts`): physically grounded frosted glass (`ior`, `roughness`, `rimSpecular`, `tint`), resolution-adaptive Dual-Kawase HDR bloom (`bloomIntensity`, `bloomThreshold`, `bloomRadius`), radial edge chromatic dispersion, horizontal anamorphic streak, and midtone-preserving AgX/ACES tone-mapping.
+  - `ditherLook()` (`src/looks/dither.ts`): resolution-locked ordered Bayer 2×2 / 4×4 / 8×8 and spatial blue-noise dithering with curated 2–4 color palettes (`mac1bit`, `risograph`, `blueprint`, `eink`, `amber`, `editorial`) and animatable `look.mix` `1 -> 0` peel.
+  - `asciiLook()` & `halftoneLook()` (`src/looks/glyph.ts`): procedural 5×7 bitmap ASCII glyphs with 3×3 Sobel directional edge-switching (`/`, `\`, `|`, `-`) and rotated anti-aliased print halftone screens, both supporting `stylize: false` unshaded overlay nodes composited cleanly on top.
+  - `pixelLook()` (`src/looks/pixel.ts`): genuine pre-projected low-resolution virtual framebuffer (`virtualHeight` `180p`–`360p`), 1-texel silhouette outlines, authentic Rec.709 luminance-mapped phosphor/LCD palettes (`amberP3`, `greenP1`, `gameboy`, `pico8`, `snes`), and optional post-upscale Sony PVM CRT aperture grille + scanlines + barrel curvature.
+- **First-Class 150k GPU Particle & Voxel Morph Transitions (`src/nodes/particleMorph.ts`)**:
+  - One-line `node.morphTo(target, { particles, duration, style, shape, palette, interactive })` API with `vortex`, `shatter`, `swirl`, and `pixelDust` styles and `spark`, `dot`, `square`, `tri`, `ring` analytical SDF shapes.
+  - Single-draw-call instanced `PARTICLE_MORPH_WGSL` renderer (`1,000`–`150,000` particles, 64-byte instance records, O(1) 128-byte per-frame uniforms), deterministic Sobel edge-weighted surface sampling (`0.000` RMSE seek parity), zero-pop opacity crossfade choreography, parent-group opacity inheritance, and deterministic 4,000-particle Canvas 2D fallback.
 - **True 3D Spatial Camera & WebGPU 3D Stage (`src/camera3d.ts`, `src/gpuStage3d.ts`)**:
   - `Camera3D`: right-handed `mat4` view + WebGPU `[0, 1]` perspective projection, `flyTo()`, constant-radius spherical `orbitAround()`, portal `flyThrough()`, auto-tracking `focusOn()`, deterministic `shake()`, and world-to-screen `projectPoint()`.
   - `GpuStage3D`: true 4×4 `MVP` WebGPU renderer inheriting transforms through nested `Group3D` trees, back-to-front view-space depth sorting, dirty-hash GPU texture caching, zero-copy `HTMLVideoElement`/`ImageBitmap` upload, lazy 6-level linear `rgba16float` mipmap pyramids + 20-tap Vogel circular DoF bokeh, per-vertex velocity motion blur with near-plane guard, analytical infinite studio floor with contact/ambient shadows, AgX/ACES HDR tone-mapping, and Canvas 2D fallback.

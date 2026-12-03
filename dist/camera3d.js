@@ -178,9 +178,14 @@ export class Camera3D {
             const curYaw = (Math.atan2(dx, dz) * 180) / Math.PI;
             const curPitch = (Math.asin(clamp(dy / curDist, -1, 1)) * 180) / Math.PI;
             const isRel = opts.relative !== false;
-            const targetYaw = isRel ? curYaw + opts.yaw : opts.yaw;
-            const targetPitch = clamp(opts.pitch !== undefined ? (isRel ? curPitch + opts.pitch : opts.pitch) : curPitch, -85, 85);
-            const targetDist = Math.max(this.near + 10, opts.distance ?? curDist);
+            const yawInput = Number.isFinite(opts.yaw) ? opts.yaw : 0;
+            const targetYaw = isRel ? curYaw + yawInput : yawInput;
+            const targetPitch = clamp(opts.pitch !== undefined && Number.isFinite(opts.pitch)
+                ? isRel
+                    ? curPitch + opts.pitch
+                    : opts.pitch
+                : curPitch, -85, 85);
+            const targetDist = Math.max(this.near + 10, opts.distance !== undefined && Number.isFinite(opts.distance) ? opts.distance : curDist);
             const steps = dur <= 0 ? 1 : clamp(Math.ceil(dur * 30), 12, 60);
             const stepDur = dur <= 0 ? 0 : dur / steps;
             const deg = Math.PI / 180;
