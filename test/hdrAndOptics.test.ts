@@ -10,13 +10,11 @@ import {
   measureLayerLocalBounds,
   needsGpuLayerPass,
   parseHexRgb01,
-  parseSceneSource,
   perceptualLinearAlpha,
   renderScene2D,
   resolveSceneShaderAtTime,
   resolveShaderPreset,
   srgbChannelToLinear,
-  stringifySceneToml,
 } from '../src/index.js';
 import { measurePixelBitmapText } from '../src/pixelFont.js';
 import type { HtmlLayer, MotionScene } from '../src/types.js';
@@ -65,135 +63,6 @@ function createMockCtx() {
 }
 
 describe('HDR pipeline, Dual-Kawase bloom, AgX/ACES, 3D FieldLayer, 2.5D DoF, Curl-FBM, blurMask & HiDPI HTML', () => {
-  it('round-trips all new HDR, 2.5D/3D, DoF, Curl-FBM, blurMask, and GPU field schema fields through TOML', () => {
-    const toml = `
-id = "neon-xhigh-schema"
-title = "Neon XHigh Schema Test"
-width = 1280
-height = 720
-fps = 60
-duration = 4.0
-background = "#05060A"
-
-[shader]
-preset = "cinema"
-hdr = true
-toneMap = "agx"
-bloom = 0.45
-bloomThreshold = 0.72
-bloomRadius = 1.25
-
-[[camera]]
-t = 0.0
-x = 640
-y = 360
-zoom = 1.0
-focusDistance = -200
-aperture = 0.85
-
-[[camera]]
-t = 2.0
-x = 640
-y = 360
-zoom = 1.5
-focusDistance = 220
-aperture = 1.2
-easing = "linear"
-
-[[layers]]
-id = "curl-backdrop"
-type = "gradient"
-kind = "shader"
-width = 1280
-height = 720
-baseColor = "#030408"
-auroraNoise = 0.35
-auroraStyle = "curl"
-auroraScale = 1.1
-auroraSpeed = 0.45
-lightLeakStreak = 0.6
-emissive = 0.25
-[[layers.blobs]]
-x = 340
-y = 380
-radiusX = 620
-radiusY = 260
-angle = -18
-color = "#22C55E"
-opacity = 1.4
-emissive = 1.6
-blend = "lighter"
-
-[[layers]]
-id = "gpu-ribbon-orb"
-type = "field"
-layout = "sphere"
-sphereStyle = "ribbon"
-gpu = true
-x = 640
-y = 360
-z = 40
-radius = 150
-count = 720
-itemWidth = 5.4
-colors = ["#16A34A", "#4ADE80", "#BEF264"]
-colorAxis = "y"
-depthBokeh = 0.95
-cavity = 0.52
-glow = 24
-emissive = 1.8
-
-[[layers]]
-id = "tilted-card"
-type = "card"
-x = 340
-y = 180
-z = 180
-rotateX = 8
-rotateY = -24
-perspective = 1100
-width = 600
-height = 360
-radius = 24
-fill = "#FFFFFF"
-emissive = 0.4
-motionBlur = 0.55
-blendMode = "screen"
-blurMask = { left = 64, right = 64, top = 24, bottom = 24, blur = 12 }
-`;
-
-    const parsed = parseSceneSource(toml, 'toml');
-    expect(parsed.shader?.hdr).toBe(true);
-    expect(parsed.shader?.toneMap).toBe('agx');
-    expect(parsed.shader?.bloomThreshold).toBeCloseTo(0.72, 4);
-    expect(parsed.shader?.bloomRadius).toBeCloseTo(1.25, 4);
-    expect(parsed.camera?.[0]?.focusDistance).toBe(-200);
-    expect(parsed.camera?.[0]?.aperture).toBeCloseTo(0.85, 4);
-
-    const serialized = stringifySceneToml(parsed);
-    const reparsed = parseSceneSource(serialized, 'toml');
-    expect(reparsed.shader?.toneMap).toBe('agx');
-    expect(reparsed.shader?.bloomThreshold).toBeCloseTo(0.72, 4);
-    expect(reparsed.shader?.bloomRadius).toBeCloseTo(1.25, 4);
-
-    const bgLayer = reparsed.layers[0];
-    expect(bgLayer.type === 'gradient' && bgLayer.auroraStyle).toBe('curl');
-    expect(bgLayer.type === 'gradient' && bgLayer.lightLeakStreak).toBeCloseTo(0.6, 4);
-    expect(bgLayer.type === 'gradient' && bgLayer.blobs?.[0]?.emissive).toBeCloseTo(1.6, 4);
-
-    const orbLayer = reparsed.layers[1];
-    expect(orbLayer.type === 'field' && orbLayer.gpu).toBe(true);
-    expect(orbLayer.emissive).toBeCloseTo(1.8, 4);
-    expect(orbLayer.z).toBe(40);
-
-    const cardLayer = reparsed.layers[2];
-    expect(cardLayer.z).toBe(180);
-    expect(cardLayer.rotateX).toBe(8);
-    expect(cardLayer.rotateY).toBe(-24);
-    expect(cardLayer.perspective).toBe(1100);
-    expect(cardLayer.blurMask).toEqual({ left: 64, right: 64, top: 24, bottom: 24, blur: 12 });
-  });
-
   it('enforces the midtone-preserving AgX / ACES highlight rolloff invariant for SDR UI colors and HDR peaks', () => {
     // 1. Light-mode Apple-Bento colors (<= 1.0) MUST remain bit-faithful (never dulled to gray 0.81!)
     const sdrHexes = ['#FFFFFF', '#F5F5F7', '#EBEBF0', '#1D1D1F', '#FFD23F', '#2B1A10', '#22C55E', '#D3336A'];
@@ -336,93 +205,90 @@ blurMask = { left = 64, right = 64, top = 24, bottom = 24, blur = 12 }
   });
 
   it('classifies GPU lighting, GPU 3D FieldLayer, and GPU 2.5D/optical quads accurately and renders Canvas 2D fallbacks cleanly', () => {
-    const toml = `
-id = "fallback-and-routing"
-title = "Fallback & Routing"
-width = 1280
-height = 720
-fps = 60
-duration = 4.0
-background = "#050608"
-
-[[camera]]
-t = 0
-x = 640
-y = 360
-zoom = 1
-focusDistance = 120
-aperture = 0.8
-
-[[layers]]
-id = "curl-bg"
-type = "gradient"
-kind = "shader"
-width = 1280
-height = 720
-auroraNoise = 0.3
-auroraStyle = "curl"
-lightLeakStreak = 0.5
-[[layers.blobs]]
-x = 640
-y = 360
-radiusX = 700
-radiusY = 300
-color = "#38BDF8"
-opacity = 1.2
-emissive = 1.5
-
-[[layers]]
-id = "flat-label"
-type = "text"
-x = 640
-y = 100
-align = "center"
-fontSize = 36
-color = "#FFFFFF"
-text = "Flat Label"
-
-[[layers]]
-id = "gpu-orb"
-type = "field"
-layout = "sphere"
-sphereStyle = "ribbon"
-x = 640
-y = 360
-radius = 130
-count = 640
-colors = ["#22C55E", "#BEF264"]
-depthBokeh = 0.9
-cavity = 0.5
-emissive = 1.5
-
-[[layers]]
-id = "cpu-orb"
-type = "field"
-layout = "sphere"
-sphereStyle = "dots"
-gpu = false
-x = 900
-y = 360
-radius = 80
-count = 160
-colors = ["#38BDF8", "#818CF8"]
-
-[[layers]]
-id = "tilted-3d-card"
-type = "card"
-x = 120
-y = 220
-z = 160
-rotateX = 10
-rotateY = 22
-width = 360
-height = 220
-radius = 20
-fill = "#18181B"
-emissive = 0.8
-blurMask = { left = 48, right = 48, blur = 12 }
-`;
-    const scene = parseSceneSource(toml, 'toml');
+    const scene: MotionScene = {
+      id: 'fallback-and-routing',
+      title: 'Fallback & Routing',
+      width: 1280,
+      height: 720,
+      fps: 60,
+      duration: 4.0,
+      background: '#050608',
+      camera: [{ t: 0, x: 640, y: 360, zoom: 1, focusDistance: 120, aperture: 0.8 }],
+      layers: [
+        {
+          id: 'curl-bg',
+          type: 'gradient',
+          kind: 'shader',
+          width: 1280,
+          height: 720,
+          auroraNoise: 0.3,
+          auroraStyle: 'curl',
+          lightLeakStreak: 0.5,
+          blobs: [
+            {
+              x: 640,
+              y: 360,
+              radiusX: 700,
+              radiusY: 300,
+              color: '#38BDF8',
+              opacity: 1.2,
+              emissive: 1.5,
+            },
+          ],
+        },
+        {
+          id: 'flat-label',
+          type: 'text',
+          x: 640,
+          y: 100,
+          align: 'center',
+          fontSize: 36,
+          color: '#FFFFFF',
+          text: 'Flat Label',
+        },
+        {
+          id: 'gpu-orb',
+          type: 'field',
+          layout: 'sphere',
+          sphereStyle: 'ribbon',
+          x: 640,
+          y: 360,
+          radius: 130,
+          count: 640,
+          colors: ['#22C55E', '#BEF264'],
+          depthBokeh: 0.9,
+          cavity: 0.5,
+          emissive: 1.5,
+        },
+        {
+          id: 'cpu-orb',
+          type: 'field',
+          layout: 'sphere',
+          sphereStyle: 'dots',
+          gpu: false,
+          x: 900,
+          y: 360,
+          radius: 80,
+          count: 160,
+          colors: ['#38BDF8', '#818CF8'],
+        },
+        {
+          id: 'tilted-3d-card',
+          type: 'card',
+          x: 120,
+          y: 220,
+          z: 160,
+          rotateX: 10,
+          rotateY: 22,
+          width: 360,
+          height: 220,
+          radius: 20,
+          fill: '#18181B',
+          emissive: 0.8,
+          blurMask: { left: 48, right: 48, blur: 12 },
+        },
+      ],
+    };
     const camZero = { ...evalCamera(scene, 0), aperture: 0 };
     const camDof = evalCamera(scene, 0);
 

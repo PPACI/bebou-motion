@@ -5,6 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using s
 
 ## [Unreleased]
 
+### Added
+- **Reactive TypeScript scene graph & dual-mode timeline (`src/reactive.ts`, `src/stage.ts`)**:
+  - `Prop<T>` supporting numbers, `Vec2`, `Vec3`, perceptual OKLab hex colors, and discrete states with dual evaluation: 0.000-drift deterministic timeline `stage.seek(t)` and frame-rate-independent 60–340 Hz live analytical springs (`prop.set(v)`, `prop.springTo(v)`, `stage.stepLive(dt)`) that never mutate underlying timeline tracks.
+  - `Node3D`, `Group3D` (column-major 4×4 `Mat4` world transform inheritance), `CameraProxy` (`flyTo` with destination-time `lookAt` tracking), `Stage`, `spring` presets (`snappy`, `gentle`, `bouncy`, `default`), `stage.act(({ at, chain, all, stagger, wait }) => ...)`, and built-in layout helpers (`row()`, `stack()`, `alignTo()`).
+  - Concise 41-line 3-act TypeScript example in `examples/three-act-demo.ts`.
+- **External soundtrack & 1D FFT band analysis (`src/soundtrack.ts`)**: WebAudio `.mp3`/`.wav` decoding, Parseval-consistent 1D radix-2 FFT band envelopes (`rms(t)`, `bass(t)`, `mid(t)`, `high(t)` at 60/120 Hz), and sample-accurate `[from, to]` PCM slicing with 10 ms raised-cosine cut de-clicks wired into `exporter.ts` AAC muxing and CLI `--soundtrack`.
+
+### Removed
+- **v1 procedural audio & TOML clean-slate purge (`-1.8 MB` source / `-2.9 MB` total, archived at local tag `v1.0-toml-archive`)**: removed `audio-wasm/`, `src/audio*.ts`, `scripts/build-audio-wasm.mjs`, `test/audio.test.ts`, `smol-toml`, `src/format.ts`, `src/demos/*.ts`, `examples/*.toml`, and 15 secondary post-filter presets from `src/webgpu.ts` (retaining `clean`, `studio`, `cinema`, `crt16` plus the Linear `rgba16float` HDR, Dual-Kawase bloom, AgX/ACES, and GPU compute particle core).
+
 ## [1.0.0] - 2026-12-02
 
 ### Added

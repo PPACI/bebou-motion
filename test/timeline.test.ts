@@ -5,10 +5,25 @@ import {
   evalCamera,
   evalCursor,
   exportSceneToMp4,
-  getBuiltInDemos,
   resolveSceneTimeRange,
+  type MotionScene,
   type TakeManifest,
 } from '../src/index.js';
+
+const sampleScene: MotionScene = {
+  id: 'sample-camera',
+  title: 'Sample Camera',
+  width: 1280,
+  height: 720,
+  fps: 60,
+  duration: 10,
+  background: '#F5F5F7',
+  camera: [
+    { t: 0, x: 640, y: 360, zoom: 1.0 },
+    { t: 2, x: 840, y: 280, zoom: 1.5, easing: 'spring' },
+  ],
+  layers: [],
+};
 
 describe('timeline & scenes', () => {
   it('evaluates animatable keyframes and camera velocity', () => {
@@ -21,11 +36,7 @@ describe('timeline & scenes', () => {
     );
     expect(v).toBeCloseTo(50, 4);
 
-    const demos = getBuiltInDemos();
-    expect(demos).toHaveLength(11);
-    const launch = demos.find((d) => d.id === 'launch-reel')!;
-    // At t=4.25 the camera is mid-zoom toward the Encode Speed card
-    const camMoving = evalCamera(launch, 4.25);
+    const camMoving = evalCamera(sampleScene, 0.5);
     expect(camMoving.zoom).toBeGreaterThan(1.02);
     expect(Math.hypot(camMoving.vx, camMoving.vy) + Math.abs(camMoving.vZoom)).toBeGreaterThan(0.1);
   });
@@ -135,17 +146,16 @@ describe('timeline & scenes', () => {
   });
 
   it('validates exportSceneToMp4 time ranges before checking VideoEncoder', async () => {
-    const launch = getBuiltInDemos().find((d) => d.id === 'launch-reel')!;
-    await expect(exportSceneToMp4(launch, { from: 8, to: 4 })).rejects.toThrow(
+    await expect(exportSceneToMp4(sampleScene, { from: 8, to: 4 })).rejects.toThrow(
       /Invalid time range/
     );
-    await expect(exportSceneToMp4(launch, { from: 5, to: 5 })).rejects.toThrow(
+    await expect(exportSceneToMp4(sampleScene, { from: 5, to: 5 })).rejects.toThrow(
       /Invalid time range/
     );
-    await expect(exportSceneToMp4(launch, { from: Number.NaN })).rejects.toThrow(
+    await expect(exportSceneToMp4(sampleScene, { from: Number.NaN })).rejects.toThrow(
       /Invalid time range/
     );
-    await expect(exportSceneToMp4(launch, { from: 1, to: 3 })).rejects.toThrow(
+    await expect(exportSceneToMp4(sampleScene, { from: 1, to: 3 })).rejects.toThrow(
       /WebCodecs VideoEncoder/
     );
   });

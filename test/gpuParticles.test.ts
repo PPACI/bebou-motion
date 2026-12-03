@@ -1,7 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { compileAudioTimeline } from '../src/audioTimeline.js';
-import { createGpuParticlesShowcaseScene, getBuiltInDemos } from '../src/demos/index.js';
-import { parseSceneSource, stringifySceneToml } from '../src/format.js';
 import {
   clearGpuParticlesFallback2DCache,
   FALLBACK_2D_MAX_PARTICLES,
@@ -18,92 +15,7 @@ import {
   sampleImageDataImportance,
 } from '../src/gpuParticlesSampler.js';
 import { gpuParticleHtmlCacheKey } from '../src/htmlRaster.js';
-import type { GpuParticlePreset, GpuParticlesLayer, MotionScene } from '../src/types.js';
-
-describe('gpuParticles schema & TOML round-trip', () => {
-  it('round-trips GpuParticlesLayer with nested targets and interactive config through TOML', () => {
-    const scene = createGpuParticlesShowcaseScene();
-    const toml = stringifySceneToml(scene);
-    const reparsed = parseSceneSource(toml, 'toml');
-
-    expect(reparsed.id).toBe('gpu-particles');
-    expect(reparsed.width).toBe(1280);
-    expect(reparsed.height).toBe(720);
-
-    const gp = reparsed.layers.find((l): l is GpuParticlesLayer => l.type === 'gpuParticles');
-    expect(gp).toBeDefined();
-    expect(gp!.preset).toBe('shards');
-    expect(gp!.count).toBe(100000);
-    expect(gp!.shardRatio).toBe(0.012);
-    expect(gp!.shardShapes).toEqual(['tri', 'square', 'diamond', 'ring']);
-    expect(gp!.interactive).toEqual({
-      enabled: true,
-      mode: 'vortex',
-      radius: 190,
-      strength: 2200,
-      dragBoost: 2.2,
-    });
-    expect(gp!.targets).toHaveLength(3);
-    expect(gp!.targets![0].kind).toBe('vortex');
-    expect(gp!.targets![1].kind).toBe('text');
-    expect(gp!.targets![1].text).toBe('BEBOU MOTION');
-    expect(gp!.targets![2].kind).toBe('figure8');
-    expect(gp!.targets![2].transition).toBe('shatter');
-  });
-
-  it('parses hand-authored TOML matching spec section 1.4', () => {
-    const rawToml = `
-id = "shards-toml-test"
-title = "Shards Test"
-width = 1280
-height = 720
-fps = 60
-duration = 6.0
-background = "#05060A"
-
-[[layers]]
-id = "shards-sim"
-type = "gpuParticles"
-preset = "shards"
-count = 100000
-colorMode = "palette"
-blend = "additive"
-
-[layers.interactive]
-enabled = true
-mode = "vortex"
-radius = 190
-strength = 2200
-
-[[layers.targets]]
-at = 0.0
-kind = "vortex"
-radius = 230
-innerRadius = 115
-
-[[layers.targets]]
-at = 3.2
-kind = "text"
-text = "BEBOU MOTION"
-fontSize = 112
-fontWeight = 800
-transition = "morph"
-transitionDuration = 1.0
-hold = 1.8
-`;
-    const parsed = parseSceneSource(rawToml, 'toml');
-    const layer = parsed.layers[0] as GpuParticlesLayer;
-    expect(layer.type).toBe('gpuParticles');
-    expect(layer.interactive?.enabled).toBe(true);
-    expect(layer.targets?.length).toBe(2);
-    expect(layer.targets?.[1].text).toBe('BEBOU MOTION');
-  });
-
-  it('includes gpu-particles showcase in getBuiltInDemos', () => {
-    const demos = getBuiltInDemos();
-    expect(demos.some((d) => d.id === 'gpu-particles')).toBe(true);
-  });
-});
+import type { GpuParticlePreset, GpuParticlesLayer } from '../src/types.js';
 
 describe('resolveGpuParticlesConfig presets & overrides', () => {
   const presets: GpuParticlePreset[] = ['shards', 'vortex', 'nebula', 'fireworks', 'swarm', 'dissolve'];
@@ -335,7 +247,7 @@ describe('gpuParticlesSampler determinism, Sobel edges, and NaN safety', () => {
   });
 });
 
-describe('gpuParticlesFallback2d & audioTimeline integration', () => {
+describe('gpuParticlesFallback2d', () => {
   it('renders non-empty primitives deterministically in Canvas 2D fallback without throwing', () => {
     clearGpuParticlesFallback2DCache();
 
@@ -396,15 +308,5 @@ describe('gpuParticlesFallback2d & audioTimeline integration', () => {
     const run2 = makeMockCtx();
     renderGpuParticlesFallback2D(run2.ctx, layer, 1.25, 1280, 720);
     expect(run2.counts).toEqual(run1.counts);
-  });
-
-  it('synthesizes audio transition events and bed for gpuParticles shatter/swirl targets', () => {
-    const scene: MotionScene = createGpuParticlesShowcaseScene();
-    const compiled = compileAudioTimeline(scene, { audio: true });
-
-    expect(compiled.eventCount).toBeGreaterThanOrEqual(1);
-    expect(compiled.bedCount).toBeGreaterThanOrEqual(1);
-    // Shatter transition at t = 6.2s should produce an event near 6.2s
-    expect(compiled.discreteEvents.some((e) => Math.abs(e.startSec - 6.2) < 0.05)).toBe(true);
   });
 });

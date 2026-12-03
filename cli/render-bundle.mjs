@@ -490,987 +490,1483 @@ function resolveSceneTimeRange(duration, from, to) {
   };
 }
 
-// node_modules/smol-toml/dist/error.js
-function getLineColFromPtr(string, ptr) {
-  let lines = string.slice(0, ptr).split(/\r?\n/);
-  return [lines.length, lines.pop().length + 1];
-}
-function makeCodeBlock(string, line, column) {
-  let lines = string.split(/\r?\n/);
-  let codeblock = "";
-  let numberLen = (Math.log10(line + 1) | 0) + 1;
-  for (let i = line - 1; i <= line + 1; i++) {
-    let l = lines[i - 1];
-    if (!l)
-      continue;
-    codeblock += i.toString().padEnd(numberLen, " ");
-    codeblock += ":  ";
-    codeblock += l;
-    codeblock += "\n";
-    if (i === line) {
-      codeblock += " ".repeat(numberLen + column + 2);
-      codeblock += "^\n";
+// dist/soundtrack.js
+function fftRadix2(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    while (j & bit) {
+      j ^= bit;
+      bit >>= 1;
+    }
+    j ^= bit;
+    if (i < j) {
+      const tr = re[i];
+      re[i] = re[j];
+      re[j] = tr;
+      const ti = im[i];
+      im[i] = im[j];
+      im[j] = ti;
     }
   }
-  return codeblock;
-}
-var TomlError = class _TomlError extends Error {
-  line;
-  column;
-  codeblock;
-  constructor(message, options) {
-    const [line, column] = getLineColFromPtr(options.toml, options.ptr);
-    const codeblock = makeCodeBlock(options.toml, line, column);
-    super(`Invalid TOML document: ${message}
-
-${codeblock}`, options);
-    this.line = line;
-    this.column = column;
-    this.codeblock = codeblock;
+  for (let len = 2; len <= n; len <<= 1) {
+    const half = len >> 1;
+    const ang = -2 * Math.PI / len;
+    const wCos = Math.cos(ang);
+    const wSin = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let curCos = 1;
+      let curSin = 0;
+      for (let j = 0; j < half; j++) {
+        const u = i + j;
+        const v = u + half;
+        const tRe = re[v] * curCos - im[v] * curSin;
+        const tIm = re[v] * curSin + im[v] * curCos;
+        re[v] = re[u] - tRe;
+        im[v] = im[u] - tIm;
+        re[u] += tRe;
+        im[u] += tIm;
+        const nextCos = curCos * wCos - curSin * wSin;
+        curSin = curCos * wSin + curSin * wCos;
+        curCos = nextCos;
+      }
+    }
   }
-  /** @internal */
-  static x(message, ctx, ptr) {
-    throw new _TomlError(message, { toml: ctx.s, ptr: ptr ?? ctx.p });
+}
+function normalizeFftSize(raw) {
+  const v = clamp(Math.round(raw ?? 1024), 256, 4096);
+  let p = 256;
+  while (p < v && p < 4096)
+    p <<= 1;
+  return p;
+}
+function analyzeAudioBands(left, right, sampleRate, options = {}) {
+  if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
+    throw new Error(`Invalid audio sampleRate: ${sampleRate}`);
+  }
+  const totalSamples = Math.min(left.length, right.length);
+  const sourceDuration = totalSamples / sampleRate;
+  const trimFrom = clamp(options.trimFrom ?? 0, 0, Math.max(0, sourceDuration));
+  const durationSec = Math.max(0, sourceDuration - trimFrom);
+  const analysisRate = clamp(Math.round(options.analysisRate ?? 120), 10, 120);
+  const fftSize = normalizeFftSize(options.fftSize);
+  const frameCount = Math.max(1, Math.ceil(durationSec * analysisRate) + 1);
+  const rmsRaw = new Float32Array(frameCount);
+  const bassRaw = new Float32Array(frameCount);
+  const midRaw = new Float32Array(frameCount);
+  const highRaw = new Float32Array(frameCount);
+  if (totalSamples === 0 || durationSec <= 0) {
+    return { sampleRate: analysisRate, durationSec, rms: rmsRaw, bass: bassRaw, mid: midRaw, high: highRaw };
+  }
+  const hann = new Float32Array(fftSize);
+  let winPower = 0;
+  for (let i = 0; i < fftSize; i++) {
+    const w = 0.5 * (1 - Math.cos(2 * Math.PI * i / (fftSize - 1)));
+    hann[i] = w;
+    winPower += w * w;
+  }
+  const re = new Float32Array(fftSize);
+  const im = new Float32Array(fftSize);
+  const binHz = sampleRate / fftSize;
+  const halfBins = fftSize >> 1;
+  const bassStart = Math.max(1, Math.floor(20 / binHz));
+  const bassEnd = Math.min(halfBins, Math.max(bassStart + 1, Math.ceil(250 / binHz)));
+  const midEnd = Math.min(halfBins, Math.max(bassEnd + 1, Math.ceil(2e3 / binHz)));
+  const highEnd = Math.min(halfBins, Math.max(midEnd + 1, Math.ceil(12e3 / binHz)));
+  const binScale = 2 / (fftSize * winPower);
+  let peakRms = 0;
+  let peakBand = 0;
+  for (let f = 0; f < frameCount; f++) {
+    const center = Math.round((trimFrom + f / analysisRate) * sampleRate);
+    const start = center - (fftSize >> 1);
+    let sumSq = 0;
+    for (let i = 0; i < fftSize; i++) {
+      const idx = start + i;
+      const s = idx >= 0 && idx < totalSamples ? 0.5 * (left[idx] + right[idx]) : 0;
+      const clean = Number.isFinite(s) ? s : 0;
+      sumSq += clean * clean;
+      re[i] = clean * hann[i];
+      im[i] = 0;
+    }
+    const rVal = Math.sqrt(sumSq / fftSize);
+    rmsRaw[f] = rVal;
+    if (rVal > peakRms)
+      peakRms = rVal;
+    fftRadix2(re, im);
+    const bandRms = (lo, hi) => {
+      if (hi <= lo)
+        return 0;
+      let pwr = 0;
+      for (let b = lo; b < hi; b++) {
+        pwr += (re[b] * re[b] + im[b] * im[b]) * binScale;
+      }
+      return Math.sqrt(pwr);
+    };
+    const bVal = bandRms(bassStart, bassEnd);
+    const mVal = bandRms(bassEnd, midEnd);
+    const hVal = bandRms(midEnd, highEnd);
+    bassRaw[f] = bVal;
+    midRaw[f] = mVal;
+    highRaw[f] = hVal;
+    if (bVal > peakBand)
+      peakBand = bVal;
+    if (mVal > peakBand)
+      peakBand = mVal;
+    if (hVal > peakBand)
+      peakBand = hVal;
+  }
+  const rmsNorm = Math.max(peakRms, 1e-3);
+  const bandNorm = Math.max(peakBand, 1e-3);
+  for (let f = 0; f < frameCount; f++) {
+    rmsRaw[f] = clamp(rmsRaw[f] / rmsNorm, 0, 1);
+    bassRaw[f] = clamp(bassRaw[f] / bandNorm, 0, 1);
+    midRaw[f] = clamp(midRaw[f] / bandNorm, 0, 1);
+    highRaw[f] = clamp(highRaw[f] / bandNorm, 0, 1);
+  }
+  return { sampleRate: analysisRate, durationSec, rms: rmsRaw, bass: bassRaw, mid: midRaw, high: highRaw };
+}
+function sliceSoundtrackPcm(track, fromSec, toSec) {
+  const safeFrom = Math.max(0, fromSec);
+  const safeTo = Math.max(safeFrom, toSec);
+  const durationSec = safeTo - safeFrom;
+  const sampleCount = Math.max(1, Math.round(durationSec * track.sampleRate));
+  const outL = new Float32Array(sampleCount);
+  const outR = new Float32Array(sampleCount);
+  const srcStart = Math.round((track.trimFrom + safeFrom) * track.sampleRate);
+  const totalSrc = Math.min(track.left.length, track.right.length);
+  for (let i = 0; i < sampleCount; i++) {
+    const idx = srcStart + i;
+    if (idx >= 0 && idx < totalSrc) {
+      const l = track.left[idx] * track.volume;
+      const r = track.right[idx] * track.volume;
+      outL[i] = Number.isFinite(l) ? clamp(l, -1, 1) : 0;
+      outR[i] = Number.isFinite(r) ? clamp(r, -1, 1) : 0;
+    }
+  }
+  const fadeSamples = Math.min(Math.round(track.sampleRate * 0.01), Math.floor(sampleCount * 0.25));
+  if (srcStart > 0 && fadeSamples > 0) {
+    outL[0] = 0;
+    outR[0] = 0;
+    for (let k = 1; k < fadeSamples; k++) {
+      const f = 0.5 - 0.5 * Math.cos(Math.PI * k / fadeSamples);
+      outL[k] *= f;
+      outR[k] *= f;
+    }
+  }
+  if (srcStart + sampleCount < totalSrc && fadeSamples > 0) {
+    const last2 = sampleCount - 1;
+    outL[last2] = 0;
+    outR[last2] = 0;
+    for (let rem = 1; rem < fadeSamples; rem++) {
+      const idx = last2 - rem;
+      const f = 0.5 - 0.5 * Math.cos(Math.PI * rem / fadeSamples);
+      outL[idx] *= f;
+      outR[idx] *= f;
+    }
+  }
+  return { left: outL, right: outR, sampleRate: track.sampleRate, durationSec };
+}
+var Soundtrack = class {
+  left;
+  right;
+  sampleRate;
+  sourceDurationSec;
+  durationSec;
+  volume;
+  trimFrom;
+  envelopes;
+  constructor(pcm, opts = {}) {
+    if (!Number.isFinite(pcm.sampleRate) || pcm.sampleRate <= 0) {
+      throw new Error(`Invalid soundtrack sampleRate: ${pcm.sampleRate}`);
+    }
+    this.left = pcm.left;
+    this.right = pcm.right ?? pcm.left;
+    this.sampleRate = pcm.sampleRate;
+    this.volume = clamp(opts.volume ?? 1, 0, 2);
+    this.sourceDurationSec = Math.min(this.left.length, this.right.length) / pcm.sampleRate;
+    this.trimFrom = clamp(opts.trimFrom ?? 0, 0, Math.max(0, this.sourceDurationSec));
+    this.durationSec = Math.max(0, this.sourceDurationSec - this.trimFrom);
+    this.envelopes = analyzeAudioBands(this.left, this.right, this.sampleRate, {
+      trimFrom: this.trimFrom,
+      analysisRate: opts.analysisRate ?? opts.analysisFps ?? 120,
+      fftSize: opts.fftSize
+    });
+  }
+  sample(arr, tSec) {
+    if (arr.length === 0 || !Number.isFinite(tSec) || tSec < 0 || tSec > this.durationSec) {
+      return 0;
+    }
+    const pos = clamp(tSec * this.envelopes.sampleRate, 0, arr.length - 1);
+    const i0 = Math.floor(pos);
+    const i1 = Math.min(arr.length - 1, i0 + 1);
+    return lerp(arr[i0], arr[i1], pos - i0);
+  }
+  rms(tSec) {
+    return this.sample(this.envelopes.rms, tSec);
+  }
+  bass(tSec) {
+    return this.sample(this.envelopes.bass, tSec);
+  }
+  mid(tSec) {
+    return this.sample(this.envelopes.mid, tSec);
+  }
+  high(tSec) {
+    return this.sample(this.envelopes.high, tSec);
+  }
+  bands(tSec) {
+    return {
+      rms: this.rms(tSec),
+      bass: this.bass(tSec),
+      mid: this.mid(tSec),
+      high: this.high(tSec)
+    };
+  }
+  bandsAt(tSec) {
+    return this.bands(tSec);
+  }
+  slicePcm(fromSec = 0, toSec = this.durationSec) {
+    return sliceSoundtrackPcm(this, fromSec, toSec);
   }
 };
-
-// node_modules/smol-toml/dist/primitive.js
-function parseString(ctx) {
-  let startPtr = ctx.p;
-  let c = ctx.s.charCodeAt(ctx.p++);
-  let first = c;
-  let isLiteral = c === 39;
-  let isMultiline = c === ctx.s.charCodeAt(ctx.p) && c === ctx.s.charCodeAt(ctx.p + 1);
-  if (isMultiline) {
-    if ((c = ctx.s.charCodeAt(ctx.p += 2)) === 10)
-      ctx.p++;
-    else if (c === 13 && ctx.s.charCodeAt(ctx.p + 1) === 10)
-      ctx.p += 2;
-  }
-  let parsed = "";
-  let sliceStart = ctx.p;
-  let state = 0;
-  for (; ctx.p < ctx.s.length; ctx.p++) {
-    c = ctx.s.charCodeAt(ctx.p);
-    if (isMultiline && (c === 10 || c === 13 && ctx.s.charCodeAt(ctx.p + 1) === 10)) {
-      state = state && 3;
-    } else if (c < 32 && c !== 9 || c === 127) {
-      TomlError.x("control characters are not allowed in strings", ctx);
-    } else if ((!state || state === 3) && c === first && (!isMultiline || ctx.s.charCodeAt(ctx.p + 1) === first && ctx.s.charCodeAt(ctx.p + 2) === first)) {
-      if (isMultiline) {
-        if (ctx.s.charCodeAt(ctx.p + 3) === first)
-          ctx.p++;
-        if (ctx.s.charCodeAt(ctx.p + 3) === first)
-          ctx.p++;
-      }
-      if (!state) {
-        let s = ctx.s.slice(sliceStart, ctx.p);
-        parsed = parsed ? parsed + s : s;
-      }
-      ctx.p += isMultiline ? 3 : 1;
-      return parsed;
-    } else if (!state) {
-      if (!isLiteral && c === 92) {
-        parsed += ctx.s.slice(sliceStart, sliceStart = ctx.p);
-        state = 1;
-      }
-    } else if (state === 1) {
-      if (c === 120 || c === 117 || c === 85) {
-        let errPtr = ctx.p++ - 1;
-        let value = 0;
-        let len = c === 120 ? 2 : c === 117 ? 4 : 8;
-        for (let j = 0; j < len; j++, ctx.p++) {
-          let hex = ctx.s.charCodeAt(ctx.p);
-          let digit = (
-            /* 0-9 */
-            hex >= 48 && hex <= 57 ? hex - 48 : (
-              /* A-F */
-              hex >= 65 && hex <= 70 ? hex - 65 + 10 : (
-                /* a-f */
-                hex >= 97 && hex <= 102 ? hex - 97 + 10 : -1
-              )
-            )
-          );
-          if (digit < 0)
-            TomlError.x("invalid non-hex character in unicode escape", ctx);
-          value = value << 4 | digit;
-        }
-        if (value < 0 || value > 1114111 || value >= 55296 && value <= 57343) {
-          TomlError.x("invalid unicode escape", ctx, errPtr);
-        }
-        parsed += String.fromCodePoint(value);
-        sliceStart = ctx.p--;
-        state = 0;
-      } else if (isMultiline && (c === 32 || c === 9)) {
-        state = 2;
-      } else {
-        if (c === 98)
-          parsed += "\b";
-        else if (c === 116)
-          parsed += "	";
-        else if (c === 110)
-          parsed += "\n";
-        else if (c === 102)
-          parsed += "\f";
-        else if (c === 114)
-          parsed += "\r";
-        else if (c === 101)
-          parsed += "\x1B";
-        else if (c === 34)
-          parsed += '"';
-        else if (c === 92)
-          parsed += "\\";
-        else
-          TomlError.x("unrecognised escape sequence", ctx);
-        sliceStart = ctx.p + 1;
-        state = 0;
-      }
-    } else if (c !== 32 && c !== 9) {
-      if (state === 2)
-        TomlError.x("invalid escape: only line-ending whitespace may be escaped", ctx, sliceStart);
-      state = !isLiteral && c === 92 ? 1 : 0;
-      sliceStart = ctx.p;
-    }
-  }
-  TomlError.x("unfinished string", ctx, startPtr);
+function createSoundtrackFromPcm(left, right, sampleRate, opts = {}) {
+  return new Soundtrack({ left, right: right ?? void 0, sampleRate }, opts);
 }
-
-// node_modules/smol-toml/dist/date.js
-var DATE_TIME_RE = /^(\d{4}-\d{2}-\d{2})?[Tt ]?(?:(\d{2}):\d{2}(?::\d{2}(?:\.\d+)?)?)?(Z|z|[-+]\d{2}:\d{2})?$/i;
-var TomlDate = class _TomlDate extends Date {
-  #hasDate = false;
-  #hasTime = false;
-  #offset = null;
-  constructor(date, fasttype, unsafeDelim) {
-    let hasDate = true;
-    let hasTime = true;
-    let offset = "Z";
-    let c;
-    if (typeof date === "string") {
-      if (fasttype)
-        prep: {
-          if (fasttype < 3) {
-            if (+date.slice(11, 13) > 23) {
-              date = "";
-              break prep;
-            }
-            if (fasttype === 2) {
-              offset = null;
-              date += "Z";
-            } else if ((c = date.charCodeAt(date.length - 1)) !== 90 && c !== 122) {
-              offset = date.slice(date.length - 6);
-            }
-            if (unsafeDelim)
-              date = date.slice(0, 10) + "T" + date.slice(11);
-          } else if (fasttype === 4) {
-            date = +date.slice(0, 2) > 23 ? "" : `0000-01-01T${date}Z`;
-          }
-          hasDate = fasttype !== 4;
-          hasTime = fasttype !== 3;
-        }
-      else {
-        let match = date.match(DATE_TIME_RE);
-        if (match) {
-          if (!match[1]) {
-            hasDate = false;
-            date = `0000-01-01T${date}`;
-          }
-          hasTime = !!match[2];
-          hasTime && date[10] === " " && (date = date.replace(" ", "T"));
-          if (match[2] && +match[2] > 23) {
-            date = "";
-          } else {
-            offset = match[3] || null;
-            if (!offset && hasTime)
-              date += "Z";
-          }
-        } else {
-          date = "";
-        }
-      }
-    }
-    super(date);
-    if (!isNaN(this.getTime())) {
-      this.#hasDate = hasDate;
-      this.#hasTime = hasTime;
-      this.#offset = offset;
-    }
-  }
-  isDateTime() {
-    return this.#hasDate && this.#hasTime;
-  }
-  isLocal() {
-    return !this.#hasDate || !this.#hasTime || !this.#offset;
-  }
-  isDate() {
-    return this.#hasDate && !this.#hasTime;
-  }
-  isTime() {
-    return this.#hasTime && !this.#hasDate;
-  }
-  isValid() {
-    return this.#hasDate || this.#hasTime;
-  }
-  toISOString() {
-    let iso = super.toISOString();
-    if (this.isDate())
-      return iso.slice(0, 10);
-    if (this.isTime())
-      return iso.slice(11, 23);
-    if (this.#offset === null)
-      return iso.slice(0, -1);
-    if (this.#offset === "Z" || this.#offset === "z")
-      return iso;
-    let offset = +this.#offset.slice(1, 3) * 60 + +this.#offset.slice(4, 6);
-    offset = this.#offset[0] === "-" ? offset : -offset;
-    let offsetDate = new Date(this.getTime() - offset * 6e4);
-    return offsetDate.toISOString().slice(0, -1) + this.#offset;
-  }
-  static wrapAsOffsetDateTime(jsDate, offset = "Z") {
-    let date = new _TomlDate(jsDate);
-    date.#offset = offset;
-    return date;
-  }
-  static wrapAsLocalDateTime(jsDate) {
-    let date = new _TomlDate(jsDate);
-    date.#offset = null;
-    return date;
-  }
-  static wrapAsLocalDate(jsDate) {
-    let date = new _TomlDate(jsDate);
-    date.#hasTime = false;
-    date.#offset = null;
-    return date;
-  }
-  static wrapAsLocalTime(jsDate) {
-    let date = new _TomlDate(jsDate);
-    date.#hasDate = false;
-    date.#offset = null;
-    return date;
-  }
-};
-
-// node_modules/smol-toml/dist/extract.js
-function isDigit(char, base = 10) {
-  return base === 16 ? char > 47 && char < 58 || char > 64 && char < 71 || char > 96 && char < 103 : char > 47 && char < 48 + base;
+function isPcmInput(src) {
+  return typeof src === "object" && src !== null && "left" in src && src.left instanceof Float32Array && "sampleRate" in src;
 }
-function isEndOfValue(char, delim) {
-  return char === 32 || char === 9 || char === 10 || char === 13 || // Structure end or next value delimiter
-  delim && (char === delim || char === 44) || // Comment
-  char === 35;
+function isAudioBufferLike(src) {
+  return typeof src === "object" && src !== null && typeof src.getChannelData === "function" && typeof src.sampleRate === "number";
 }
-function extractValue(ctx, end) {
-  let errPtr = ctx.p;
-  let c = ctx.s.charCodeAt(ctx.p);
-  if (c === 91 || c === 123) {
-    ctx.d-- || TomlError.x("document contains excessively nested structures. aborting.", ctx);
-    let value = c === 91 ? parseArray(ctx) : parseInlineTable(ctx);
-    ctx.d++;
-    return value;
+async function loadSoundtrack(source, opts = {}) {
+  if (isPcmInput(source)) {
+    return new Soundtrack(source, opts);
   }
-  if (c === 34 || c === 39) {
-    return parseString(ctx);
+  if (isAudioBufferLike(source)) {
+    const left2 = new Float32Array(source.getChannelData(0));
+    const right2 = source.numberOfChannels > 1 ? new Float32Array(source.getChannelData(1)) : new Float32Array(left2);
+    return new Soundtrack({ left: left2, right: right2, sampleRate: source.sampleRate }, opts);
   }
-  if (c === 116) {
-    if (ctx.s.charCodeAt(++ctx.p) !== 114 || ctx.s.charCodeAt(++ctx.p) !== 117 || ctx.s.charCodeAt(++ctx.p) !== 101)
-      TomlError.x("invalid value", ctx, errPtr);
-    return ctx.p++, true;
-  }
-  if (c === 102) {
-    if (ctx.s.charCodeAt(++ctx.p) !== 97 || ctx.s.charCodeAt(++ctx.p) !== 108 || ctx.s.charCodeAt(++ctx.p) !== 115 || ctx.s.charCodeAt(++ctx.p) !== 101)
-      TomlError.x("invalid value", ctx, errPtr);
-    return ctx.p++, false;
-  }
-  if (c === 43 || c === 45) {
-    return parseNumber(ctx, ctx.p, ctx.s.charCodeAt(++ctx.p), 44 - c, end);
-  }
-  if (ctx.s.charCodeAt(ctx.p + 4) === 45 && ctx.s.charCodeAt(ctx.p + 7) === 45) {
-    return parseDate(ctx, c, end);
-  }
-  if (ctx.s.charCodeAt(ctx.p + 2) === 58) {
-    return parseTime(ctx, c, end);
-  }
-  return parseNumber(ctx, ctx.p, c, 0, end);
-}
-function parseNumber(ctx, startPtr, startChr, sign, endChr) {
-  let c = startChr;
-  let state = 0;
-  let hasUnderscores = false;
-  if (c === 105) {
-    if (ctx.s.charCodeAt(++ctx.p) !== 110 || ctx.s.charCodeAt(++ctx.p) !== 102)
-      TomlError.x("invalid value", ctx, startPtr);
-    return ctx.p++, (sign || 1) / 0;
-  }
-  if (c === 110) {
-    if (ctx.s.charCodeAt(++ctx.p) !== 97 || ctx.s.charCodeAt(++ctx.p) !== 110)
-      TomlError.x("invalid value", ctx, startPtr);
-    return ctx.p++, NaN;
-  }
-  if (c === 48) {
-    if (++ctx.p >= ctx.s.length || isEndOfValue(c = ctx.s.charCodeAt(ctx.p), endChr))
-      return ctx.bi === true ? 0n : 0;
-    if (!sign) {
-      if (c === 120)
-        return parseIntegerBaseN(ctx, startPtr, 16, endChr);
-      else if (c === 98)
-        return parseIntegerBaseN(ctx, startPtr, 2, endChr);
-      else if (c === 111)
-        return parseIntegerBaseN(ctx, startPtr, 8, endChr);
+  let raw;
+  if (typeof source === "string" || source instanceof URL) {
+    const resp = await fetch(String(source));
+    if (!resp.ok) {
+      throw new Error(`Failed to fetch soundtrack "${String(source)}": HTTP ${resp.status}`);
     }
-    if (c === 46)
-      state = 2;
-    else if (c === 101 || c === 69)
-      state = 4;
-    else
-      TomlError.x("illegal leading zero", ctx, startPtr);
-  } else if (!isDigit(c))
-    TomlError.x("invalid value", ctx, startPtr);
-  while (++ctx.p < ctx.s.length && (c = ctx.s.charCodeAt(ctx.p), !isEndOfValue(c, endChr))) {
-    if (!state)
-      state = 1;
-    if (c === 95) {
-      if (!(state & 1))
-        TomlError.x("illegal underscore", ctx);
-      state += 11;
-      hasUnderscores = true;
-    } else if (state === 1 && c === 46)
-      state = 2;
-    else if ((state === 1 || state === 3) && (c === 101 || c === 69))
-      state = 4;
-    else if (state === 4 && (c === 43 || c === 45)) {
-      state = 6;
-    } else if (!isDigit(c))
-      TomlError.x(`illegal character in numeric literal`, ctx);
-    else if (state > 9)
-      state -= 11;
-    else if (!(state & 1))
-      state++;
+    raw = await resp.arrayBuffer();
+  } else if (source instanceof ArrayBuffer) {
+    raw = source.slice(0);
+  } else if (source instanceof Uint8Array) {
+    raw = source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength);
+  } else {
+    raw = await source.arrayBuffer();
   }
-  if (!state) {
-    let val = (startChr - 48) * (sign || 1);
-    return ctx.bi === true ? BigInt(val) : val;
-  }
-  if (!(state & 1))
-    TomlError.x("unfinished numeric value", ctx, startPtr);
-  let str = ctx.s.slice(startPtr, ctx.p);
-  if (hasUnderscores)
-    str = str.replaceAll("_", "");
-  return state > 1 ? parseFloat(str) : parseInteger(ctx, str, 10, startPtr);
-}
-function parseIntegerBaseN(ctx, startPtr, base, endChr) {
-  let c, underscore = 1;
-  while (++ctx.p < ctx.s.length && (c = ctx.s.charCodeAt(ctx.p), !isEndOfValue(c, endChr))) {
-    if (c === 95) {
-      if (underscore & 1)
-        TomlError.x("illegal underscore", ctx);
-      underscore = 3;
-    } else if (!isDigit(c, base))
-      TomlError.x(`illegal character in numeric literal`, ctx);
-    else if (underscore & 1)
-      underscore--;
-  }
-  if (underscore & 1)
-    TomlError.x("unfinished numeric value", ctx);
-  let str = ctx.s.slice(startPtr + 2, ctx.p);
-  if (underscore)
-    str = str.replaceAll("_", "");
-  return parseInteger(ctx, str, base, startPtr);
-}
-function parseInteger(ctx, str, base, startPtr) {
-  if (ctx.bi !== true)
-    int: {
-      let val = parseInt(str, base);
-      if (!Number.isSafeInteger(val)) {
-        if (ctx.bi)
-          break int;
-        TomlError.x("integer value cannot be represented losslessly", ctx, startPtr);
-      }
-      return val;
-    }
-  return base === 10 ? BigInt(str) : BigInt((base === 2 ? "0b" : base === 8 ? "0o" : "0x") + str);
-}
-function parseDate(ctx, c, endChr) {
-  let startPtr = ctx.p++, unsafeSeparator;
-  if (!isDigit(c) || !isDigit(ctx.s.charCodeAt(ctx.p++)) || !isDigit(ctx.s.charCodeAt(ctx.p++)) || !isDigit(ctx.s.charCodeAt(ctx.p++))) {
-    return parseNumber(ctx, ctx.p = startPtr, c, 0, endChr);
-  }
-  ctx.p += 5;
-  if (!isDigit(ctx.s.charCodeAt(ctx.p++)))
-    TomlError.x("invalid date-time: date part is malformed", ctx, startPtr);
-  if (ctx.p >= ctx.s.length || ((c = ctx.s.charCodeAt(ctx.p)) !== 32 || (unsafeSeparator = true, !isDigit(ctx.s.charCodeAt(ctx.p + 1)))) && c !== 84 && c !== 116) {
-    let t2 = ctx.s.slice(startPtr, ctx.p);
-    return readDate(ctx, t2, 3, false, startPtr);
-  }
-  if (ctx.s.charCodeAt(ctx.p += 3) !== 58)
-    TomlError.x("invalid date-time: time part is malformed", ctx, startPtr);
-  if (ctx.s.charCodeAt(ctx.p += 3) === 58)
-    ctx.p += 3;
-  if (ctx.s.charCodeAt(ctx.p) === 46)
-    while (isDigit(ctx.s.charCodeAt(++ctx.p)))
-      ;
-  if (c = ctx.s.charCodeAt(ctx.p)) {
-    if (c === 90 || c === 122) {
-      let t2 = ctx.s.slice(startPtr, ++ctx.p);
-      return readDate(ctx, t2, 1, unsafeSeparator, startPtr, "[+00:00]");
-    }
-    if (c === 43 || c === 45) {
-      let t2 = ctx.s.slice(startPtr, ctx.p += 6);
-      return readDate(ctx, t2, 1, unsafeSeparator, startPtr, !ctx.ld && "[" + ctx.s.slice(ctx.p - 6, ctx.p) + "]");
-    }
-  }
-  let t = ctx.s.slice(startPtr, ctx.p);
-  return readDate(ctx, t, 2, unsafeSeparator, startPtr);
-}
-function parseTime(ctx, c, endChr) {
-  let start = ctx.p;
-  if (!isDigit(c) || !isDigit(ctx.s.charCodeAt(++ctx.p))) {
-    return parseNumber(ctx, --ctx.p, c, 0, endChr);
-  }
-  if (ctx.s.charCodeAt(ctx.p += 4) === 58)
-    ctx.p += 3;
-  if (ctx.s.charCodeAt(ctx.p) === 46)
-    while (isDigit(ctx.s.charCodeAt(++ctx.p)))
-      ;
-  let t = ctx.s.slice(start, ctx.p);
-  return readDate(ctx, t, 4, false, start);
-}
-function readDate(ctx, str, type, unsafeDelim, errPtr, temporalSuffix) {
-  if (ctx.ld) {
-    let date = new TomlDate(str, type, unsafeDelim);
-    if (!date.isValid())
-      TomlError.x("invalid date", ctx, errPtr);
-    return date;
-  }
-  try {
-    if (temporalSuffix)
-      str += temporalSuffix;
-    switch (type) {
-      case 1:
-        return Temporal.ZonedDateTime.from(str);
-      case 2:
-        return Temporal.PlainDateTime.from(str);
-      case 3:
-        return Temporal.PlainDate.from(str);
-      case 4:
-        return Temporal.PlainTime.from(str);
-    }
-  } catch (e) {
-    TomlError.x(e instanceof Error ? e.message : "" + e, ctx, errPtr);
-  }
-}
-
-// node_modules/smol-toml/dist/util.js
-function skipComment(ctx) {
-  for (; ctx.p < ctx.s.length; ctx.p++) {
-    let c = ctx.s.charCodeAt(ctx.p);
-    if (c === 10)
-      break;
-    if (c === 13 && ctx.s.charCodeAt(ctx.p + 1) === 10) {
-      ctx.p++;
-      break;
-    }
-    if (c < 32 && c !== 9 || c === 127) {
-      TomlError.x("control characters are not allowed in comments", ctx);
-    }
-  }
-}
-function skipVoid(ctx, banNewLines, banComments) {
-  let c;
-  while (ctx.p < ctx.s.length) {
-    while (ctx.p < ctx.s.length && ((c = ctx.s.charCodeAt(ctx.p)) === 32 || c === 9 || !banNewLines && (c === 10 || c === 13 && ctx.s.charCodeAt(ctx.p + 1) === 10)))
-      ctx.p++;
-    if (banComments || c !== 35)
-      break;
-    skipComment(ctx);
-  }
-}
-
-// node_modules/smol-toml/dist/struct.js
-function parseKey(ctx, end = 61) {
-  let startPtr;
-  let state = 0;
-  let parsed = [];
-  let sliceStart;
-  let c = ctx.s.charCodeAt(startPtr = ctx.p);
-  do {
-    if (c === end) {
-      if (!state)
-        TomlError.x("unexpected end of key", ctx);
-      if (state === 1)
-        parsed.push(ctx.s.slice(sliceStart, ctx.p));
-      return ctx.p++, parsed;
-    } else if (c === 46) {
-      if (!state)
-        TomlError.x("illegal empty bare key", ctx);
-      if (state === 1)
-        parsed.push(ctx.s.slice(sliceStart, ctx.p));
-      state = 0;
-    } else if (!state && (c === 34 || c === 39)) {
-      if (c === ctx.s.charCodeAt(ctx.p + 1) && c === ctx.s.charCodeAt(ctx.p + 2))
-        TomlError.x("illegal quoted key: multiline strings are not allowed", ctx);
-      parsed.push(parseString(ctx));
-      state = 2;
-      ctx.p--;
-    } else if (c === 32 || c === 9) {
-      if (state === 1) {
-        parsed.push(ctx.s.slice(sliceStart, ctx.p));
-        state = 2;
-      }
-    } else if (state === 2 || c < 48 && c !== 45 || c > 57 && c < 65 || c > 90 && c < 97 && c !== 95 || c > 122) {
-      TomlError.x("illegal character in key", ctx);
-    } else if (!state) {
-      state = 1;
-      sliceStart = ctx.p;
-    }
-  } while (c = ctx.s.charCodeAt(++ctx.p));
-  TomlError.x("incomplete key-value: cannot find end of key", ctx, startPtr);
-}
-function parseInlineTable(ctx) {
-  let startPtr = ctx.p++;
-  let res = /* @__PURE__ */ Object.create(null);
-  let seen = /* @__PURE__ */ new Set();
-  let c;
-  while (ctx.p < ctx.s.length) {
-    skipVoid(ctx);
-    if ((c = ctx.s.charCodeAt(ctx.p)) === 125) {
-      ctx.p++;
-      return res;
-    }
-    let k;
-    let t = res;
-    let hasOwn = false;
-    let errPtr = ctx.p;
-    let key = parseKey(ctx);
-    for (let i = 0; i < key.length; i++) {
-      if (i)
-        t = hasOwn ? t[k] : t[k] = /* @__PURE__ */ Object.create(null);
-      k = key[i];
-      if ((hasOwn = Object.hasOwn(t, k)) && (typeof t[k] !== "object" || seen.has(t[k]))) {
-        TomlError.x("trying to redefine an already defined value", ctx, errPtr);
-      }
-      let unsafe = k === "__proto__";
-      if (ctx.uk && (unsafe || k === "constructor")) {
-        t = ctx.uk !== 1 && TomlError.x("document contains an unsafe property", ctx, errPtr);
-        break;
-      }
-      if (!hasOwn && unsafe) {
-        Object.defineProperty(t, k, { enumerable: true, configurable: true, writable: true });
-      }
-    }
-    if (hasOwn) {
-      TomlError.x("trying to redefine an already defined value", ctx, errPtr);
-    }
-    skipVoid(ctx, true, true);
-    let value = extractValue(
-      ctx,
-      125
-      /* } */
-    );
-    if (t && typeof (t[k] = value) === "object")
-      seen.add(value);
-    skipVoid(ctx);
-    if ((c = ctx.s.charCodeAt(ctx.p++)) === 125) {
-      return res;
-    }
-    if (c !== 44)
-      TomlError.x("expected comma or end of structure", ctx, ctx.p - 1);
-  }
-  TomlError.x("unfinished table", ctx, startPtr);
-}
-function parseArray(ctx) {
-  let startPtr = ctx.p++;
-  let res = [];
-  let c;
-  while (ctx.p < ctx.s.length) {
-    skipVoid(ctx);
-    if ((c = ctx.s.charCodeAt(ctx.p)) === 93) {
-      ctx.p++;
-      return res;
-    }
-    res.push(extractValue(
-      ctx,
-      93
-      /* ] */
-    ));
-    skipVoid(ctx);
-    if ((c = ctx.s.charCodeAt(ctx.p++)) === 93) {
-      return res;
-    }
-    if (c !== 44)
-      TomlError.x("expected comma or end of structure", ctx, ctx.p - 1);
-  }
-  TomlError.x("unfinished array", ctx, startPtr);
-}
-
-// node_modules/smol-toml/dist/parse.js
-function peekTable(ctx, key, table, meta, type) {
-  let t = table;
-  let m = meta;
-  let k;
-  let hasOwn = false;
-  let state;
-  for (let i = 0; i < key.length; i++) {
-    if (i) {
-      t = hasOwn ? t[k] : t[k] = /* @__PURE__ */ Object.create(null);
-      m = (state = m[k]).c;
-      if (type === 0 && (state.t === 1 || state.t === 2)) {
-        return null;
-      }
-      if (state.t === 2) {
-        let l = t.length - 1;
-        t = t[l];
-        m = m[l].c;
-      }
-    }
-    k = key[i];
-    if ((hasOwn = Object.hasOwn(t, k)) && m[k]?.t === 0 && m[k]?.d) {
-      return null;
-    }
-    if (!hasOwn) {
-      let unsafe = k === "__proto__";
-      if (ctx.uk && (unsafe || k === "constructor"))
-        return false;
-      if (unsafe) {
-        Object.defineProperty(t, k, { enumerable: true, configurable: true, writable: true });
-        Object.defineProperty(m, k, { enumerable: true, configurable: true, writable: true });
-      }
-      m[k] = {
-        t: i < key.length - 1 && type === 2 ? 3 : type,
-        d: false,
-        i: 0,
-        c: /* @__PURE__ */ Object.create(null)
-      };
-    }
-  }
-  state = m[k];
-  if (state.t !== type && !(type === 1 && state.t === 3)) {
-    return null;
-  }
-  if (type === 2) {
-    if (!state.d) {
-      state.d = true;
-      t[k] = [];
-    }
-    t[k].push(t = /* @__PURE__ */ Object.create(null));
-    state.c[state.i++] = state = { t: 1, d: false, i: 0, c: /* @__PURE__ */ Object.create(null) };
-  }
-  if (state.d) {
-    return null;
-  }
-  state.d = true;
-  if (type === 1) {
-    t = hasOwn ? t[k] : t[k] = /* @__PURE__ */ Object.create(null);
-  } else if (type === 0 && hasOwn) {
-    return null;
-  }
-  return [k, t, state.c];
-}
-function validateTablePeek(ctx, peek, ptr) {
-  if (peek === null || ctx.uk === 2)
-    TomlError.x(peek === null ? "trying to redefine an already defined table or value" : "document contains an unsafe property", ctx, ptr);
-}
-function parse(toml, options = {}) {
-  let ctx = {
-    s: toml,
-    p: 0,
-    d: options.maxDepth ?? 1e3,
-    bi: options.integersAsBigInt ?? false,
-    ld: options.useLegacyDate ?? true,
-    uk: options.unsafeKeyBehaviour === "throw" ? 2 : options.unsafeKeyBehaviour === "drop" ? 1 : 0
-  };
-  let res = /* @__PURE__ */ Object.create(null);
-  let meta = /* @__PURE__ */ Object.create(null);
-  let tmp;
-  let skipping = false;
-  let tbl = res;
-  let m = meta;
-  if (toml.charCodeAt(0) === 65279)
-    ctx.p++;
-  skipVoid(ctx);
-  while (ctx.p < toml.length) {
-    if (toml.charCodeAt(ctx.p) === 91) {
-      let isTableArray = toml.charCodeAt(++ctx.p) === 91;
-      tmp = ctx.p += +isTableArray;
-      skipping = false;
-      let k = parseKey(
-        ctx,
-        93
-        /* ] */
-      );
-      if (isTableArray) {
-        if (toml.charCodeAt(ctx.p) !== 93) {
-          TomlError.x("expected end of table array declaration", ctx);
-        }
-        ctx.p++;
-      }
-      let p = peekTable(
-        ctx,
-        k,
-        res,
-        meta,
-        isTableArray ? 2 : 1
-        /* Type.EXPLICIT */
-      );
-      if (!p) {
-        validateTablePeek(ctx, p, tmp);
-        skipping = true;
-      } else {
-        m = p[2];
-        tbl = p[1];
-      }
-    } else {
-      tmp = ctx.p;
-      let k = parseKey(ctx);
-      let p = peekTable(
-        ctx,
-        k,
-        tbl,
-        m,
-        0
-        /* Type.DOTTED */
-      );
-      if (!p && !skipping)
-        validateTablePeek(ctx, p, tmp);
-      skipVoid(ctx, true, true);
-      let v = extractValue(ctx, void 0);
-      if (p && !skipping)
-        p[1][p[0]] = v;
-    }
-    skipVoid(ctx, true);
-    if (ctx.p < toml.length && (tmp = toml.charCodeAt(ctx.p)) !== 10 && (tmp !== 13 || toml.charCodeAt(ctx.p + 1) !== 10)) {
-      TomlError.x("each key-value declaration must be followed by an end-of-line", ctx);
-    }
-    skipVoid(ctx);
-  }
-  return res;
-}
-
-// node_modules/smol-toml/dist/stringify.js
-var BARE_KEY = /^[a-z0-9-_]+$/i;
-var HAS_WELLFORMED = !!"".isWellFormed;
-function extendedTypeOf(obj) {
-  let type = typeof obj;
-  if (type === "object") {
-    if (Array.isArray(obj))
-      return "array";
-    if (typeof obj.getUTCDate === "function" && obj instanceof Date)
-      return "date";
-    if (globalThis.Temporal) {
-      if (obj.until) {
-        if (obj instanceof Temporal.ZonedDateTime)
-          return "temporal/tz+uc";
-        if (obj instanceof Temporal.PlainDateTime || obj instanceof Temporal.PlainDate)
-          return "temporal/uc";
-        if (obj instanceof Temporal.PlainTime || obj instanceof Temporal.Instant)
-          return "temporal";
-        if (obj instanceof Temporal.PlainYearMonth)
-          return "temporal/x";
-      } else if (obj.toPlainDate && obj instanceof Temporal.PlainMonthDay || obj.negated && obj instanceof Temporal.Duration) {
-        return "temporal/x";
-      }
-    }
-  }
-  return type;
-}
-function isArrayOfTables(obj) {
-  for (let i = 0; i < obj.length; i++) {
-    if (extendedTypeOf(obj[i]) !== "object")
-      return false;
-  }
-  return obj.length != 0;
-}
-function formatWellFormedStringUnchecked(s) {
-  return JSON.stringify(s).replaceAll("\x7F", "\\u007f");
-}
-function formatString(s) {
-  return formatWellFormedStringUnchecked(HAS_WELLFORMED ? s.toWellFormed() : s);
-}
-function formatKey(s) {
-  if (BARE_KEY.test(s))
-    return s;
-  if (HAS_WELLFORMED && !s.isWellFormed())
-    throw new RangeError("key contains illegal lone surrogates");
-  return formatWellFormedStringUnchecked(s);
-}
-function stringifyValue(val, type, depth, numberAsFloat, strictTemporal) {
-  if (depth === 0) {
-    throw new Error("Could not stringify the object: maximum object depth exceeded");
-  }
-  switch (type) {
-    // @ts-expect-error -- intentional fallthrough case
-    case "number":
-      if (isNaN(val))
-        return "nan";
-      if (val === Infinity)
-        return "inf";
-      if (val === -Infinity)
-        return "-inf";
-      if (Number.isInteger(val) && (numberAsFloat || !Number.isSafeInteger(val)))
-        return val.toFixed(1);
-    case "bigint":
-    case "boolean":
-    case "temporal":
-      return val.toString();
-    case "string":
-      return formatString(val);
-    case "date":
-      if (isNaN(val.getTime()))
-        throw new TypeError("cannot serialize invalid date");
-      return val.toISOString();
-    case "object":
-      return stringifyInlineTable(val, depth, numberAsFloat, strictTemporal);
-    case "array":
-      return stringifyArray(val, depth, numberAsFloat, strictTemporal);
-    // @ts-expect-error -- intentional fallthrough case
-    case "temporal/tz+uc":
-      if (strictTemporal) {
-        let tz = val.timeZoneId;
-        let tzc = tz.charCodeAt(0);
-        if (
-          // Classic offset
-          tzc !== 43 && tzc !== 45 && // Fast pre-check pass; see below for the actually accepted values
-          (tzc !== 85 && tzc !== 71 && tzc !== 90 && tzc !== 69 || // UTC and its aliases; Temporal implementations don't all canonicalise unfortunately
-          tz !== "UTC" && tz !== "UCT" && tz !== "Universal" && tz !== "Zulu" && // GMT is a TZ but it's for all intents and purposes equivalent to UTC. Safe to downgrade.
-          !tz.startsWith("GMT") && tz !== "Greenwich" && // Etc/* are all safe to downgrade to offset (either UTC, GMT, or offset)
-          !tz.startsWith("Etc/"))
-        ) {
-          throw new TypeError("Temporal objects with an IANA timezone are not allowed in Temporal strict mode");
-        }
-      }
-    case "temporal/uc":
-      if (strictTemporal && val.calendarId !== "iso8601")
-        throw new TypeError("Temporal objects with a non-default calendar are not allowed in Temporal strict mode");
-      return val.toString({
-        calendarName: "never",
-        timeZoneName: "never"
+  const g = globalThis;
+  let decoded;
+  if (g.OfflineAudioContext) {
+    const ctx = new g.OfflineAudioContext(2, 1, 48e3);
+    decoded = await ctx.decodeAudioData(raw);
+  } else if (g.AudioContext ?? g.webkitAudioContext) {
+    const Ctor = g.AudioContext ?? g.webkitAudioContext;
+    const ctx = new Ctor();
+    try {
+      decoded = await ctx.decodeAudioData(raw);
+    } finally {
+      void ctx.close().catch(() => {
       });
-    case "temporal/x":
-      throw new TypeError("Unsupported " + val[Symbol.toStringTag]);
-  }
-}
-function stringifyInlineTable(obj, depth, numberAsFloat, strictTemporal) {
-  let keys = Object.keys(obj);
-  if (keys.length === 0)
-    return "{}";
-  let res = "{ ";
-  for (let i = 0; i < keys.length; i++) {
-    let k = keys[i];
-    if (i)
-      res += ", ";
-    res += formatKey(k) + " = " + stringifyValue(obj[k], extendedTypeOf(obj[k]), depth - 1, numberAsFloat, strictTemporal);
-  }
-  return res + " }";
-}
-function stringifyArray(array, depth, numberAsFloat, strictTemporal) {
-  if (array.length === 0)
-    return "[]";
-  let res = "[ ";
-  for (let i = 0; i < array.length; i++) {
-    if (i)
-      res += ", ";
-    if (array[i] === null || array[i] === void 0) {
-      throw new TypeError("arrays cannot contain null or undefined values");
     }
-    res += stringifyValue(array[i], extendedTypeOf(array[i]), depth - 1, numberAsFloat, strictTemporal);
+  } else {
+    throw new Error("WebAudio AudioContext is unavailable in this environment.");
   }
-  return res + " ]";
+  const left = new Float32Array(decoded.getChannelData(0));
+  const right = decoded.numberOfChannels > 1 ? new Float32Array(decoded.getChannelData(1)) : new Float32Array(left);
+  return new Soundtrack({ left, right, sampleRate: decoded.sampleRate }, opts);
 }
-function stringifyArrayTable(array, key, depth, numberAsFloat, strictTemporal) {
-  if (depth === 0) {
-    throw new Error("Could not stringify the object: maximum object depth exceeded");
-  }
-  let res = "";
-  for (let i = 0; i < array.length; i++) {
-    res += `${res && "\n"}[[${key}]]
-`;
-    res += stringifyTable(0, array[i], key, depth, numberAsFloat, strictTemporal);
-  }
-  return res;
-}
-function stringifyTable(tableKey, obj, prefix, depth, numberAsFloat, strictTemporal) {
-  if (depth === 0) {
-    throw new Error("Could not stringify the object: maximum object depth exceeded");
-  }
-  let preamble = "";
-  let tables = "";
-  let keys = Object.keys(obj);
-  for (let i = 0; i < keys.length; i++) {
-    let k = keys[i];
-    if (obj[k] !== null && obj[k] !== void 0) {
-      let type = extendedTypeOf(obj[k]);
-      if (type === "symbol" || type === "function") {
-        throw new TypeError(`cannot serialize values of type '${type}'`);
-      }
-      let key = formatKey(k);
-      if (type === "array" && isArrayOfTables(obj[k])) {
-        tables += (tables && "\n") + stringifyArrayTable(obj[k], prefix ? `${prefix}.${key}` : key, depth - 1, numberAsFloat, strictTemporal);
-      } else if (type === "object") {
-        let tblKey = prefix ? `${prefix}.${key}` : key;
-        tables += (tables && "\n") + stringifyTable(tblKey, obj[k], tblKey, depth - 1, numberAsFloat, strictTemporal);
-      } else {
-        preamble += key;
-        preamble += " = ";
-        preamble += stringifyValue(obj[k], type, depth, numberAsFloat, strictTemporal);
-        preamble += "\n";
-      }
-    }
-  }
-  if (tableKey && (preamble || !tables))
-    preamble = preamble ? `[${tableKey}]
-${preamble}` : `[${tableKey}]`;
-  return preamble && tables ? `${preamble}
-${tables}` : preamble || tables;
-}
-function stringify(obj, { maxDepth = 1e3, numbersAsFloat = false, strictTemporal = false } = {}) {
-  if (extendedTypeOf(obj) !== "object") {
-    throw new TypeError("stringify can only be called with an object");
-  }
-  let str = stringifyTable(0, obj, "", maxDepth, numbersAsFloat, strictTemporal);
-  if (str[str.length - 1] !== "\n")
-    return str + "\n";
-  return str;
-}
-
-// dist/format.js
-function parseSceneSource(raw, format = "auto") {
-  const trimmed = raw.trim();
-  const detected = format === "auto" ? trimmed.startsWith("{") ? "json" : "toml" : format;
-  const parsed = detected === "json" ? JSON.parse(trimmed) : parse(trimmed);
-  if (!parsed || typeof parsed !== "object") {
-    throw new Error("Scene must be an object.");
-  }
-  if (typeof parsed.width !== "number" || typeof parsed.height !== "number" || parsed.width < 64 || parsed.height < 64) {
-    throw new Error("Scene requires numeric width and height (>= 64).");
-  }
-  if (typeof parsed.duration !== "number" || parsed.duration <= 0 || parsed.duration > 300) {
-    throw new Error("Scene duration must be between 0.1 and 300 seconds.");
-  }
-  if (!Array.isArray(parsed.layers)) {
-    throw new Error("Scene requires a layers array.");
-  }
+var decodeSoundtrack = loadSoundtrack;
+function createSoundtrackHandle(source, options = {}) {
+  let track = isPcmInput(source) ? new Soundtrack(source, options) : isAudioBufferLike(source) ? new Soundtrack({
+    left: new Float32Array(source.getChannelData(0)),
+    right: source.numberOfChannels > 1 ? new Float32Array(source.getChannelData(1)) : void 0,
+    sampleRate: source.sampleRate
+  }, options) : null;
+  const ready = track ? Promise.resolve(track) : loadSoundtrack(source, options).then((t) => {
+    track = t;
+    return t;
+  });
   return {
-    id: typeof parsed.id === "string" && parsed.id ? parsed.id : "custom-scene",
-    title: typeof parsed.title === "string" && parsed.title ? parsed.title : "Custom Scene",
-    description: typeof parsed.description === "string" ? parsed.description : void 0,
-    width: Math.round(parsed.width),
-    height: Math.round(parsed.height),
-    fps: typeof parsed.fps === "number" && parsed.fps >= 12 ? parsed.fps : 60,
-    duration: parsed.duration,
-    background: typeof parsed.background === "string" ? parsed.background : "#F5F5F7",
-    fonts: Array.isArray(parsed.fonts) ? parsed.fonts : void 0,
-    fontFamily: typeof parsed.fontFamily === "string" ? parsed.fontFamily : void 0,
-    shutterAngle: typeof parsed.shutterAngle === "number" ? parsed.shutterAngle : 180,
-    shader: parsed.shader && typeof parsed.shader === "object" ? parsed.shader : void 0,
-    shaderCues: Array.isArray(parsed.shaderCues) ? parsed.shaderCues : void 0,
-    audio: parsed.audio && typeof parsed.audio === "object" ? parsed.audio : void 0,
-    camera: Array.isArray(parsed.camera) ? parsed.camera : void 0,
-    layers: parsed.layers,
-    assets: parsed.assets && typeof parsed.assets === "object" ? parsed.assets : void 0
+    source,
+    options,
+    get loaded() {
+      return track !== null;
+    },
+    get track() {
+      return track;
+    },
+    ready,
+    rms: (t) => track?.rms(t) ?? 0,
+    bass: (t) => track?.bass(t) ?? 0,
+    mid: (t) => track?.mid(t) ?? 0,
+    high: (t) => track?.high(t) ?? 0,
+    bands: (t) => track?.bands(t) ?? { rms: 0, bass: 0, mid: 0, high: 0 },
+    bandsAt: (t) => track?.bandsAt(t) ?? { rms: 0, bass: 0, mid: 0, high: 0 }
   };
 }
-function stringifySceneToml(scene) {
-  const clean = JSON.parse(JSON.stringify(scene));
-  return stringify(clean);
+
+// dist/reactive.js
+function makeSpringSpec(cfg = {}) {
+  return Object.freeze({
+    kind: "spring",
+    stiffness: cfg.stiffness ?? SPRING_PRESETS.spring.stiffness,
+    damping: cfg.damping ?? SPRING_PRESETS.spring.damping,
+    mass: cfg.mass ?? SPRING_PRESETS.spring.mass
+  });
+}
+var spring = Object.assign((config) => makeSpringSpec(config), {
+  default: makeSpringSpec(SPRING_PRESETS.spring),
+  snappy: makeSpringSpec(SPRING_PRESETS.springSnappy),
+  gentle: makeSpringSpec(SPRING_PRESETS.springGentle),
+  bouncy: makeSpringSpec(SPRING_PRESETS.springBouncy)
+});
+var HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+function isHexColor(v) {
+  return typeof v === "string" && HEX_COLOR_RE.test(v.trim());
+}
+function isVec3Value(v) {
+  if (Array.isArray(v)) {
+    return v.length === 3 && typeof v[0] === "number" && typeof v[1] === "number" && typeof v[2] === "number";
+  }
+  return typeof v === "object" && v !== null && "x" in v && "y" in v && "z" in v && typeof v.x === "number" && typeof v.y === "number" && typeof v.z === "number";
+}
+function isVec2Value(v) {
+  if (Array.isArray(v)) {
+    return v.length === 2 && typeof v[0] === "number" && typeof v[1] === "number";
+  }
+  return typeof v === "object" && v !== null && "x" in v && "y" in v && !("z" in v) && typeof v.x === "number" && typeof v.y === "number";
+}
+function inferPropKind(value) {
+  if (typeof value === "number")
+    return "number";
+  if (isVec3Value(value))
+    return "vec3";
+  if (isVec2Value(value))
+    return "vec2";
+  if (isHexColor(value))
+    return "color";
+  return "discrete";
+}
+function cloneValue(v, kind) {
+  if (kind === "vec2") {
+    if (Array.isArray(v))
+      return [v[0], v[1]];
+    const o = v;
+    return { x: o.x, y: o.y };
+  }
+  if (kind === "vec3") {
+    if (Array.isArray(v))
+      return [v[0], v[1], v[2]];
+    const o = v;
+    return { x: o.x, y: o.y, z: o.z };
+  }
+  return v;
+}
+function readVec2(v) {
+  return Array.isArray(v) ? [v[0], v[1]] : [v.x, v.y];
+}
+function writeVec2(template, x, y) {
+  return Array.isArray(template) ? [x, y] : { x, y };
+}
+function readVec3(v) {
+  return Array.isArray(v) ? [v[0], v[1], v[2]] : [v.x, v.y, v.z];
+}
+function writeVec3(template, x, y, z) {
+  return Array.isArray(template) ? [x, y, z] : { x, y, z };
+}
+function srgbToLinear(c) {
+  const x = clamp(c, 0, 1);
+  return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+}
+function linearToSrgb(c) {
+  const x = clamp(c, 0, 1);
+  return x <= 31308e-7 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
+}
+function parseHexRgba01(hex) {
+  const clean = hex.trim().replace(/^#/, "");
+  if (clean.length === 3 || clean.length === 4) {
+    const r2 = parseInt(clean[0] + clean[0], 16) / 255;
+    const g2 = parseInt(clean[1] + clean[1], 16) / 255;
+    const b2 = parseInt(clean[2] + clean[2], 16) / 255;
+    const hasAlpha2 = clean.length === 4;
+    const a2 = hasAlpha2 ? parseInt(clean[3] + clean[3], 16) / 255 : 1;
+    return [r2, g2, b2, a2, hasAlpha2];
+  }
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const hasAlpha = clean.length === 8;
+  const a = hasAlpha ? parseInt(clean.slice(6, 8), 16) / 255 : 1;
+  return [r, g, b, a, hasAlpha];
+}
+function rgbaToOklab(r, g, b, a) {
+  const lr = srgbToLinear(r);
+  const lg = srgbToLinear(g);
+  const lb = srgbToLinear(b);
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+    clamp(a, 0, 1)
+  ];
+}
+function oklabToHex(L, a, b, alpha, includeAlpha) {
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+  const l = l_ * l_ * l_;
+  const m = m_ * m_ * m_;
+  const s = s_ * s_ * s_;
+  const r = linearToSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s);
+  const g = linearToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s);
+  const bl = linearToSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s);
+  const toHex = (v) => Math.round(clamp(v, 0, 1) * 255).toString(16).padStart(2, "0");
+  const base = `#${toHex(r)}${toHex(g)}${toHex(bl)}`;
+  return includeAlpha ? `${base}${toHex(alpha)}` : base;
+}
+function lerpColorOKLab(hexA, hexB, t) {
+  const [r0, g0, b0, a0, ha0] = parseHexRgba01(hexA);
+  const [r1, g1, b1, a1, ha1] = parseHexRgba01(hexB);
+  const includeAlpha = ha0 || ha1;
+  const lab0 = rgbaToOklab(r0, g0, b0, a0);
+  const lab1 = rgbaToOklab(r1, g1, b1, a1);
+  return oklabToHex(lerp(lab0[0], lab1[0], t), lerp(lab0[1], lab1[1], t), lerp(lab0[2], lab1[2], t), clamp(lerp(lab0[3], lab1[3], t), 0, 1), includeAlpha);
+}
+function resolveEaseSpring(ease) {
+  if (!ease)
+    return { isSpring: false };
+  if (typeof ease === "object" && !Array.isArray(ease) && ease.kind === "spring") {
+    return {
+      isSpring: true,
+      cfg: { stiffness: ease.stiffness, damping: ease.damping, mass: ease.mass }
+    };
+  }
+  if (typeof ease === "string" && ease.startsWith("spring")) {
+    const preset = SPRING_PRESETS[ease] ?? SPRING_PRESETS.spring;
+    return { isSpring: true, cfg: preset };
+  }
+  return { isSpring: false };
+}
+function resolveEaseDuration(ease, duration) {
+  if (duration !== void 0)
+    return Math.max(0, duration);
+  const { isSpring, cfg } = resolveEaseSpring(ease);
+  return isSpring ? estimateSpringDuration(cfg) : 0.5;
+}
+function estimateSpringDuration(cfg = {}) {
+  const k = cfg.stiffness ?? SPRING_PRESETS.spring.stiffness;
+  const c = cfg.damping ?? SPRING_PRESETS.spring.damping;
+  const m = cfg.mass ?? SPRING_PRESETS.spring.mass;
+  const w0 = Math.sqrt(k / m);
+  const zeta = c / (2 * Math.sqrt(k * m));
+  const eps = 2e-3;
+  let dur;
+  if (zeta < 1) {
+    dur = -Math.log(eps) / Math.max(1e-4, zeta * w0);
+  } else if (Math.abs(zeta - 1) < 1e-4) {
+    dur = (-Math.log(eps) + 1.5) / Math.max(1e-4, w0);
+  } else {
+    const slowRate = w0 * (zeta - Math.sqrt(zeta * zeta - 1));
+    dur = -Math.log(eps) / Math.max(1e-4, slowRate);
+  }
+  return clamp(dur, 0.15, 4);
+}
+function stepSpringScalar(pos, vel, target, dt, cfg) {
+  const d0 = pos - target;
+  if (Math.abs(d0) < 1e-4 && Math.abs(vel) < 1e-4) {
+    return [target, 0];
+  }
+  const k = cfg.stiffness ?? SPRING_PRESETS.spring.stiffness;
+  const c = cfg.damping ?? SPRING_PRESETS.spring.damping;
+  const m = cfg.mass ?? SPRING_PRESETS.spring.mass;
+  const w0 = Math.sqrt(k / m);
+  const zeta = c / (2 * Math.sqrt(k * m));
+  let d;
+  let v;
+  if (zeta < 1 - 1e-4) {
+    const wd = w0 * Math.sqrt(1 - zeta * zeta);
+    const decay = Math.exp(-zeta * w0 * dt);
+    const cos = Math.cos(wd * dt);
+    const sin = Math.sin(wd * dt);
+    const A = d0;
+    const B = (vel + zeta * w0 * d0) / wd;
+    d = decay * (A * cos + B * sin);
+    v = decay * ((-zeta * w0 * A + wd * B) * cos + (-zeta * w0 * B - wd * A) * sin);
+  } else if (Math.abs(zeta - 1) <= 1e-4) {
+    const decay = Math.exp(-w0 * dt);
+    const A = d0;
+    const B = vel + w0 * d0;
+    d = decay * (A + B * dt);
+    v = decay * (B - w0 * (A + B * dt));
+  } else {
+    const sq = Math.sqrt(zeta * zeta - 1);
+    const r1 = -w0 * (zeta - sq);
+    const r2 = -w0 * (zeta + sq);
+    const c2 = (vel - r1 * d0) / (r2 - r1);
+    const c1 = d0 - c2;
+    const e1 = Math.exp(r1 * dt);
+    const e2 = Math.exp(r2 * dt);
+    d = c1 * e1 + c2 * e2;
+    v = c1 * r1 * e1 + c2 * r2 * e2;
+  }
+  if (Math.abs(d) < 1e-4 && Math.abs(v) < 1e-4) {
+    return [target, 0];
+  }
+  return [target + d, v];
+}
+function interpolatePropValue(from, to, e, kind, template) {
+  switch (kind) {
+    case "number":
+      return lerp(from, to, e);
+    case "vec2": {
+      const [x0, y0] = readVec2(from);
+      const [x1, y1] = readVec2(to);
+      return writeVec2(template, lerp(x0, x1, e), lerp(y0, y1, e));
+    }
+    case "vec3": {
+      const [x0, y0, z0] = readVec3(from);
+      const [x1, y1, z1] = readVec3(to);
+      return writeVec3(template, lerp(x0, x1, e), lerp(y0, y1, e), lerp(z0, z1, e));
+    }
+    case "color":
+      return lerpColorOKLab(from, to, e);
+    case "discrete":
+    default:
+      return e >= 1 ? to : from;
+  }
+}
+var activeCollector = null;
+function registerAction(action) {
+  if (activeCollector) {
+    activeCollector.roots.add(action);
+  }
+  return action;
+}
+function consumeChildren(actions) {
+  if (!activeCollector)
+    return;
+  for (const a of actions) {
+    activeCollector.roots.delete(a);
+  }
+}
+var Prop = class {
+  kind;
+  initial;
+  segments = [];
+  activeTime = 0;
+  liveMode = false;
+  liveChannels = [];
+  liveVel = [];
+  liveTarget = null;
+  liveSpringCfg = SPRING_PRESETS.spring;
+  liveDiscrete;
+  liveColorHasAlpha = false;
+  constructor(initial, kind) {
+    this.kind = kind ?? inferPropKind(initial);
+    this.initial = cloneValue(initial, this.kind);
+    this.liveDiscrete = cloneValue(initial, this.kind);
+  }
+  get value() {
+    if (!this.liveMode) {
+      return this.at(this.activeTime);
+    }
+    return this.decodeLiveValue();
+  }
+  get isLive() {
+    return this.liveMode;
+  }
+  /** Pure deterministic evaluation f(t). Never reads or mutates live state. */
+  at(t) {
+    if (this.segments.length === 0) {
+      return cloneValue(this.initial, this.kind);
+    }
+    const segs = this.segments;
+    if (t < segs[0].start) {
+      return cloneValue(this.initial, this.kind);
+    }
+    let prevSeg = segs[0];
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      if (t < seg.start) {
+        return this.evalSettledSegment(prevSeg, t);
+      }
+      const nextStart = i + 1 < segs.length ? segs[i + 1].start : Number.POSITIVE_INFINITY;
+      if (t < seg.end || t === seg.end && t < nextStart) {
+        return this.evalActiveSegment(seg, t);
+      }
+      prevSeg = seg;
+    }
+    return this.evalSettledSegment(prevSeg, t);
+  }
+  evalActiveSegment(seg, t) {
+    if (seg.hold) {
+      return cloneValue(seg.from, this.kind);
+    }
+    const span = seg.origEnd - seg.start;
+    if (span <= 0) {
+      return cloneValue(seg.to, this.kind);
+    }
+    const elapsed = t - seg.start;
+    const u = clamp(elapsed / span, 0, 1);
+    if (this.kind === "discrete") {
+      return cloneValue(u >= 1 ? seg.to : seg.from, this.kind);
+    }
+    if (seg.isSpring) {
+      const e2 = solveSpring(elapsed, seg.springCfg);
+      return interpolatePropValue(seg.from, seg.to, e2, this.kind, this.initial);
+    }
+    const e = Array.isArray(seg.ease) ? applyEasing(u, "linear", elapsed, void 0, seg.ease) : applyEasing(u, seg.ease, elapsed);
+    return interpolatePropValue(seg.from, seg.to, e, this.kind, this.initial);
+  }
+  evalSettledSegment(seg, t) {
+    if (seg.hold) {
+      return cloneValue(seg.from, this.kind);
+    }
+    if (seg.origEnd <= seg.start) {
+      return cloneValue(seg.to, this.kind);
+    }
+    if (seg.isSpring && this.kind !== "discrete") {
+      const elapsed = Math.max(0, t - seg.start);
+      const e = solveSpring(elapsed, seg.springCfg);
+      return interpolatePropValue(seg.from, seg.to, e, this.kind, this.initial);
+    }
+    return cloneValue(seg.to, this.kind);
+  }
+  /** Fluent choreography: animate from current compiled value at start time to `target`. */
+  to(target, opts = {}) {
+    return registerAction({
+      kind: "clip",
+      prop: this,
+      to: cloneValue(target, this.kind),
+      duration: opts.duration,
+      ease: opts.ease,
+      delay: opts.delay
+    });
+  }
+  /** Fluent choreography: animate explicitly from `from` to `to`. */
+  fromTo(from, to, opts = {}) {
+    return registerAction({
+      kind: "clip",
+      prop: this,
+      from: cloneValue(from, this.kind),
+      to: cloneValue(to, this.kind),
+      duration: opts.duration,
+      ease: opts.ease,
+      delay: opts.delay
+    });
+  }
+  /** Fluent choreography: hold current value for `duration` seconds. */
+  hold(duration) {
+    return registerAction({
+      kind: "clip",
+      prop: this,
+      hold: true,
+      duration: Math.max(0, duration)
+    });
+  }
+  /** Imperatively sets the live value without mutating compiled timeline tracks. */
+  set(value) {
+    this.liveMode = true;
+    this.liveTarget = null;
+    this.encodeLiveValue(value, true);
+  }
+  /** Smoothly springs the live value toward `target` on `stepLive(dt)` without mutating timeline tracks. */
+  springTo(target, config) {
+    if (!this.liveMode) {
+      const seed = this.at(this.activeTime);
+      this.liveMode = true;
+      this.encodeLiveValue(seed, true);
+    }
+    if (this.kind === "discrete") {
+      this.liveDiscrete = cloneValue(target, this.kind);
+      this.liveTarget = null;
+      return;
+    }
+    this.liveTarget = this.toChannels(target);
+    this.liveSpringCfg = config ? {
+      stiffness: config.stiffness ?? SPRING_PRESETS.spring.stiffness,
+      damping: config.damping ?? SPRING_PRESETS.spring.damping,
+      mass: config.mass ?? SPRING_PRESETS.spring.mass
+    } : SPRING_PRESETS.spring;
+  }
+  /** Advances live analytical springs by `dt` seconds (clamped to <= 0.05s for 60-340 Hz VSync safety). */
+  stepLive(dt) {
+    if (!this.liveMode || !this.liveTarget || this.kind === "discrete")
+      return;
+    if (!Number.isFinite(dt) || dt <= 0)
+      return;
+    const clampedDt = clamp(dt, 0, 0.05);
+    let allSettled = true;
+    for (let i = 0; i < this.liveChannels.length; i++) {
+      const [nextPos, nextVel] = stepSpringScalar(this.liveChannels[i], this.liveVel[i], this.liveTarget[i], clampedDt, this.liveSpringCfg);
+      this.liveChannels[i] = nextPos;
+      this.liveVel[i] = nextVel;
+      if (nextVel !== 0 || nextPos !== this.liveTarget[i]) {
+        allSettled = false;
+      }
+    }
+    if (allSettled) {
+      this.liveTarget = null;
+    }
+  }
+  /** Exits live mode and returns to pure deterministic timeline evaluation. */
+  resetLive() {
+    this.liveMode = false;
+    this.liveTarget = null;
+    this.liveChannels = [];
+    this.liveVel = [];
+  }
+  /** Seeks deterministic timeline evaluation to `t` seconds (clears live override). */
+  seek(t) {
+    this.activeTime = t;
+    this.liveMode = false;
+    this.liveTarget = null;
+  }
+  /** Updates initial value (used by layout helpers before timeline playback). */
+  setInitial(value) {
+    this.initial = cloneValue(value, this.kind);
+    if (this.liveMode) {
+      this.encodeLiveValue(value, true);
+      this.liveTarget = null;
+    }
+  }
+  getCompiledEnd() {
+    return this.segments.length > 0 ? this.segments[this.segments.length - 1].end : 0;
+  }
+  clearTimeline() {
+    this.segments = [];
+  }
+  /** Internal compiler hook: inserts a segment keeping segments sorted and non-overlapping without distorting truncated curves. */
+  _appendSegment(seg) {
+    const out = [];
+    for (const existing of this.segments) {
+      if (existing.end <= seg.start) {
+        out.push(existing);
+      } else if (existing.start < seg.start) {
+        out.push({
+          ...existing,
+          end: seg.start
+        });
+      }
+    }
+    out.push(seg);
+    this.segments = out;
+  }
+  toChannels(v) {
+    switch (this.kind) {
+      case "number":
+        return [v];
+      case "vec2":
+        return [...readVec2(v)];
+      case "vec3":
+        return [...readVec3(v)];
+      case "color": {
+        const [r, g, b, a, ha] = parseHexRgba01(v);
+        if (ha)
+          this.liveColorHasAlpha = true;
+        return rgbaToOklab(r, g, b, a);
+      }
+      default:
+        return [];
+    }
+  }
+  encodeLiveValue(v, zeroVelocity) {
+    if (this.kind === "discrete") {
+      this.liveDiscrete = cloneValue(v, this.kind);
+      return;
+    }
+    if (this.kind === "color") {
+      const [, , , , ha] = parseHexRgba01(v);
+      this.liveColorHasAlpha = ha;
+    }
+    this.liveChannels = this.toChannels(v);
+    if (zeroVelocity || this.liveVel.length !== this.liveChannels.length) {
+      this.liveVel = new Array(this.liveChannels.length).fill(0);
+    }
+  }
+  decodeLiveValue() {
+    switch (this.kind) {
+      case "number":
+        return this.liveChannels[0];
+      case "vec2":
+        return writeVec2(this.initial, this.liveChannels[0], this.liveChannels[1]);
+      case "vec3":
+        return writeVec3(this.initial, this.liveChannels[0], this.liveChannels[1], this.liveChannels[2]);
+      case "color":
+        return oklabToHex(this.liveChannels[0], this.liveChannels[1], this.liveChannels[2], this.liveChannels[3], this.liveColorHasAlpha);
+      case "discrete":
+      default:
+        return cloneValue(this.liveDiscrete, this.kind);
+    }
+  }
+};
+function compileActionNode(action, startTime) {
+  switch (action.kind) {
+    case "wait":
+      return startTime + Math.max(0, action.duration);
+    case "deferred": {
+      const resolved = action.resolve(startTime);
+      return compileActionNode(resolved, startTime);
+    }
+    case "at":
+      return compileActionNode(action.action, Math.max(0, action.time));
+    case "chain": {
+      let cursor = startTime;
+      for (const child of action.actions) {
+        cursor = compileActionNode(child, cursor);
+      }
+      return cursor;
+    }
+    case "all": {
+      let maxEnd = startTime;
+      const deferred = [];
+      for (const child of action.actions) {
+        if (child.kind === "deferred") {
+          deferred.push(child);
+        } else {
+          const end = compileActionNode(child, startTime);
+          if (end > maxEnd)
+            maxEnd = end;
+        }
+      }
+      for (const child of deferred) {
+        const end = compileActionNode(child, startTime);
+        if (end > maxEnd)
+          maxEnd = end;
+      }
+      return maxEnd;
+    }
+    case "stagger": {
+      let maxEnd = startTime;
+      const step = Math.max(0, action.delay);
+      for (let i = 0; i < action.actions.length; i++) {
+        const end = compileActionNode(action.actions[i], startTime + i * step);
+        if (end > maxEnd)
+          maxEnd = end;
+      }
+      return maxEnd;
+    }
+    case "clip": {
+      const segStart = startTime + Math.max(0, action.delay ?? 0);
+      const prop = action.prop;
+      const fromVal = action.from !== void 0 ? action.from : prop.at(segStart);
+      if (action.hold) {
+        const dur2 = Math.max(0, action.duration ?? 0);
+        const segEnd2 = segStart + dur2;
+        prop._appendSegment({
+          start: segStart,
+          end: segEnd2,
+          origEnd: segEnd2,
+          from: fromVal,
+          to: fromVal,
+          ease: "linear",
+          isSpring: false,
+          hold: true
+        });
+        return segEnd2;
+      }
+      const ease = action.ease ?? "easeOutCubic";
+      const { isSpring, cfg } = resolveEaseSpring(ease);
+      const dur = resolveEaseDuration(ease, action.duration);
+      const segEnd = segStart + dur;
+      prop._appendSegment({
+        start: segStart,
+        end: segEnd,
+        origEnd: segEnd,
+        from: fromVal,
+        to: action.to,
+        ease,
+        isSpring,
+        springCfg: cfg
+      });
+      return segEnd;
+    }
+  }
+}
+function createDeferredAction(resolve) {
+  return registerAction({ kind: "deferred", resolve });
+}
+function createAllAction(actions) {
+  consumeChildren(actions);
+  return registerAction({ kind: "all", actions });
+}
+function compileAct(fn, startTime = 0) {
+  const collector = { roots: /* @__PURE__ */ new Set() };
+  const prevCollector = activeCollector;
+  activeCollector = collector;
+  const helpers = {
+    at(timeSec, ...actions) {
+      consumeChildren(actions);
+      const inner = actions.length === 1 ? actions[0] : { kind: "all", actions };
+      return registerAction({ kind: "at", time: timeSec, action: inner });
+    },
+    chain(...actions) {
+      consumeChildren(actions);
+      return registerAction({ kind: "chain", actions });
+    },
+    all(...actions) {
+      consumeChildren(actions);
+      return registerAction({ kind: "all", actions });
+    },
+    stagger(stepSec, actions, ...rest) {
+      const list = Array.isArray(actions) ? actions : [actions, ...rest];
+      consumeChildren(list);
+      return registerAction({ kind: "stagger", delay: stepSec, actions: list });
+    },
+    wait(durationSec) {
+      return registerAction({ kind: "wait", duration: durationSec });
+    }
+  };
+  let returned;
+  try {
+    returned = fn(helpers);
+  } finally {
+    activeCollector = prevCollector;
+  }
+  let rootActions;
+  if (Array.isArray(returned)) {
+    rootActions = returned;
+  } else if (returned) {
+    rootActions = [returned];
+  } else {
+    rootActions = Array.from(collector.roots);
+  }
+  let maxEnd = startTime;
+  for (const act of rootActions) {
+    const end = compileActionNode(act, startTime);
+    if (end > maxEnd)
+      maxEnd = end;
+  }
+  return maxEnd;
+}
+
+// dist/stage.js
+function mat4Identity() {
+  const m = new Float32Array(16);
+  m[0] = 1;
+  m[5] = 1;
+  m[10] = 1;
+  m[15] = 1;
+  return m;
+}
+function mat4Multiply(a, b) {
+  const out = new Float32Array(16);
+  for (let col = 0; col < 4; col++) {
+    const b0 = b[col * 4];
+    const b1 = b[col * 4 + 1];
+    const b2 = b[col * 4 + 2];
+    const b3 = b[col * 4 + 3];
+    out[col * 4] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3;
+    out[col * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3;
+    out[col * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+    out[col * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+  }
+  return out;
+}
+function mat4FromTRS(tx, ty, tz, rotXDeg, rotYDeg, rotZDeg, sx, sy, sz) {
+  const deg = Math.PI / 180;
+  const rx = rotXDeg * deg;
+  const ry = rotYDeg * deg;
+  const rz = rotZDeg * deg;
+  const cx = Math.cos(rx);
+  const sinX = Math.sin(rx);
+  const cy = Math.cos(ry);
+  const sinY = Math.sin(ry);
+  const cz = Math.cos(rz);
+  const sinZ = Math.sin(rz);
+  const r00 = cz * cy;
+  const r10 = sinZ * cy;
+  const r20 = -sinY;
+  const r01 = cz * sinY * sinX - sinZ * cx;
+  const r11 = sinZ * sinY * sinX + cz * cx;
+  const r21 = cy * sinX;
+  const r02 = cz * sinY * cx + sinZ * sinX;
+  const r12 = sinZ * sinY * cx - cz * sinX;
+  const r22 = cy * cx;
+  const m = new Float32Array(16);
+  m[0] = r00 * sx;
+  m[1] = r10 * sx;
+  m[2] = r20 * sx;
+  m[3] = 0;
+  m[4] = r01 * sy;
+  m[5] = r11 * sy;
+  m[6] = r21 * sy;
+  m[7] = 0;
+  m[8] = r02 * sz;
+  m[9] = r12 * sz;
+  m[10] = r22 * sz;
+  m[11] = 0;
+  m[12] = tx;
+  m[13] = ty;
+  m[14] = tz;
+  m[15] = 1;
+  return m;
+}
+function unpackVec3(v) {
+  return Array.isArray(v) ? [v[0], v[1], v[2]] : [v.x, v.y, v.z];
+}
+function createVec3Proxy(px, py, pz) {
+  return {
+    get value() {
+      return [px.value, py.value, pz.value];
+    },
+    at(t) {
+      return [px.at(t), py.at(t), pz.at(t)];
+    },
+    to(target, opts) {
+      const [tx, ty, tz] = unpackVec3(target);
+      return createAllAction([px.to(tx, opts), py.to(ty, opts), pz.to(tz, opts)]);
+    },
+    fromTo(from, to, opts) {
+      const [fx, fy, fz] = unpackVec3(from);
+      const [tx, ty, tz] = unpackVec3(to);
+      return createAllAction([
+        px.fromTo(fx, tx, opts),
+        py.fromTo(fy, ty, opts),
+        pz.fromTo(fz, tz, opts)
+      ]);
+    },
+    set(value) {
+      const [x, y, z] = unpackVec3(value);
+      px.set(x);
+      py.set(y);
+      pz.set(z);
+    },
+    springTo(target, cfg) {
+      const [tx, ty, tz] = unpackVec3(target);
+      px.springTo(tx, cfg);
+      py.springTo(ty, cfg);
+      pz.springTo(tz, cfg);
+    }
+  };
+}
+function unpackScale(v) {
+  return typeof v === "number" ? [v, v, v] : unpackVec3(v);
+}
+function createScaleProxy(sx, sy, sz) {
+  return {
+    get value() {
+      return [sx.value, sy.value, sz.value];
+    },
+    at(t) {
+      return [sx.at(t), sy.at(t), sz.at(t)];
+    },
+    to(target, opts) {
+      const [tx, ty, tz] = unpackScale(target);
+      return createAllAction([sx.to(tx, opts), sy.to(ty, opts), sz.to(tz, opts)]);
+    },
+    fromTo(from, to, opts) {
+      const [fx, fy, fz] = unpackScale(from);
+      const [tx, ty, tz] = unpackScale(to);
+      return createAllAction([
+        sx.fromTo(fx, tx, opts),
+        sy.fromTo(fy, ty, opts),
+        sz.fromTo(fz, tz, opts)
+      ]);
+    },
+    set(value) {
+      const [x, y, z] = unpackScale(value);
+      sx.set(x);
+      sy.set(y);
+      sz.set(z);
+    },
+    springTo(target, cfg) {
+      const [tx, ty, tz] = unpackScale(target);
+      sx.springTo(tx, cfg);
+      sy.springTo(ty, cfg);
+      sz.springTo(tz, cfg);
+    }
+  };
+}
+var nodeSeq = 1;
+var Node3D = class {
+  id;
+  type = "node";
+  x;
+  y;
+  z;
+  rotX;
+  rotY;
+  rotZ;
+  scaleX;
+  scaleY;
+  scaleZ;
+  opacity;
+  visible;
+  emissive;
+  width;
+  height;
+  position;
+  rotation;
+  scale;
+  parent = null;
+  _children = [];
+  constructor(opts = {}) {
+    this.id = opts.id ?? `node-${nodeSeq++}`;
+    const pos = opts.position ? unpackVec3(opts.position) : [0, 0, 0];
+    const rot = opts.rotation ? unpackVec3(opts.rotation) : [0, 0, 0];
+    const scl = opts.scale !== void 0 ? unpackScale(opts.scale) : [1, 1, 1];
+    this.x = new Prop(opts.x ?? pos[0], "number");
+    this.y = new Prop(opts.y ?? pos[1], "number");
+    this.z = new Prop(opts.z ?? pos[2], "number");
+    this.rotX = new Prop(opts.rotX ?? rot[0], "number");
+    this.rotY = new Prop(opts.rotY ?? rot[1], "number");
+    this.rotZ = new Prop(opts.rotZ ?? rot[2], "number");
+    this.scaleX = new Prop(opts.scaleX ?? scl[0], "number");
+    this.scaleY = new Prop(opts.scaleY ?? scl[1], "number");
+    this.scaleZ = new Prop(opts.scaleZ ?? scl[2], "number");
+    this.opacity = new Prop(opts.opacity ?? 1, "number");
+    this.visible = new Prop(opts.visible ?? true, "discrete");
+    this.emissive = new Prop(opts.emissive ?? 0, "number");
+    this.width = new Prop(opts.width ?? 0, "number");
+    this.height = new Prop(opts.height ?? 0, "number");
+    this.position = createVec3Proxy(this.x, this.y, this.z);
+    this.rotation = createVec3Proxy(this.rotX, this.rotY, this.rotZ);
+    this.scale = createScaleProxy(this.scaleX, this.scaleY, this.scaleZ);
+  }
+  get children() {
+    return this._children;
+  }
+  add(...nodes) {
+    for (const child of nodes) {
+      if (child === this) {
+        throw new Error(`Cannot add Node3D "${child.id}" as a child of itself.`);
+      }
+      let ancestor = this.parent;
+      while (ancestor) {
+        if (ancestor === child) {
+          throw new Error(`Cycle detected: cannot add ancestor "${child.id}" to "${this.id}".`);
+        }
+        ancestor = ancestor.parent;
+      }
+      if (child.parent) {
+        child.parent.remove(child);
+      }
+      child.parent = this;
+      this._children.push(child);
+    }
+    return this;
+  }
+  remove(...nodes) {
+    for (const child of nodes) {
+      const idx = this._children.indexOf(child);
+      if (idx !== -1) {
+        this._children.splice(idx, 1);
+        child.parent = null;
+      }
+    }
+    return this;
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [
+      this.x,
+      this.y,
+      this.z,
+      this.rotX,
+      this.rotY,
+      this.rotZ,
+      this.scaleX,
+      this.scaleY,
+      this.scaleZ,
+      this.opacity,
+      this.visible,
+      this.emissive,
+      this.width,
+      this.height
+    ];
+  }
+  /** Evaluates local 4x4 transform matrix at time `t` (or current live/seeked value if `t` omitted). */
+  getLocalMatrix(t) {
+    const evalNum = (p) => t !== void 0 ? p.at(t) : p.value;
+    return mat4FromTRS(evalNum(this.x), evalNum(this.y), evalNum(this.z), evalNum(this.rotX), evalNum(this.rotY), evalNum(this.rotZ), evalNum(this.scaleX), evalNum(this.scaleY), evalNum(this.scaleZ));
+  }
+  /** Evaluates world 4x4 transform matrix by concatenating parent transforms. */
+  getWorldMatrix(t) {
+    const local = this.getLocalMatrix(t);
+    return this.parent ? mat4Multiply(this.parent.getWorldMatrix(t), local) : local;
+  }
+  /** Returns world-space `[x, y, z]` origin of this node. */
+  getWorldPosition(t) {
+    const m = this.getWorldMatrix(t);
+    return [m[12], m[13], m[14]];
+  }
+};
+var Group3D = class extends Node3D {
+  type = "group";
+};
+var CameraProxy = class {
+  x = new Prop(0, "number");
+  y = new Prop(0, "number");
+  z = new Prop(1e3, "number");
+  targetX = new Prop(0, "number");
+  targetY = new Prop(0, "number");
+  targetZ = new Prop(0, "number");
+  fov = new Prop(45, "number");
+  roll = new Prop(0, "number");
+  focusDistance = new Prop(1e3, "number");
+  aperture = new Prop(0, "number");
+  position;
+  target;
+  constructor() {
+    this.position = createVec3Proxy(this.x, this.y, this.z);
+    this.target = createVec3Proxy(this.targetX, this.targetY, this.targetZ);
+  }
+  flyTo(pose, opts = {}) {
+    return createDeferredAction((startTime) => {
+      const actions = [];
+      if (pose.position !== void 0) {
+        actions.push(this.position.to(pose.position, opts));
+      } else {
+        if (pose.x !== void 0)
+          actions.push(this.x.to(pose.x, opts));
+        if (pose.y !== void 0)
+          actions.push(this.y.to(pose.y, opts));
+        if (pose.z !== void 0)
+          actions.push(this.z.to(pose.z, opts));
+      }
+      if (pose.lookAt !== void 0) {
+        const endTime = startTime + Math.max(0, opts.delay ?? 0) + resolveEaseDuration(opts.ease, opts.duration);
+        const pt = pose.lookAt instanceof Node3D ? pose.lookAt.getWorldPosition(endTime) : pose.lookAt;
+        actions.push(this.target.to(pt, opts));
+      }
+      if (pose.fov !== void 0)
+        actions.push(this.fov.to(pose.fov, opts));
+      if (pose.roll !== void 0)
+        actions.push(this.roll.to(pose.roll, opts));
+      if (pose.focusDistance !== void 0)
+        actions.push(this.focusDistance.to(pose.focusDistance, opts));
+      if (pose.aperture !== void 0)
+        actions.push(this.aperture.to(pose.aperture, opts));
+      return { kind: "all", actions };
+    });
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [
+      this.x,
+      this.y,
+      this.z,
+      this.targetX,
+      this.targetY,
+      this.targetZ,
+      this.fov,
+      this.roll,
+      this.focusDistance,
+      this.aperture
+    ];
+  }
+};
+var Stage = class {
+  width;
+  height;
+  fps;
+  background;
+  look;
+  root;
+  camera;
+  explicitDuration;
+  compiledEnd = 0;
+  _currentTime = 0;
+  soundtrackHandle = null;
+  constructor(opts = {}) {
+    this.width = opts.width ?? 1920;
+    this.height = opts.height ?? 1080;
+    this.fps = opts.fps ?? 60;
+    this.explicitDuration = opts.duration;
+    this.background = new Prop(opts.background ?? "#09090b", "color");
+    this.look = opts.look;
+    this.root = new Group3D({ id: "stage-root" });
+    this.camera = new CameraProxy();
+  }
+  get duration() {
+    return this.explicitDuration ?? Math.max(0, this.getCompiledDuration());
+  }
+  get currentTime() {
+    return this._currentTime;
+  }
+  add(...nodes) {
+    this.root.add(...nodes);
+    return this;
+  }
+  remove(...nodes) {
+    this.root.remove(...nodes);
+    return this;
+  }
+  soundtrack(source, options) {
+    this.soundtrackHandle = createSoundtrackHandle(source, options);
+    return this.soundtrackHandle;
+  }
+  getSoundtrack() {
+    return this.soundtrackHandle;
+  }
+  act(fn) {
+    const end = compileAct(fn, 0);
+    if (end > this.compiledEnd) {
+      this.compiledEnd = end;
+    }
+    return this;
+  }
+  traverse(visitor) {
+    const walk = (n) => {
+      visitor(n);
+      for (const child of n.children) {
+        walk(child);
+      }
+    };
+    walk(this.root);
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  allProps() {
+    const props = [this.background, ...this.camera.getProps()];
+    this.traverse((n) => {
+      props.push(...n.getProps());
+    });
+    return props;
+  }
+  /** Evaluates every reactive property in the stage deterministically at time `t` (clears live overrides). */
+  seek(t) {
+    this._currentTime = t;
+    for (const p of this.allProps()) {
+      p.seek(t);
+    }
+  }
+  /** Steps all live analytical springs by `dt` seconds (clamped <= 0.05s) without mutating timeline tracks. */
+  stepLive(dt) {
+    for (const p of this.allProps()) {
+      p.stepLive(dt);
+    }
+  }
+  /** Clears live overrides across all props, returning cleanly to deterministic timeline values. */
+  resetLive() {
+    for (const p of this.allProps()) {
+      p.resetLive();
+    }
+  }
+  getCompiledDuration() {
+    let maxEnd = this.compiledEnd;
+    for (const p of this.allProps()) {
+      const end = p.getCompiledEnd();
+      if (end > maxEnd)
+        maxEnd = end;
+    }
+    return maxEnd;
+  }
+};
+function row(nodes, opts = {}) {
+  if (nodes.length === 0)
+    return nodes;
+  const gap = opts.gap ?? 24;
+  const align = opts.align ?? "center";
+  const cx = opts.x ?? 0;
+  const cy = opts.y ?? 0;
+  const widths = nodes.map((n) => n.width.initial);
+  const heights = nodes.map((n) => n.height.initial);
+  const totalW = widths.reduce((a, b) => a + b, 0) + gap * Math.max(0, nodes.length - 1);
+  const maxH = Math.max(0, ...heights);
+  let cursorX = cx - totalW * 0.5;
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    const w = widths[i];
+    const h = heights[i];
+    n.x.setInitial(cursorX + w * 0.5);
+    if (align === "start") {
+      n.y.setInitial(cy + (maxH - h) * 0.5);
+    } else if (align === "end") {
+      n.y.setInitial(cy - (maxH - h) * 0.5);
+    } else {
+      n.y.setInitial(cy);
+    }
+    if (opts.z !== void 0) {
+      n.z.setInitial(opts.z);
+    }
+    cursorX += w + gap;
+  }
+  return nodes;
+}
+function stack(nodes, opts = {}) {
+  if (nodes.length === 0)
+    return nodes;
+  const gap = opts.gap ?? 24;
+  const align = opts.align ?? "center";
+  const cx = opts.x ?? 0;
+  const cy = opts.y ?? 0;
+  const widths = nodes.map((n) => n.width.initial);
+  const heights = nodes.map((n) => n.height.initial);
+  const totalH = heights.reduce((a, b) => a + b, 0) + gap * Math.max(0, nodes.length - 1);
+  const maxW = Math.max(0, ...widths);
+  let cursorY = cy + totalH * 0.5;
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    const w = widths[i];
+    const h = heights[i];
+    n.y.setInitial(cursorY - h * 0.5);
+    if (align === "start") {
+      n.x.setInitial(cx - (maxW - w) * 0.5);
+    } else if (align === "end") {
+      n.x.setInitial(cx + (maxW - w) * 0.5);
+    } else {
+      n.x.setInitial(cx);
+    }
+    if (opts.z !== void 0) {
+      n.z.setInitial(opts.z);
+    }
+    cursorY -= h + gap;
+  }
+  return nodes;
+}
+function alignTo(node, other, anchor, gap = 24) {
+  const ox = other.x.initial;
+  const oy = other.y.initial;
+  const oz = other.z.initial;
+  const ow = other.width.initial;
+  const oh = other.height.initial;
+  const nw = node.width.initial;
+  const nh = node.height.initial;
+  switch (anchor) {
+    case "right":
+      node.x.setInitial(ox + (ow + nw) * 0.5 + gap);
+      node.y.setInitial(oy);
+      break;
+    case "left":
+      node.x.setInitial(ox - (ow + nw) * 0.5 - gap);
+      node.y.setInitial(oy);
+      break;
+    case "top":
+      node.x.setInitial(ox);
+      node.y.setInitial(oy + (oh + nh) * 0.5 + gap);
+      break;
+    case "bottom":
+      node.x.setInitial(ox);
+      node.y.setInitial(oy - (oh + nh) * 0.5 - gap);
+      break;
+    case "front":
+      node.x.setInitial(ox);
+      node.y.setInitial(oy);
+      node.z.setInitial(oz + gap);
+      break;
+    case "back":
+      node.x.setInitial(ox);
+      node.y.setInitial(oy);
+      node.z.setInitial(oz - gap);
+      break;
+    case "center":
+    default:
+      node.x.setInitial(ox);
+      node.y.setInitial(oy);
+      node.z.setInitial(oz);
+      break;
+  }
+  return node;
 }
 
 // dist/htmlRaster.js
@@ -2310,12 +2806,12 @@ function drawPixelBitmapText(ctx, text, x, y, fontSize, color, align = "left", b
       const g = glyphFor(chars[i]);
       const cols = g[0]?.length ?? 4;
       for (let r = 0; r < g.length; r++) {
-        const row = g[r];
+        const row2 = g[r];
         let c = 0;
-        while (c < row.length) {
-          if (row[c] === "#") {
+        while (c < row2.length) {
+          if (row2[c] === "#") {
             let run = 1;
-            while (c + run < row.length && row[c + run] === "#")
+            while (c + run < row2.length && row2[c + run] === "#")
               run++;
             ctx.fillRect(cx + c * cell, startY + oy + r * cell, run * cell + 0.15, cell + 0.15);
             c += run;
@@ -2431,96 +2927,6 @@ var SHADER_PRESET_BASE = {
     inertialTilt: 1.65,
     specular: 0.9
   },
-  anamorphic: {
-    ...ZERO_STYLE,
-    preset: "anamorphic",
-    bokehShape: "anamorphic",
-    chromatic: 0.45,
-    dof: 0.52,
-    bloom: 0.55,
-    grain: 0.18,
-    lensDistortion: 0.055,
-    scanlines: 0,
-    grade: "cool",
-    vignette: 0.16,
-    clarity: 0.2,
-    inertialTilt: 1.4,
-    specular: 0.95
-  },
-  tiltShift: {
-    ...ZERO_STYLE,
-    preset: "tiltShift",
-    bokehShape: "tiltShift",
-    chromatic: 0.12,
-    dof: 0.72,
-    bloom: 0.15,
-    grain: 0.06,
-    lensDistortion: 0,
-    scanlines: 0,
-    grade: "warm",
-    vignette: 0.08,
-    clarity: 0.28,
-    inertialTilt: 0.8,
-    specular: 0.6
-  },
-  editorial: {
-    ...ZERO_STYLE,
-    preset: "editorial",
-    bokehShape: "circle",
-    chromatic: 0.1,
-    dof: 0.28,
-    bloom: 0.32,
-    grain: 0.42,
-    lensDistortion: 0.02,
-    scanlines: 0,
-    grade: "warm",
-    vignette: 0.14,
-    clarity: 0.16,
-    inertialTilt: 0.7,
-    specular: 0.45
-  },
-  retro: {
-    ...ZERO_STYLE,
-    preset: "retro",
-    bokehShape: "circle",
-    chromatic: 0.38,
-    dof: 0.18,
-    bloom: 0.42,
-    grain: 0.25,
-    lensDistortion: 0.085,
-    scanlines: 0.55,
-    grade: "cool",
-    vignette: 0.2,
-    clarity: 0.22,
-    inertialTilt: 0.5,
-    specular: 0.7,
-    crtMask: 0.32
-  },
-  // --- Game-GPU Shaders (V7) ---
-  hd2d: {
-    ...ZERO_STYLE,
-    preset: "hd2d",
-    bokehShape: "tiltShift",
-    chromatic: 0.14,
-    dof: 0.66,
-    bloom: 0.58,
-    grain: 0.08,
-    lensDistortion: 0.015,
-    scanlines: 0,
-    grade: "warm",
-    vignette: 0.22,
-    clarity: 0.18,
-    inertialTilt: 0.85,
-    specular: 0.45,
-    pixelSize: 2.5,
-    pixelColors: 14,
-    pixelDither: 0.42,
-    pixelPalette: "snes",
-    pixelOutline: 0.22,
-    godRays: 0.72,
-    shadowInk: 0.18,
-    halationTint: "warm"
-  },
   crt16: {
     ...ZERO_STYLE,
     preset: "crt16",
@@ -2542,224 +2948,6 @@ var SHADER_PRESET_BASE = {
     pixelPalette: "snes",
     pixelOutline: 0.24,
     crtMask: 0.88
-  },
-  gothic16: {
-    ...ZERO_STYLE,
-    preset: "gothic16",
-    bokehShape: "circle",
-    chromatic: 0.2,
-    dof: 0.18,
-    bloom: 0.52,
-    grain: 0.18,
-    lensDistortion: 0.025,
-    scanlines: 0.14,
-    grade: "cool",
-    vignette: 0.3,
-    clarity: 0.2,
-    inertialTilt: 0.5,
-    specular: 0.2,
-    pixelSize: 3,
-    pixelColors: 9,
-    pixelDither: 0.64,
-    pixelPalette: "none",
-    pixelOutline: 0.58,
-    godRays: 0.44,
-    shadowInk: 0.56,
-    halationTint: "vermilion"
-  },
-  indiePixel: {
-    ...ZERO_STYLE,
-    preset: "indiePixel",
-    bokehShape: "circle",
-    chromatic: 0.12,
-    dof: 0,
-    bloom: 0.44,
-    grain: 0,
-    lensDistortion: 0,
-    scanlines: 0,
-    grade: "neutral",
-    vignette: 0.1,
-    clarity: 0.18,
-    inertialTilt: 0.4,
-    specular: 0,
-    pixelSize: 2.5,
-    pixelColors: 13,
-    pixelDither: 0.48,
-    pixelPalette: "snes",
-    pixelOutline: 0.44
-  },
-  // --- Anime & Stylized Game Shaders (V7) ---
-  cel90s: {
-    ...ZERO_STYLE,
-    preset: "cel90s",
-    bokehShape: "circle",
-    chromatic: 0.22,
-    dof: 0.16,
-    bloom: 0.26,
-    grain: 0.42,
-    lensDistortion: 0.03,
-    scanlines: 0.16,
-    grade: "warm",
-    vignette: 0.22,
-    clarity: 0.06,
-    inertialTilt: 0.65,
-    specular: 0.25,
-    animeInk: 0.68,
-    animeBands: 5,
-    animeHalation: 0.88,
-    animeVibrance: 0.24,
-    shadowInk: 0.22,
-    halationTint: "crimson"
-  },
-  manhwa: {
-    ...ZERO_STYLE,
-    preset: "manhwa",
-    bokehShape: "hex",
-    chromatic: 0.48,
-    dof: 0.28,
-    bloom: 0.58,
-    grain: 0.1,
-    lensDistortion: 0.02,
-    scanlines: 0,
-    grade: "cool",
-    vignette: 0.22,
-    clarity: 0.28,
-    inertialTilt: 1.25,
-    specular: 0.5,
-    animeInk: 0.8,
-    animeBands: 5,
-    animeHalation: 0.9,
-    animeVibrance: 0.56,
-    shadowInk: 0.6,
-    halationTint: "cyan"
-  },
-  olympus: {
-    ...ZERO_STYLE,
-    preset: "olympus",
-    bokehShape: "hex",
-    chromatic: 0.24,
-    dof: 0.22,
-    bloom: 0.54,
-    grain: 0.14,
-    lensDistortion: 0.015,
-    scanlines: 0,
-    grade: "warm",
-    vignette: 0.26,
-    clarity: 0.24,
-    inertialTilt: 0.95,
-    specular: 0.45,
-    animeInk: 0.92,
-    animeBands: 4,
-    animeHalation: 0.72,
-    animeVibrance: 0.7,
-    shadowInk: 0.82,
-    halationTint: "vermilion"
-  },
-  // --- Classic Retro Palettes ---
-  pixel16: {
-    ...ZERO_STYLE,
-    preset: "pixel16",
-    bokehShape: "circle",
-    chromatic: 0.08,
-    dof: 0,
-    bloom: 0.24,
-    grain: 0,
-    lensDistortion: 0.02,
-    scanlines: 0.2,
-    grade: "warm",
-    vignette: 0.12,
-    clarity: 0,
-    inertialTilt: 0,
-    specular: 0,
-    pixelSize: 4,
-    pixelColors: 9,
-    pixelDither: 0.68,
-    pixelPalette: "snes",
-    pixelOutline: 0.52
-  },
-  pico8: {
-    ...ZERO_STYLE,
-    preset: "pico8",
-    bokehShape: "circle",
-    chromatic: 0,
-    dof: 0,
-    bloom: 0.14,
-    grain: 0,
-    lensDistortion: 0.025,
-    scanlines: 0.22,
-    grade: "neutral",
-    vignette: 0.14,
-    clarity: 0,
-    inertialTilt: 0,
-    specular: 0,
-    pixelSize: 5,
-    pixelColors: 6,
-    pixelDither: 0.78,
-    pixelPalette: "pico8",
-    pixelOutline: 0.42
-  },
-  gameboy: {
-    ...ZERO_STYLE,
-    preset: "gameboy",
-    bokehShape: "circle",
-    chromatic: 0,
-    dof: 0,
-    bloom: 0,
-    grain: 0.08,
-    lensDistortion: 0.02,
-    scanlines: 0.32,
-    grade: "neutral",
-    vignette: 0.16,
-    clarity: 0,
-    inertialTilt: 0,
-    specular: 0,
-    pixelSize: 4,
-    pixelColors: 4,
-    pixelDither: 0.88,
-    pixelPalette: "gameboy",
-    pixelOutline: 0.35
-  },
-  anime: {
-    ...ZERO_STYLE,
-    preset: "anime",
-    bokehShape: "hex",
-    chromatic: 0.18,
-    dof: 0.24,
-    bloom: 0.38,
-    grain: 0.15,
-    lensDistortion: 0.015,
-    scanlines: 0,
-    grade: "neutral",
-    vignette: 0.13,
-    clarity: 0.14,
-    inertialTilt: 0.75,
-    specular: 0.4,
-    animeInk: 0.72,
-    animeBands: 5,
-    animeHalation: 0.62,
-    animeVibrance: 0.42,
-    halationTint: "warm"
-  },
-  animeNoir: {
-    ...ZERO_STYLE,
-    preset: "animeNoir",
-    bokehShape: "circle",
-    chromatic: 0,
-    dof: 0.18,
-    bloom: 0.2,
-    grain: 0.3,
-    lensDistortion: 0.02,
-    scanlines: 0,
-    grade: "mono",
-    vignette: 0.2,
-    clarity: 0.22,
-    inertialTilt: 0.6,
-    specular: 0.3,
-    animeInk: 0.92,
-    animeBands: 4,
-    animeHalation: 0.25,
-    animeVibrance: 0.1,
-    shadowInk: 0.65
   }
 };
 var ALL_SHADER_PRESETS = Object.keys(SHADER_PRESET_BASE);
@@ -5153,11 +5341,11 @@ function sampleImageDataImportance(rgba, width, height, count, options) {
   for (let y = 0; y < h; y++) {
     const ym1 = y > 0 ? y - 1 : 0;
     const yp1 = y + 1 < h ? y + 1 : h - 1;
-    const row = y * w;
+    const row2 = y * w;
     const rowM = ym1 * w;
     const rowP = yp1 * w;
     for (let x = 0; x < w; x++) {
-      const p = row + x;
+      const p = row2 + x;
       const a = alphaF[p];
       let weight = 0;
       let edgeNorm = 0;
@@ -5168,8 +5356,8 @@ function sampleImageDataImportance(rgba, width, height, count, options) {
         const l00 = luma[rowM + xm1];
         const l01 = luma[rowM + x];
         const l02 = luma[rowM + xp1];
-        const l10 = luma[row + xm1];
-        const l12 = luma[row + xp1];
+        const l10 = luma[row2 + xm1];
+        const l12 = luma[row2 + xp1];
         const l20 = luma[rowP + xm1];
         const l21 = luma[rowP + x];
         const l22 = luma[rowP + xp1];
@@ -5179,8 +5367,8 @@ function sampleImageDataImportance(rgba, width, height, count, options) {
         const a00 = alphaF[rowM + xm1];
         const a01 = alphaF[rowM + x];
         const a02 = alphaF[rowM + xp1];
-        const a10 = alphaF[row + xm1];
-        const a12 = alphaF[row + xp1];
+        const a10 = alphaF[row2 + xm1];
+        const a12 = alphaF[row2 + xp1];
         const a20 = alphaF[rowP + xm1];
         const a21 = alphaF[rowP + x];
         const a22 = alphaF[rowP + xp1];
@@ -10608,8 +10796,8 @@ function drawColorGridMesh(ctx, gridA, gridB, mix, w, h) {
   }
   if (!meshCtx)
     return;
-  const parsedA = gridA.map((row) => row.map(parseHexRgb));
-  const parsedB = gridB && gridB.length === rows ? gridB.map((row) => row.map(parseHexRgb)) : null;
+  const parsedA = gridA.map((row2) => row2.map(parseHexRgb));
+  const parsedB = gridB && gridB.length === rows ? gridB.map((row2) => row2.map(parseHexRgb)) : null;
   const m = clamp(mix, 0, 1);
   const img = meshCtx.createImageData(gw, gh);
   const data = img.data;
@@ -11033,9 +11221,9 @@ function drawField(ctx, layer, t) {
       ctx.shadowBlur = glow;
     for (let idx = 0; idx < count; idx++) {
       const col = idx % cols;
-      const row = Math.floor(idx / cols);
+      const row2 = Math.floor(idx / cols);
       const ux = cols > 1 ? col / (cols - 1) : 0.5;
-      const uy = rows > 1 ? row / (rows - 1) : 0.5;
+      const uy = rows > 1 ? row2 / (rows - 1) : 0.5;
       const px = (ux - 0.5) * width;
       const py = (uy - 0.5) * height;
       const wv = harmonicWave(ux * 0.7 + uy * 0.5, localT, freq, speed, phase, seed);
@@ -13680,2525 +13868,6 @@ function renderScene2D(ctx, scene, tSec, assets, pixelScale = 1, layerFilter = "
     ctx.restore();
   }
 }
-
-// dist/audioTimeline.js
-var AUDIO_HEADER_FLOATS = 20;
-var AUDIO_CTRL_FLOATS = 16;
-var AUDIO_EVENT_FLOATS = 8;
-var AUDIO_BED_FLOATS = 8;
-var AUDIO_CONTROL_RATE_HZ = 100;
-var AUDIO_BIN_SECONDS = 0.25;
-var AUDIO_HALO_SECONDS = 0.125;
-var AUDIO_EVENT_KIND = {
-  clickDown: 0,
-  clickUp: 1,
-  dragTick: 2,
-  keyChar: 3,
-  keySpace: 4,
-  keyReturn: 5,
-  keycapPress: 6,
-  slashWhoosh: 7,
-  drawTick: 8,
-  flashImpact: 9,
-  pixelHudBlip: 10,
-  focusServo: 11,
-  keyUp: 12,
-  shaderCue: 13
-};
-var AUDIO_BED_KIND = {
-  fire: 0,
-  smoke: 1,
-  embers: 2,
-  spores: 3,
-  aura: 4,
-  rain: 5,
-  snow: 6,
-  torch: 7,
-  beam: 8,
-  shadow: 9
-};
-var AUDIO_PROFILE_TABLE = {
-  clean: {
-    styleId: 0,
-    warmth: 0.04,
-    bitcrush: 0,
-    lowpassHz: 19e3,
-    crtHum: 0,
-    filmFlutter: 0,
-    roomAir: 0.02,
-    reverb: 0.05,
-    subAir: 0,
-    highSpark: 0,
-    tiltShiftBand: 0,
-    stereoWidth: 1
-  },
-  cinema: {
-    styleId: 1,
-    warmth: 0.22,
-    bitcrush: 0,
-    lowpassHz: 13200,
-    crtHum: 0,
-    filmFlutter: 0.03,
-    roomAir: 0.14,
-    reverb: 0.34,
-    subAir: 0.22,
-    highSpark: 0,
-    tiltShiftBand: 0,
-    stereoWidth: 1.26
-  },
-  anamorphic: {
-    styleId: 2,
-    warmth: 0.16,
-    bitcrush: 0,
-    lowpassHz: 17600,
-    crtHum: 0,
-    filmFlutter: 0.02,
-    roomAir: 0.16,
-    reverb: 0.32,
-    subAir: 0.18,
-    highSpark: 0.28,
-    tiltShiftBand: 0,
-    stereoWidth: 1.42
-  },
-  tiltShift: {
-    styleId: 3,
-    warmth: 0.12,
-    bitcrush: 0,
-    lowpassHz: 10500,
-    crtHum: 0,
-    filmFlutter: 0,
-    roomAir: 0.16,
-    reverb: 0.14,
-    subAir: 0,
-    highSpark: 0.05,
-    tiltShiftBand: 0.92,
-    stereoWidth: 0.56
-  },
-  editorial: {
-    styleId: 4,
-    warmth: 0.36,
-    bitcrush: 0,
-    lowpassHz: 14400,
-    crtHum: 0,
-    filmFlutter: 0.62,
-    roomAir: 0.18,
-    reverb: 0.16,
-    subAir: 0.04,
-    highSpark: 0.16,
-    tiltShiftBand: 0,
-    stereoWidth: 0.92
-  },
-  hd2d: {
-    styleId: 5,
-    warmth: 0.22,
-    bitcrush: 0.22,
-    lowpassHz: 16400,
-    crtHum: 0,
-    filmFlutter: 0.03,
-    roomAir: 0.24,
-    reverb: 0.44,
-    subAir: 0.12,
-    highSpark: 0.32,
-    tiltShiftBand: 0.34,
-    stereoWidth: 1.2
-  },
-  crt16: {
-    styleId: 6,
-    warmth: 0.42,
-    bitcrush: 0.56,
-    lowpassHz: 6800,
-    crtHum: 0.62,
-    filmFlutter: 0.02,
-    roomAir: 0.1,
-    reverb: 0.12,
-    subAir: 0.04,
-    highSpark: 0,
-    tiltShiftBand: 0,
-    stereoWidth: 0.78
-  },
-  gothic16: {
-    styleId: 7,
-    warmth: 0.36,
-    bitcrush: 0.28,
-    lowpassHz: 11400,
-    crtHum: 0.08,
-    filmFlutter: 0.04,
-    roomAir: 0.26,
-    reverb: 0.62,
-    subAir: 0.46,
-    highSpark: 0.08,
-    tiltShiftBand: 0,
-    stereoWidth: 1.28
-  },
-  manhwa: {
-    styleId: 8,
-    warmth: 0.16,
-    bitcrush: 0.05,
-    lowpassHz: 18200,
-    crtHum: 0,
-    filmFlutter: 0.08,
-    roomAir: 0.18,
-    reverb: 0.32,
-    subAir: 0.18,
-    highSpark: 0.72,
-    tiltShiftBand: 0,
-    stereoWidth: 1.32
-  },
-  cel90s: {
-    styleId: 9,
-    warmth: 0.44,
-    bitcrush: 0.08,
-    lowpassHz: 11800,
-    crtHum: 0,
-    filmFlutter: 0.66,
-    roomAir: 0.2,
-    reverb: 0.26,
-    subAir: 0.12,
-    highSpark: 0.18,
-    tiltShiftBand: 0,
-    stereoWidth: 0.98
-  },
-  olympus: {
-    styleId: 10,
-    warmth: 0.32,
-    bitcrush: 0.08,
-    lowpassHz: 13200,
-    crtHum: 0,
-    filmFlutter: 0.05,
-    roomAir: 0.24,
-    reverb: 0.56,
-    subAir: 0.42,
-    highSpark: 0.18,
-    tiltShiftBand: 0,
-    stereoWidth: 1.28
-  },
-  retro: {
-    styleId: 11,
-    warmth: 0.36,
-    bitcrush: 0.44,
-    lowpassHz: 8600,
-    crtHum: 0.46,
-    filmFlutter: 0.06,
-    roomAir: 0.12,
-    reverb: 0.15,
-    subAir: 0.05,
-    highSpark: 0,
-    tiltShiftBand: 0,
-    stereoWidth: 0.86
-  }
-};
-var ALL_AUDIO_SHADER_PRESETS = [
-  "auto",
-  "clean",
-  "cinema",
-  "tiltShift",
-  "editorial",
-  "hd2d",
-  "crt16",
-  "gothic16",
-  "anamorphic",
-  "manhwa",
-  "cel90s",
-  "olympus",
-  "retro"
-];
-var VISUAL_TO_AUDIO_MAP = {
-  clean: "clean",
-  studio: "clean",
-  cinema: "cinema",
-  anamorphic: "anamorphic",
-  tiltShift: "tiltShift",
-  editorial: "editorial",
-  retro: "retro",
-  hd2d: "hd2d",
-  crt16: "crt16",
-  gothic16: "gothic16",
-  indiePixel: "hd2d",
-  cel90s: "cel90s",
-  manhwa: "manhwa",
-  olympus: "olympus",
-  pixel16: "crt16",
-  pico8: "crt16",
-  gameboy: "crt16",
-  anime: "manhwa",
-  animeNoir: "cel90s"
-};
-function parseAudioShaderPresetSpec(spec) {
-  const valid = new Set(ALL_AUDIO_SHADER_PRESETS);
-  const parts = spec.split(/[+,]/).map((s) => s.trim()).filter((s) => valid.has(s));
-  const unique = Array.from(new Set(parts));
-  if (unique.length === 0)
-    return { preset: "auto" };
-  if (unique.length === 1)
-    return { preset: unique[0] };
-  return { preset: unique[0], presets: unique };
-}
-function isSceneAudioEnabled(scene, audioOption) {
-  if (audioOption === false)
-    return false;
-  if (audioOption === true)
-    return true;
-  if (audioOption && typeof audioOption === "object") {
-    if (audioOption.enabled === false)
-      return false;
-    if (audioOption.enabled === true)
-      return true;
-    return scene.audio?.enabled !== false;
-  }
-  return scene.audio?.enabled === true;
-}
-function mergeAudioConfig(scene, override) {
-  const base = scene.audio ?? {};
-  const ov = typeof override === "object" && override !== null ? override : {};
-  const rawPresets = [];
-  const ovList = ov.presets;
-  const baseList = base.presets;
-  if (ov.preset)
-    rawPresets.push(ov.preset);
-  if (Array.isArray(ovList)) {
-    for (const p of ovList) {
-      if (!rawPresets.includes(p))
-        rawPresets.push(p);
-    }
-  }
-  if (rawPresets.length === 0) {
-    if (base.preset)
-      rawPresets.push(base.preset);
-    if (Array.isArray(baseList)) {
-      for (const p of baseList) {
-        if (!rawPresets.includes(p))
-          rawPresets.push(p);
-      }
-    }
-  }
-  if (rawPresets.length === 0)
-    rawPresets.push("auto");
-  const enabled = typeof override === "boolean" ? override : ov.enabled !== void 0 ? ov.enabled : base.enabled ?? false;
-  return {
-    enabled,
-    preset: rawPresets[0],
-    presets: rawPresets,
-    masterGain: clamp(ov.masterGain ?? base.masterGain ?? 0.85, 0, 1.5),
-    shaderGain: clamp(ov.shaderGain ?? base.shaderGain ?? 1, 0, 1.5),
-    clickGain: clamp(ov.clickGain ?? base.clickGain ?? 1, 0, 1.5),
-    keyboardGain: clamp(ov.keyboardGain ?? base.keyboardGain ?? 1, 0, 1.5),
-    particleGain: clamp(ov.particleGain ?? base.particleGain ?? 1, 0, 1.5),
-    motionGain: clamp(ov.motionGain ?? base.motionGain ?? 1, 0, 1.5),
-    warmth: ov.warmth ?? base.warmth ?? -1,
-    bitcrush: ov.bitcrush ?? base.bitcrush ?? -1,
-    lowpassHz: ov.lowpassHz ?? base.lowpassHz ?? -1,
-    reverb: ov.reverb ?? base.reverb ?? -1,
-    stereoWidth: ov.stereoWidth ?? base.stereoWidth ?? -1,
-    sampleRate: Math.round(clamp(ov.sampleRate ?? base.sampleRate ?? 48e3, 16e3, 96e3))
-  };
-}
-function mergeAudioProfiles(profiles) {
-  if (profiles.length === 0)
-    return { ...AUDIO_PROFILE_TABLE.clean };
-  const acc = { ...profiles[0] };
-  for (let i = 1; i < profiles.length; i++) {
-    const p = profiles[i];
-    acc.styleId = p.styleId;
-    acc.warmth = Math.max(acc.warmth, p.warmth);
-    acc.bitcrush = Math.max(acc.bitcrush, p.bitcrush);
-    acc.lowpassHz = Math.min(acc.lowpassHz, p.lowpassHz);
-    acc.crtHum = Math.max(acc.crtHum, p.crtHum);
-    acc.filmFlutter = Math.max(acc.filmFlutter, p.filmFlutter);
-    acc.roomAir = Math.max(acc.roomAir, p.roomAir);
-    acc.reverb = Math.max(acc.reverb, p.reverb);
-    acc.subAir = Math.max(acc.subAir, p.subAir);
-    acc.highSpark = Math.max(acc.highSpark, p.highSpark);
-    acc.tiltShiftBand = Math.max(acc.tiltShiftBand, p.tiltShiftBand);
-    acc.stereoWidth = Math.max(acc.stereoWidth, p.stereoWidth);
-  }
-  return acc;
-}
-function lerpProfile(a, b, t) {
-  const u = clamp(t, 0, 1);
-  const mix = (x, y) => x + (y - x) * u;
-  return {
-    styleId: u >= 0.5 ? b.styleId : a.styleId,
-    warmth: mix(a.warmth, b.warmth),
-    bitcrush: mix(a.bitcrush, b.bitcrush),
-    lowpassHz: mix(a.lowpassHz, b.lowpassHz),
-    crtHum: mix(a.crtHum, b.crtHum),
-    filmFlutter: mix(a.filmFlutter, b.filmFlutter),
-    roomAir: mix(a.roomAir, b.roomAir),
-    reverb: mix(a.reverb, b.reverb),
-    subAir: mix(a.subAir, b.subAir),
-    highSpark: mix(a.highSpark, b.highSpark),
-    tiltShiftBand: mix(a.tiltShiftBand, b.tiltShiftBand),
-    stereoWidth: mix(a.stereoWidth, b.stereoWidth)
-  };
-}
-function visualPresetsToAudioProfile(visualPresets) {
-  const profiles = visualPresets.map((vp) => {
-    const mapped = VISUAL_TO_AUDIO_MAP[vp] ?? "clean";
-    return AUDIO_PROFILE_TABLE[mapped];
-  });
-  return mergeAudioProfiles(profiles);
-}
-function resolveSceneAudioAtTime(scene, tSec, audioOverride, shaderOverride) {
-  const cfg = mergeAudioConfig(scene, audioOverride);
-  const hasAuto = cfg.presets.includes("auto");
-  const explicitPresets = cfg.presets.filter((p) => p !== "auto");
-  let resolved;
-  if (hasAuto) {
-    const cues = scene.shaderCues;
-    let cueProfile = null;
-    if (!shaderOverride && Array.isArray(cues) && cues.length > 0) {
-      const ordered = [...cues].sort((a, b) => a.start - b.start);
-      let activeIdx = -1;
-      for (let i = 0; i < ordered.length; i++) {
-        const c = ordered[i];
-        if (tSec >= c.start && (c.end === void 0 || tSec < c.end)) {
-          activeIdx = i;
-        }
-      }
-      if (activeIdx >= 0) {
-        const curCue = ordered[activeIdx];
-        const prevCue = activeIdx > 0 ? ordered[activeIdx - 1] : void 0;
-        const curResolved = resolveShaderPreset(curCue);
-        const curAudio = visualPresetsToAudioProfile(curResolved.presets);
-        if (curCue.fade && curCue.fade > 0 && tSec < curCue.start + curCue.fade) {
-          const prevRes = resolveShaderPreset(prevCue ?? scene.shader);
-          const prevAudio = visualPresetsToAudioProfile(prevRes.presets);
-          cueProfile = lerpProfile(prevAudio, curAudio, (tSec - curCue.start) / curCue.fade);
-        } else {
-          cueProfile = curAudio;
-        }
-      }
-    }
-    if (!cueProfile) {
-      const vis = resolveSceneShaderAtTime(scene, tSec, shaderOverride).shader;
-      cueProfile = visualPresetsToAudioProfile(vis.presets);
-    }
-    resolved = explicitPresets.length > 0 ? mergeAudioProfiles([
-      cueProfile,
-      ...explicitPresets.map((p) => AUDIO_PROFILE_TABLE[p])
-    ]) : cueProfile;
-  } else {
-    resolved = mergeAudioProfiles(explicitPresets.map((p) => AUDIO_PROFILE_TABLE[p]));
-  }
-  if (cfg.warmth >= 0)
-    resolved.warmth = clamp(cfg.warmth, 0, 1);
-  if (cfg.bitcrush >= 0)
-    resolved.bitcrush = clamp(cfg.bitcrush, 0, 1);
-  if (cfg.lowpassHz >= 0)
-    resolved.lowpassHz = clamp(cfg.lowpassHz, 1200, 2e4);
-  if (cfg.reverb >= 0)
-    resolved.reverb = clamp(cfg.reverb, 0, 1);
-  if (cfg.stereoWidth >= 0)
-    resolved.stereoWidth = clamp(cfg.stereoWidth, 0, 1.5);
-  return resolved;
-}
-function hashFloat(str, salt = 0) {
-  let h = 2166136261 ^ salt;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0) % 1e4 / 1e4;
-}
-function panForWorldX(scene, worldX, tSec, fixed) {
-  let screenX = worldX;
-  if (!fixed) {
-    const cam = evalCamera(scene, clamp(tSec, 0, scene.duration));
-    screenX = (worldX - cam.x) * cam.zoom + scene.width * 0.5;
-  }
-  const norm = screenX / Math.max(1, scene.width) * 2 - 1;
-  return clamp(norm * 0.85, -0.85, 0.85);
-}
-function measureStackChildExtent(layer, t) {
-  if ("width" in layer && "height" in layer) {
-    return {
-      w: evalAnimatable(layer.width, t, 0),
-      h: evalAnimatable(layer.height, t, 0)
-    };
-  }
-  if (layer.type === "circle") {
-    const d = evalAnimatable(layer.radius, t, 16) * 2;
-    return { w: d, h: d };
-  }
-  if (layer.type === "text") {
-    return { w: 220, h: layer.fontSize * (layer.lineHeight ?? 1.2) };
-  }
-  return { w: 120, h: 48 };
-}
-function extractLayerEventsAndBeds(scene, layers, ox, oy, scaleX, scaleY, timeShift, parentFrom, parentTo, parentFixed, events, beds) {
-  for (let idx = 0; idx < layers.length; idx++) {
-    const layer = layers[idx];
-    const from = Math.max(0, parentFrom, (layer.from ?? 0) + timeShift);
-    const to = Math.min(scene.duration, parentTo, (layer.to ?? scene.duration) + timeShift);
-    if (to <= from)
-      continue;
-    const fixed = parentFixed || Boolean(layer.fixed);
-    const lx = typeof layer.x === "number" ? layer.x : evalAnimatable(layer.x, from, 0);
-    const ly = typeof layer.y === "number" ? layer.y : evalAnimatable(layer.y, from, 0);
-    const ls = typeof layer.scale === "number" ? layer.scale : evalAnimatable(layer.scale, from, 1);
-    const lsx = layer.scaleX !== void 0 ? evalAnimatable(layer.scaleX, from, ls) : ls;
-    const lsy = layer.scaleY !== void 0 ? evalAnimatable(layer.scaleY, from, ls) : ls;
-    const wx = ox + lx * scaleX;
-    const wy = oy + ly * scaleY;
-    const sx = scaleX * lsx;
-    const sy = scaleY * lsy;
-    if (layer.type === "group") {
-      const gl = layer;
-      const stag = gl.staggerDelay ?? 0;
-      for (let c = 0; c < gl.children.length; c++) {
-        extractLayerEventsAndBeds(scene, [gl.children[c]], wx, wy, sx, sy, timeShift + c * stag, from, to, fixed, events, beds);
-      }
-      continue;
-    }
-    if (layer.type === "stack") {
-      const sl = layer;
-      const dir = sl.direction ?? "column";
-      const gap = sl.gap ?? 16;
-      const pad = sl.padding ?? 0;
-      const stag = sl.staggerDelay ?? 0;
-      let offset = pad;
-      for (let c = 0; c < sl.children.length; c++) {
-        const child = sl.children[c];
-        const childT = from + c * stag;
-        const ext = measureStackChildExtent(child, childT - timeShift);
-        const cx = wx + (dir === "row" ? offset * sx : pad * sx);
-        const cy = wy + (dir === "row" ? pad * sy : offset * sy);
-        extractLayerEventsAndBeds(scene, [child], cx, cy, sx, sy, timeShift + c * stag, from, to, fixed, events, beds);
-        offset += (dir === "row" ? ext.w : ext.h) + gap;
-      }
-      continue;
-    }
-    if (layer.type === "cursor") {
-      const cl = layer;
-      let prevClickT = -1;
-      for (let w = 0; w < cl.waypoints.length; w++) {
-        const wp = cl.waypoints[w];
-        const wt = wp.t + timeShift;
-        if (wt < from - 0.02 || wt > to + 0.02)
-          continue;
-        const basePan = panForWorldX(scene, wx + wp.x * sx, wt, fixed);
-        const seed = hashFloat(cl.id, w * 37 + 13);
-        const seed2 = hashFloat(cl.id, w * 71 + 29);
-        const seed3 = hashFloat(cl.id, w * 113 + 7);
-        if (wp.click) {
-          const isDouble = prevClickT >= 0 && wt - prevClickT < 0.36;
-          const pan = clamp(basePan + (seed2 - 0.5) * 0.16, -0.85, 0.85);
-          const pitch = (isDouble ? 1.07 : 0.88) + seed * 0.24;
-          const brightness = clamp(0.55 + seed2 * 0.45 + (isDouble ? 0.08 : 0), 0.35, 1);
-          const gain = (isDouble ? 0.52 : 0.62) * (0.86 + seed3 * 0.28);
-          events.push({
-            startSec: clamp(wt, 0, scene.duration),
-            durationSec: isDouble ? 0.042 : 0.052,
-            kind: AUDIO_EVENT_KIND.clickDown,
-            gain,
-            pan,
-            pitch,
-            brightness,
-            seed
-          });
-          const relDelay = isDouble ? 0.048 + seed2 * 0.028 : 0.054 + seed2 * 0.042;
-          if (wt + relDelay < scene.duration) {
-            events.push({
-              startSec: wt + relDelay,
-              durationSec: 0.032,
-              kind: AUDIO_EVENT_KIND.clickUp,
-              gain: gain * (0.44 + seed3 * 0.18),
-              pan: clamp(pan + (seed - 0.5) * 0.06, -0.85, 0.85),
-              pitch: pitch * (1.18 + seed3 * 0.14),
-              brightness: clamp(brightness + 0.14, 0.5, 1),
-              seed: (seed + 0.41) % 1
-            });
-          }
-          prevClickT = wt;
-        } else if (wp.drag) {
-          events.push({
-            startSec: clamp(wt, 0, scene.duration),
-            durationSec: 0.034,
-            kind: AUDIO_EVENT_KIND.dragTick,
-            gain: 0.32 * (0.82 + seed3 * 0.36),
-            pan: basePan,
-            pitch: 0.84 + seed * 0.34,
-            brightness: 0.55 + seed2 * 0.42,
-            seed
-          });
-        }
-      }
-      continue;
-    }
-    if (layer.type === "code") {
-      const code = layer;
-      if (Array.isArray(code.visibleChars) && code.visibleChars.length >= 2) {
-        const fullText = code.lines.join("\n");
-        const centerX = wx + code.width * 0.5 * sx;
-        const baseCardPan = panForWorldX(scene, centerX, (from + to) * 0.5, fixed);
-        const darkBrightness = code.theme === "light" ? 0.86 : 0.7;
-        const step = 4e-3;
-        let prevChars = Math.max(0, Math.floor(evalAnimatable(code.visibleChars, from - timeShift, 0)));
-        let lastEmitT = -1;
-        for (let t = from + step; t <= to; t += step) {
-          const localT = t - timeShift;
-          const nextChars = Math.min(fullText.length, Math.max(0, Math.floor(evalAnimatable(code.visibleChars, localT, 0))));
-          if (nextChars <= prevChars)
-            continue;
-          const charIdx = Math.min(fullText.length - 1, prevChars);
-          const ch = fullText[charIdx] ?? "a";
-          const isNewline = ch === "\n";
-          const isSpace = ch === " " || ch === "	";
-          const minGap = isNewline ? 0.044 : isSpace ? 0.046 : 0.048;
-          if (t - lastEmitT >= minGap) {
-            const cSeed = hashFloat(code.id, charIdx * 37 + ch.charCodeAt(0) * 13);
-            const cSeed2 = hashFloat(code.id, charIdx * 79 + ch.charCodeAt(0) * 29 + 7);
-            const cSeed3 = hashFloat(code.id, charIdx * 131 + 19);
-            const jitter = (cSeed - 0.5) * 8e-3;
-            const startSec = clamp(t + jitter, 0, scene.duration);
-            const lower = ch.toLowerCase();
-            let keyHandPan = (cSeed2 - 0.5) * 0.52;
-            if ("qwertasdfgzxcvb12345".includes(lower))
-              keyHandPan = -0.34 + cSeed2 * 0.28;
-            else if ("yuiophjklnm67890-=[];',./".includes(lower))
-              keyHandPan = 0.06 + cSeed2 * 0.32;
-            if (isSpace)
-              keyHandPan = (cSeed2 - 0.5) * 0.08;
-            if (isNewline)
-              keyHandPan = 0.28 + cSeed2 * 0.12;
-            const pan = clamp(baseCardPan * 0.45 + keyHandPan, -0.78, 0.78);
-            const isPunct = /[^a-zA-Z0-9\s]/.test(ch);
-            const isUpper = ch >= "A" && ch <= "Z";
-            const kind = isNewline ? AUDIO_EVENT_KIND.keyReturn : isSpace ? AUDIO_EVENT_KIND.keySpace : AUDIO_EVENT_KIND.keyChar;
-            const gap = lastEmitT < 0 ? 0.3 : t - lastEmitT;
-            const cadence = gap > 0.18 ? 1.12 : gap < 0.075 ? 0.84 : 1;
-            const velJitter = 0.78 + cSeed3 * 0.44;
-            const baseGain = isNewline ? 0.58 : isSpace ? 0.54 : isPunct || isUpper ? 0.52 : 0.48;
-            const downGain = baseGain * cadence * velJitter;
-            const basePitch = isPunct ? 1.06 : isUpper ? 1.03 : 0.94;
-            const pitch = basePitch + (cSeed - 0.5) * 0.24;
-            const brightness = clamp(darkBrightness + (isPunct ? 0.18 : isUpper ? 0.1 : 0) + (cSeed2 - 0.5) * 0.28, 0.38, 1);
-            events.push({
-              startSec,
-              durationSec: isNewline ? 0.056 : isSpace ? 0.052 : 0.044,
-              kind,
-              gain: downGain,
-              pan,
-              pitch,
-              brightness,
-              seed: cSeed
-            });
-            const upDelay = isNewline ? 0.052 + cSeed2 * 0.022 : isSpace ? 0.046 + cSeed2 * 0.024 : 0.038 + cSeed2 * 0.032;
-            const upStart = startSec + upDelay;
-            if (upStart + 0.028 < scene.duration) {
-              events.push({
-                startSec: upStart,
-                durationSec: 0.028,
-                kind: AUDIO_EVENT_KIND.keyUp,
-                gain: downGain * (0.34 + cSeed3 * 0.18),
-                pan: clamp(pan + (cSeed - 0.5) * 0.05, -0.78, 0.78),
-                pitch: pitch * (1.26 + cSeed2 * 0.18),
-                brightness: clamp(brightness + 0.16, 0.55, 1),
-                seed: (cSeed2 + 0.53) % 1
-              });
-            }
-            lastEmitT = t;
-          }
-          prevChars = nextChars;
-          if (prevChars >= fullText.length)
-            break;
-        }
-      }
-      continue;
-    }
-    if (layer.type === "keycap") {
-      const kc = layer;
-      if (Array.isArray(kc.pressed) && kc.pressed.length >= 2) {
-        const labelTxt = (kc.keys ?? []).join(" ").toLowerCase();
-        const isSpaceCap = labelTxt.includes("space");
-        const isEnterCap = labelTxt.includes("enter") || labelTxt.includes("return") || labelTxt.includes("\u21B5");
-        const downKind = isSpaceCap ? AUDIO_EVENT_KIND.keySpace : isEnterCap ? AUDIO_EVENT_KIND.keyReturn : AUDIO_EVENT_KIND.keycapPress;
-        const step = 4e-3;
-        let prev = evalAnimatable(kc.pressed, from - timeShift, 0);
-        for (let t = from + step; t <= to; t += step) {
-          const cur = evalAnimatable(kc.pressed, t - timeShift, 0);
-          if (prev < 0.5 && cur >= 0.5) {
-            const seed = hashFloat(kc.id, Math.round(t * 100) + 11);
-            const seed2 = hashFloat(kc.id, Math.round(t * 100) + 53);
-            events.push({
-              startSec: t,
-              durationSec: isEnterCap ? 0.058 : 0.052,
-              kind: downKind,
-              gain: 0.64 * (0.9 + seed2 * 0.2),
-              pan: panForWorldX(scene, wx + 24 * sx, t, fixed),
-              pitch: 0.9 + seed * 0.2,
-              brightness: clamp((kc.theme === "dark" ? 0.64 : 0.84) + (seed2 - 0.5) * 0.18, 0.45, 1),
-              seed
-            });
-          } else if (prev >= 0.5 && cur < 0.5) {
-            const seed = hashFloat(kc.id, Math.round(t * 100) + 79);
-            const seed2 = hashFloat(kc.id, Math.round(t * 100) + 107);
-            events.push({
-              startSec: t,
-              durationSec: 0.032,
-              kind: AUDIO_EVENT_KIND.keyUp,
-              gain: 0.34 * (0.86 + seed2 * 0.28),
-              pan: panForWorldX(scene, wx + 24 * sx, t, fixed),
-              pitch: 1.24 + seed * 0.22,
-              brightness: clamp(0.84 + seed2 * 0.16, 0.65, 1),
-              seed
-            });
-          }
-          prev = cur;
-        }
-      }
-      continue;
-    }
-    if (layer.type === "path") {
-      const pl = layer;
-      if (Array.isArray(pl.draw) && pl.draw.length >= 2) {
-        const sw = pl.strokeWidth ?? 2;
-        const firstKf = pl.draw[0];
-        const lastKf = pl.draw[pl.draw.length - 1];
-        const drawStart = clamp(firstKf.t + timeShift, from, to);
-        const drawEnd = clamp(lastKf.t + timeShift, drawStart + 0.02, scene.duration);
-        const drawSpan = drawEnd - drawStart;
-        const midX = pl.points && pl.points.length > 0 ? wx + pl.points[Math.floor(pl.points.length / 2)][0] * sx : wx + scene.width * 0.5;
-        const pan = panForWorldX(scene, midX, drawStart, fixed);
-        const seed = hashFloat(pl.id, 77);
-        if (sw >= 4.5 && drawSpan <= 0.7) {
-          events.push({
-            startSec: drawStart,
-            durationSec: clamp(drawSpan * 1.35, 0.24, 0.52),
-            kind: AUDIO_EVENT_KIND.slashWhoosh,
-            gain: clamp(0.55 + sw * 0.04, 0.6, 0.95),
-            pan,
-            pitch: 0.92 + seed * 0.2,
-            brightness: 0.88,
-            seed
-          });
-        } else {
-          events.push({
-            startSec: drawStart,
-            durationSec: 0.036,
-            kind: AUDIO_EVENT_KIND.drawTick,
-            gain: 0.17,
-            pan,
-            pitch: 0.98 + seed * 0.16,
-            brightness: 0.65,
-            seed
-          });
-        }
-      }
-      continue;
-    }
-    if (layer.type === "rect") {
-      const rl = layer;
-      const rw = evalAnimatable(rl.width, from - timeShift, 0) * sx;
-      const rh = evalAnimatable(rl.height, from - timeShift, 0) * sy;
-      if (rw >= scene.width * 0.75 && rh >= scene.height * 0.75 && to - from <= 0.85 && Array.isArray(rl.opacity) && rl.opacity.length >= 2) {
-        let maxOp = 0;
-        let minOp = 1;
-        let peakT = from;
-        for (let t = from; t <= to; t += 0.01) {
-          const op = evalAnimatable(rl.opacity, t - timeShift, 1);
-          if (op > maxOp) {
-            maxOp = op;
-            peakT = t;
-          }
-          if (op < minOp)
-            minOp = op;
-        }
-        if (maxOp >= 0.45 && minOp <= 0.2) {
-          const seed = hashFloat(rl.id, 99);
-          events.push({
-            startSec: clamp(peakT, 0, scene.duration),
-            durationSec: 0.36,
-            kind: AUDIO_EVENT_KIND.flashImpact,
-            gain: clamp(0.45 + maxOp * 0.25, 0.45, 0.72),
-            pan: 0,
-            pitch: 0.92 + seed * 0.18,
-            brightness: 0.68,
-            seed
-          });
-        }
-      }
-      continue;
-    }
-    if (layer.type === "text") {
-      const tl = layer;
-      if (tl.fontFamily === "pixel" && from > 0.02) {
-        const seed = hashFloat(tl.id, 41);
-        events.push({
-          startSec: from,
-          durationSec: 0.03,
-          kind: AUDIO_EVENT_KIND.pixelHudBlip,
-          gain: clamp(0.18 + Math.min(0.12, tl.fontSize * 4e-3), 0.18, 0.3),
-          pan: panForWorldX(scene, wx, from, fixed),
-          pitch: 0.92 + seed * 0.16,
-          brightness: 0.72,
-          seed
-        });
-      }
-      continue;
-    }
-    if (layer.type === "progressRing" || layer.type === "barChart" || layer.type === "counter") {
-      const anim = layer.type === "progressRing" ? layer.progress : layer.type === "barChart" ? layer.progress : layer.value;
-      if (Array.isArray(anim) && anim.length >= 2) {
-        const settleT = clamp(anim[anim.length - 1].t + timeShift, from, to);
-        const seed = hashFloat(layer.id, 55);
-        events.push({
-          startSec: settleT,
-          durationSec: 0.032,
-          kind: AUDIO_EVENT_KIND.drawTick,
-          gain: 0.18,
-          pan: panForWorldX(scene, wx, settleT, fixed),
-          pitch: 1.08 + seed * 0.14,
-          brightness: 0.74,
-          seed
-        });
-      }
-      continue;
-    }
-    if (layer.type === "particles") {
-      const pl = layer;
-      const preset = pl.preset;
-      const kind = AUDIO_BED_KIND[preset] ?? AUDIO_BED_KIND.fire;
-      const countScale = clamp(Math.sqrt((pl.count ?? 48) / 48), 0.4, 1.55);
-      const sizeScale = clamp(Math.sqrt((pl.size ?? 10) / 10), 0.55, 1.35);
-      const defaultSpd = preset === "rain" ? 680 : preset === "aura" ? 340 : 120;
-      const rate = clamp((pl.speed ?? defaultSpd) / defaultSpd, 0.5, 2);
-      const midT = (from + to) * 0.5;
-      const pan = panForWorldX(scene, wx, midT, fixed);
-      const brightness = clamp(1 - Math.log2(Math.max(2, pl.size ?? 10)) * 0.14, 0.25, 0.95);
-      beds.push({
-        fromSec: from,
-        toSec: to,
-        kind,
-        intensity: clamp(countScale * sizeScale * 0.42, 0.16, 0.64),
-        pan,
-        rate,
-        brightness,
-        seed: (pl.seed ?? idx + 1) * 1.37 + hashFloat(pl.id, 11)
-      });
-      continue;
-    }
-    if (layer.type === "gpuParticles") {
-      const gp = layer;
-      const targets = gp.targets ?? [];
-      const centerX = wx + (gp.width ?? scene.width) * 0.5 * sx;
-      for (let ti = 0; ti < targets.length; ti++) {
-        const target = targets[ti];
-        const tt = target.at + timeShift;
-        if (tt < from - 0.02 || tt > to + 0.02)
-          continue;
-        const tx = target.offsetX !== void 0 ? wx + target.offsetX * sx : centerX;
-        const pan = panForWorldX(scene, tx, tt, fixed);
-        const seed = hashFloat(gp.id, ti * 53 + 19);
-        if (target.transition === "shatter") {
-          events.push({
-            startSec: clamp(tt, 0, scene.duration),
-            durationSec: 0.34,
-            kind: AUDIO_EVENT_KIND.flashImpact,
-            gain: clamp(0.38 + Math.min(0.24, (target.burstImpulse ?? gp.burstImpulse ?? 650) * 25e-5), 0.35, 0.65),
-            pan,
-            pitch: 0.95 + seed * 0.22,
-            brightness: 0.84,
-            seed
-          });
-        } else if (target.transition === "swirl") {
-          events.push({
-            startSec: clamp(tt, 0, scene.duration),
-            durationSec: clamp((target.transitionDuration ?? 0.9) * 0.55, 0.28, 0.58),
-            kind: AUDIO_EVENT_KIND.slashWhoosh,
-            gain: 0.44,
-            pan,
-            pitch: 0.86 + seed * 0.24,
-            brightness: 0.76,
-            seed
-          });
-        }
-      }
-      const midT = (from + to) * 0.5;
-      beds.push({
-        fromSec: from,
-        toSec: to,
-        kind: AUDIO_BED_KIND.aura,
-        intensity: 0.18,
-        pan: panForWorldX(scene, centerX, midT, fixed),
-        rate: 0.85,
-        brightness: 0.62,
-        seed: (gp.seed ?? idx + 1) * 1.19 + hashFloat(gp.id, 31)
-      });
-      continue;
-    }
-    if (layer.type === "light") {
-      const ll = layer;
-      const lk = ll.kind;
-      const kind = AUDIO_BED_KIND[lk] ?? AUDIO_BED_KIND.torch;
-      const midT = (from + to) * 0.5;
-      const pan = panForWorldX(scene, wx, midT, fixed);
-      const baseIntensity = clamp(ll.intensity ?? 0.55, 0.05, 1);
-      const scale = lk === "torch" ? 0.36 : lk === "beam" ? 0.16 : 0.28;
-      beds.push({
-        fromSec: from,
-        toSec: to,
-        kind,
-        intensity: baseIntensity * scale,
-        pan,
-        rate: clamp(ll.speed ?? 1, 0.4, 2.5),
-        brightness: lk === "torch" ? 0.45 : lk === "beam" ? 0.65 : 0.22,
-        seed: (ll.seed ?? idx + 1) * 2.13 + hashFloat(ll.id, 29)
-      });
-    }
-  }
-}
-function deduplicateEvents(events) {
-  const sorted = [...events].sort((a, b) => a.startSec - b.startSec || a.kind - b.kind);
-  const out = [];
-  let lastPixelT = -1;
-  let lastTickT = -1;
-  let lastFlashT = -1;
-  for (const ev of sorted) {
-    if (ev.kind === AUDIO_EVENT_KIND.pixelHudBlip) {
-      if (ev.startSec - lastPixelT < 0.09)
-        continue;
-      lastPixelT = ev.startSec;
-    } else if (ev.kind === AUDIO_EVENT_KIND.drawTick) {
-      if (ev.startSec - lastTickT < 0.08)
-        continue;
-      lastTickT = ev.startSec;
-    } else if (ev.kind === AUDIO_EVENT_KIND.flashImpact) {
-      if (ev.startSec - lastFlashT < 0.14)
-        continue;
-      lastFlashT = ev.startSec;
-    }
-    out.push(ev);
-  }
-  return out;
-}
-function compileAudioTimeline(scene, options = {}) {
-  const cfg = mergeAudioConfig(scene, options.audio);
-  const sampleRate = cfg.sampleRate;
-  const durationSec = Math.max(0.05, scene.duration);
-  const totalSamples = Math.max(1, Math.round(durationSec * sampleRate));
-  const controlRateHz = AUDIO_CONTROL_RATE_HZ;
-  const controlCount = Math.max(2, Math.ceil(durationSec * controlRateHz) + 1);
-  const controls = new Float32Array(controlCount * AUDIO_CTRL_FLOATS);
-  const rawEvents = [];
-  const rawBeds = [];
-  extractLayerEventsAndBeds(scene, scene.layers, 0, 0, 1, 1, 0, 0, durationSec, false, rawEvents, rawBeds);
-  const dtCtrl = 1 / controlRateHz;
-  let prevTiltX = evalCamera(scene, 0).tiltX;
-  let prevTiltY = evalCamera(scene, 0).tiltY;
-  let prevFocusBlur = evalCamera(scene, 0).focusBlur;
-  let focusPeakArmed = prevFocusBlur > 0.25;
-  let lastServoT = -1;
-  for (let c = 0; c < controlCount; c++) {
-    const t = Math.min(durationSec, c * dtCtrl);
-    const cam = evalCamera(scene, t);
-    const dTiltX = c > 0 ? (cam.tiltX - prevTiltX) * controlRateHz : 0;
-    const dTiltY = c > 0 ? (cam.tiltY - prevTiltY) * controlRateHz : 0;
-    const dFocus = c > 0 ? Math.abs(cam.focusBlur - prevFocusBlur) * controlRateHz : 0;
-    if (cam.focusBlur > 0.25)
-      focusPeakArmed = true;
-    if (focusPeakArmed && cam.focusBlur <= 0.04 && t > 0.15 && t - lastServoT > 0.5) {
-      focusPeakArmed = false;
-      lastServoT = t;
-      rawEvents.push({
-        startSec: t,
-        durationSec: 0.044,
-        kind: AUDIO_EVENT_KIND.focusServo,
-        gain: 0.62,
-        pan: clamp((cam.focusX - 0.5) * 1.2, -0.6, 0.6),
-        pitch: 0.94 + hashFloat(scene.id, Math.round(t * 100)) * 0.18,
-        brightness: 0.82,
-        seed: hashFloat(scene.id, Math.round(t * 100) + 17)
-      });
-    }
-    prevTiltX = cam.tiltX;
-    prevTiltY = cam.tiltY;
-    prevFocusBlur = cam.focusBlur;
-    const panVelNorm = clamp(Math.hypot(cam.vx, cam.vy) / Math.max(1, scene.width), 0, 3);
-    const zoomVel = clamp(Math.abs(cam.vZoom) + 0.35 * Math.abs(cam.vRotate / 180), 0, 3);
-    const tiltVelNorm = clamp(Math.hypot(dTiltX, dTiltY) / 24, 0, 3);
-    const focusPullRate = clamp(dFocus / 3, 0, 2);
-    const profile = resolveSceneAudioAtTime(scene, t, options.audio, options.shader);
-    const base = c * AUDIO_CTRL_FLOATS;
-    controls[base + 0] = panVelNorm;
-    controls[base + 1] = zoomVel;
-    controls[base + 2] = tiltVelNorm;
-    controls[base + 3] = clamp(cam.focusY, 0, 1);
-    controls[base + 4] = focusPullRate;
-    controls[base + 5] = profile.warmth;
-    controls[base + 6] = profile.bitcrush;
-    controls[base + 7] = profile.lowpassHz;
-    controls[base + 8] = profile.crtHum;
-    controls[base + 9] = profile.filmFlutter;
-    controls[base + 10] = profile.roomAir;
-    controls[base + 11] = profile.reverb;
-    controls[base + 12] = profile.stereoWidth;
-    controls[base + 13] = profile.subAir;
-    controls[base + 14] = profile.highSpark;
-    controls[base + 15] = profile.tiltShiftBand;
-  }
-  if (!options.shader && Array.isArray(scene.shaderCues) && scene.shaderCues.length > 0) {
-    const orderedCues = [...scene.shaderCues].sort((a, b) => a.start - b.start);
-    let prevStyle = resolveSceneAudioAtTime(scene, 0, options.audio, options.shader).styleId;
-    for (let i = 0; i < orderedCues.length; i++) {
-      const cue = orderedCues[i];
-      if (cue.start <= 0.05 || cue.start >= durationSec - 0.08)
-        continue;
-      const probeT = Math.min(durationSec, cue.start + Math.max(0.02, (cue.fade ?? 0) * 0.6));
-      const nextProf = resolveSceneAudioAtTime(scene, probeT, options.audio, options.shader);
-      if (nextProf.styleId !== prevStyle) {
-        const seed = hashFloat(scene.id, i * 43 + nextProf.styleId * 17);
-        const isCrt = nextProf.crtHum > 0.25;
-        const isTilt = nextProf.tiltShiftBand > 0.45;
-        const cueDur = isCrt ? 0.085 : isTilt ? 0.075 : 0.11;
-        rawEvents.push({
-          startSec: clamp(cue.start, 0, durationSec - 0.02),
-          durationSec: cueDur,
-          kind: AUDIO_EVENT_KIND.shaderCue,
-          gain: isCrt ? 0.28 : 0.24,
-          pan: (seed - 0.5) * 0.35,
-          pitch: isCrt ? 0.78 : isTilt ? 1.24 : 0.92 + nextProf.styleId % 5 * 0.08,
-          brightness: clamp(nextProf.lowpassHz / 18e3, 0.35, 1),
-          seed
-        });
-        prevStyle = nextProf.styleId;
-      }
-    }
-  }
-  const discreteEvents = deduplicateEvents(rawEvents);
-  const eventCount = discreteEvents.length;
-  const events = new Float32Array(Math.max(1, eventCount) * AUDIO_EVENT_FLOATS);
-  for (let i = 0; i < eventCount; i++) {
-    const ev = discreteEvents[i];
-    const base = i * AUDIO_EVENT_FLOATS;
-    events[base + 0] = Math.round(ev.startSec * sampleRate);
-    events[base + 1] = Math.max(1, Math.round(ev.durationSec * sampleRate));
-    events[base + 2] = ev.kind;
-    events[base + 3] = ev.gain;
-    events[base + 4] = ev.pan;
-    events[base + 5] = ev.pitch;
-    events[base + 6] = ev.brightness;
-    events[base + 7] = ev.seed;
-  }
-  const bedCount = rawBeds.length;
-  const beds = new Float32Array(Math.max(1, bedCount) * AUDIO_BED_FLOATS);
-  for (let i = 0; i < bedCount; i++) {
-    const b = rawBeds[i];
-    const mid = (b.fromSec + b.toSec) * 0.5;
-    let overlap = 0;
-    for (let j = 0; j < bedCount; j++) {
-      if (rawBeds[j].fromSec <= mid && rawBeds[j].toSec >= mid)
-        overlap++;
-    }
-    const overlapNorm = overlap > 1 ? 1 / Math.sqrt(overlap * 0.65 + 0.35) : 1;
-    const base = i * AUDIO_BED_FLOATS;
-    beds[base + 0] = Math.round(b.fromSec * sampleRate);
-    beds[base + 1] = Math.max(beds[base + 0] + 1, Math.round(b.toSec * sampleRate));
-    beds[base + 2] = b.kind;
-    beds[base + 3] = b.intensity * overlapNorm;
-    beds[base + 4] = b.pan;
-    beds[base + 5] = b.rate;
-    beds[base + 6] = b.brightness;
-    beds[base + 7] = b.seed;
-  }
-  const binSamples = Math.max(1024, Math.round(sampleRate * AUDIO_BIN_SECONDS));
-  const binCount = Math.max(1, Math.ceil(totalSamples / binSamples));
-  const binLists = Array.from({ length: binCount }, () => []);
-  for (let i = 0; i < eventCount; i++) {
-    const s0 = events[i * AUDIO_EVENT_FLOATS + 0];
-    const s1 = s0 + events[i * AUDIO_EVENT_FLOATS + 1];
-    const b0 = clamp(Math.floor(s0 / binSamples), 0, binCount - 1);
-    const b1 = clamp(Math.floor(s1 / binSamples), 0, binCount - 1);
-    for (let b = b0; b <= b1; b++) {
-      binLists[b].push(i);
-    }
-  }
-  const binMeta = new Uint32Array(binCount * 2);
-  let totalBinEntries = 0;
-  for (let b = 0; b < binCount; b++) {
-    binMeta[b * 2 + 0] = totalBinEntries;
-    binMeta[b * 2 + 1] = binLists[b].length;
-    totalBinEntries += binLists[b].length;
-  }
-  const binIndices = new Uint32Array(Math.max(1, totalBinEntries));
-  let writePtr = 0;
-  for (let b = 0; b < binCount; b++) {
-    for (const evIdx of binLists[b]) {
-      binIndices[writePtr++] = evIdx;
-    }
-  }
-  const haloSamples = Math.max(1024, Math.round(sampleRate * AUDIO_HALO_SECONDS));
-  const header = new Float32Array(AUDIO_HEADER_FLOATS);
-  header[0] = sampleRate;
-  header[1] = totalSamples;
-  header[2] = controlRateHz;
-  header[3] = controlCount;
-  header[4] = eventCount;
-  header[5] = bedCount;
-  header[6] = cfg.masterGain;
-  header[7] = cfg.shaderGain;
-  header[8] = cfg.clickGain;
-  header[9] = cfg.keyboardGain;
-  header[10] = cfg.particleGain;
-  header[11] = cfg.motionGain;
-  header[12] = binSamples;
-  header[13] = binCount;
-  header[14] = 0;
-  header[15] = totalSamples;
-  header[16] = haloSamples;
-  header[17] = Math.min(Math.round(sampleRate * 0.01), Math.floor(totalSamples * 0.25));
-  header[18] = 0;
-  header[19] = 0;
-  return {
-    sampleRate,
-    durationSec,
-    totalSamples,
-    controlCount,
-    eventCount,
-    bedCount,
-    binCount,
-    binSamples,
-    header,
-    controls,
-    events,
-    beds,
-    binMeta,
-    binIndices,
-    discreteEvents,
-    bedSpecs: rawBeds
-  };
-}
-
-// dist/audioWav.js
-function encodeWavPcm16(left, right, sampleRate = 48e3) {
-  const frames = Math.min(left.length, right.length);
-  const numChannels = 2;
-  const bitsPerSample = 16;
-  const blockAlign = numChannels * (bitsPerSample / 8);
-  const byteRate = sampleRate * blockAlign;
-  const dataBytes = frames * blockAlign;
-  const totalBytes = 44 + dataBytes;
-  const buffer = new ArrayBuffer(totalBytes);
-  const view2 = new DataView(buffer);
-  const writeAscii = (offset, str) => {
-    for (let i = 0; i < str.length; i++) {
-      view2.setUint8(offset + i, str.charCodeAt(i));
-    }
-  };
-  writeAscii(0, "RIFF");
-  view2.setUint32(4, 36 + dataBytes, true);
-  writeAscii(8, "WAVE");
-  writeAscii(12, "fmt ");
-  view2.setUint32(16, 16, true);
-  view2.setUint16(20, 1, true);
-  view2.setUint16(22, numChannels, true);
-  view2.setUint32(24, sampleRate, true);
-  view2.setUint32(28, byteRate, true);
-  view2.setUint16(32, blockAlign, true);
-  view2.setUint16(34, bitsPerSample, true);
-  writeAscii(36, "data");
-  view2.setUint32(40, dataBytes, true);
-  let pos = 44;
-  for (let i = 0; i < frames; i++) {
-    const sl = Number.isFinite(left[i]) ? clamp(left[i], -1, 1) : 0;
-    const sr = Number.isFinite(right[i]) ? clamp(right[i], -1, 1) : 0;
-    const il = sl < 0 ? Math.round(sl * 32768) : Math.round(sl * 32767);
-    const ir = sr < 0 ? Math.round(sr * 32768) : Math.round(sr * 32767);
-    view2.setInt16(pos, clamp(il, -32768, 32767), true);
-    view2.setInt16(pos + 2, clamp(ir, -32768, 32767), true);
-    pos += 4;
-  }
-  return {
-    buffer,
-    blob: new Blob([buffer], { type: "audio/wav" }),
-    sampleRate,
-    channels: 2,
-    frames,
-    bytes: totalBytes
-  };
-}
-
-// dist/audioWasmBinary.js
-var AUDIO_WASM_BASE64 = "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";
-
-// dist/audioWasm.js
-var WASM_CHUNK_SAMPLES = 65536;
-var wasmInstancePromise = null;
-function decodeBase64ToBytes(b64) {
-  if (typeof Buffer !== "undefined") {
-    const buf = Buffer.from(b64, "base64");
-    const out2 = new Uint8Array(buf.byteLength);
-    out2.set(buf);
-    return out2;
-  }
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    out[i] = bin.charCodeAt(i);
-  }
-  return out;
-}
-async function getWasmExports() {
-  if (!wasmInstancePromise) {
-    wasmInstancePromise = (async () => {
-      const bytes2 = decodeBase64ToBytes(AUDIO_WASM_BASE64);
-      const { instance } = await WebAssembly.instantiate(bytes2, {});
-      return instance.exports;
-    })().catch((err) => {
-      wasmInstancePromise = null;
-      throw err;
-    });
-  }
-  return wasmInstancePromise;
-}
-async function renderAudioWasm(compiled, slice) {
-  const wasm = await getWasmExports();
-  const { totalSamples, header, controls, events, beds, binMeta, binIndices } = compiled;
-  const startSample = slice ? Math.max(0, Math.min(Math.max(0, totalSamples - 1), Math.round(slice.startSample))) : 0;
-  const sampleCount = slice ? Math.max(1, Math.min(totalSamples - startSample, Math.round(slice.sampleCount))) : totalSamples;
-  const haloSamples = Math.max(1024, Math.round(header[16]));
-  const chunkCap = Math.min(WASM_CHUNK_SAMPLES, sampleCount);
-  wasm.wasm_reset_arena();
-  const hdrPtr = wasm.wasm_alloc(header.byteLength, 16);
-  const ctrlPtr = wasm.wasm_alloc(controls.byteLength, 16);
-  const evPtr = wasm.wasm_alloc(events.byteLength, 16);
-  const bedPtr = wasm.wasm_alloc(beds.byteLength, 16);
-  const binMetaPtr = wasm.wasm_alloc(binMeta.byteLength, 8);
-  const binIdxPtr = wasm.wasm_alloc(binIndices.byteLength, 4);
-  const pass1Ptr = wasm.wasm_alloc((haloSamples + chunkCap) * 2 * 4, 16);
-  const outLPtr = wasm.wasm_alloc(chunkCap * 4, 16);
-  const outRPtr = wasm.wasm_alloc(chunkCap * 4, 16);
-  if (!hdrPtr || !ctrlPtr || !evPtr || !bedPtr || !binMetaPtr || !binIdxPtr || !pass1Ptr || !outLPtr || !outRPtr) {
-    throw new Error("WASM audio arena out of memory.");
-  }
-  const memBuf = wasm.memory.buffer;
-  const hdrView = new Float32Array(memBuf, hdrPtr, header.length);
-  hdrView.set(header);
-  new Float32Array(memBuf, ctrlPtr, controls.length).set(controls);
-  new Float32Array(memBuf, evPtr, events.length).set(events);
-  new Float32Array(memBuf, bedPtr, beds.length).set(beds);
-  new Uint32Array(memBuf, binMetaPtr, binMeta.length).set(binMeta);
-  new Uint32Array(memBuf, binIdxPtr, binIndices.length).set(binIndices);
-  const outLView = new Float32Array(memBuf, outLPtr, chunkCap);
-  const outRView = new Float32Array(memBuf, outRPtr, chunkCap);
-  const left = new Float32Array(sampleCount);
-  const right = new Float32Array(sampleCount);
-  for (let offset = 0; offset < sampleCount; offset += chunkCap) {
-    const count = Math.min(chunkCap, sampleCount - offset);
-    hdrView[14] = startSample + offset;
-    hdrView[15] = count;
-    wasm.wasm_audio_render_chunk(hdrPtr, ctrlPtr, evPtr, bedPtr, binMetaPtr, binIdxPtr, pass1Ptr, outLPtr, outRPtr);
-    left.set(outLView.subarray(0, count), offset);
-    right.set(outRView.subarray(0, count), offset);
-  }
-  return { left, right };
-}
-
-// dist/audioWebgpu.js
-var GPU_CHUNK_SAMPLES = 262144;
-var WORKGROUP_SIZE2 = 256;
-var AUDIO_COMPUTE_WGSL = (
-  /* wgsl */
-  `
-const PI: f32 = 3.14159265359;
-const TAU: f32 = 6.28318530718;
-
-// hdr[0]: sampleRate, totalSamples, controlRateHz, controlCount
-// hdr[1]: eventCount, bedCount, masterGain, shaderGain
-// hdr[2]: clickGain, keyboardGain, particleGain, motionGain
-// hdr[3]: binSamples, binCount, chunkStartSample, chunkSampleCount
-// hdr[4]: haloSamples, fadeSamples, reserved0, reserved1
-@group(0) @binding(0) var<uniform> hdr: array<vec4<f32>, 5>;
-@group(0) @binding(1) var<storage, read> ctrl: array<vec4<f32>>;
-@group(0) @binding(2) var<storage, read> events: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read> beds: array<vec4<f32>>;
-@group(0) @binding(4) var<storage, read> binMeta: array<vec2<u32>>;
-@group(0) @binding(5) var<storage, read> binIndices: array<u32>;
-@group(0) @binding(6) var<storage, read_write> pass1Buf: array<vec2<f32>>;
-@group(0) @binding(7) var<storage, read_write> outBuf: array<vec2<f32>>;
-
-fn safeTanh(x: f32) -> f32 {
-  if (x > 10.0) { return 1.0; }
-  if (x < -10.0) { return -1.0; }
-  let e2 = exp(2.0 * x);
-  return (e2 - 1.0) / (e2 + 1.0);
-}
-
-fn hashU32(xin: u32) -> f32 {
-  var h = xin;
-  h = h ^ (h >> 16u);
-  h = h * 0x7feb352du;
-  h = h ^ (h >> 15u);
-  h = h * 0x846ca68bu;
-  h = h ^ (h >> 16u);
-  return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
-}
-
-fn vnoise(x: f32, seed: u32) -> f32 {
-  let fi = floor(x);
-  let i = i32(fi);
-  let f = x - fi;
-  let u = f * f * (3.0 - 2.0 * f);
-  let h0 = hashU32(bitcast<u32>(i) + seed) * 2.0 - 1.0;
-  let h1 = hashU32(bitcast<u32>(i + 1) + seed) * 2.0 - 1.0;
-  return mix(h0, h1, u);
-}
-
-// True stateless quadrature-modulated bandpass noise centered at fc with bandwidth bw (zero DC/sub bleed).
-fn bandNoise(t: f32, fc: f32, bw: f32, seed: u32) -> f32 {
-  let rate = max(14.0, bw);
-  let ni = vnoise(t * rate, seed);
-  let nq = vnoise(t * rate, seed ^ 0x9e3779b9u);
-  let tf = t * fc;
-  let ph = (tf - floor(tf)) * TAU;
-  return (ni * cos(ph) + nq * sin(ph)) * 0.70710678;
-}
-
-// Phase-integrated bandpass noise for artifact-free Doppler frequency sweeps (zero phase reversal).
-fn bandNoisePhase(t: f32, phaseCycles: f32, bw: f32, seed: u32) -> f32 {
-  let rate = max(14.0, bw);
-  let ni = vnoise(t * rate, seed);
-  let nq = vnoise(t * rate, seed ^ 0x9e3779b9u);
-  let ph = (phaseCycles - floor(phaseCycles)) * TAU;
-  return (ni * cos(ph) + nq * sin(ph)) * 0.70710678;
-}
-
-fn panGains(pan: f32) -> vec2<f32> {
-  let a = clamp(pan, -1.0, 1.0) * 0.78539816 + 0.78539816;
-  return vec2<f32>(cos(a), sin(a));
-}
-
-// Inhomogeneous Poisson dry crackle clusters across 2 irrational micro-grids (zero tonal sine pings).
-fn dryCrackles(
-  t: f32,
-  cellDur: f32,
-  prob: f32,
-  fLo: f32,
-  fHi: f32,
-  decay: f32,
-  seed: u32,
-  clusterRate: f32
-) -> vec2<f32> {
-  var sum = vec2<f32>(0.0, 0.0);
-  var clusterGate = 1.0;
-  if (clusterRate > 0.01) {
-    let cg = 0.5 + 0.5 * vnoise(t * clusterRate, seed ^ 0x7a1b3c5du);
-    clusterGate = smoothstep(0.24, 0.72, cg);
-  }
-  let effProb = clamp(prob * (0.28 + 0.95 * clusterGate), 0.02, 0.92);
-
-  for (var layer: i32 = 0; layer < 2; layer = layer + 1) {
-    let cd = select(cellDur * 1.6180339, cellDur, layer == 0);
-    let lSeed = seed ^ select(0x632be59bu, 0u, layer == 0);
-    let cellBase = i32(floor(t / cd));
-    for (var off: i32 = -1; off <= 0; off = off + 1) {
-      let c = cellBase + off;
-      if (c < 0) { continue; }
-      let ch = (bitcast<u32>(c) * 0x9e3779b1u) ^ lSeed;
-      if (hashU32(ch) < effProb) {
-        let jitter = hashU32(ch ^ 0x85ebca6bu) * 0.88;
-        let tFire = (f32(c) + jitter) * cd;
-        let dt = t - tFire;
-        if (dt >= 0.0 && dt < 0.016) {
-          let uFreq = hashU32(ch ^ 0xc2b2ae35u);
-          let pFreq = mix(fLo, fHi, uFreq * uFreq);
-          let dec = decay * (0.65 + 0.85 * hashU32(ch ^ 0x3c6ef372u));
-          let env = exp(-dt * dec) * clamp(dt * 4500.0, 0.0, 1.0);
-          let amp = 0.45 + 0.75 * hashU32(ch ^ 0x27d4eb2fu);
-          let b1 = bandNoise(dt, pFreq, pFreq * 0.72, ch);
-          let b2 = bandNoise(dt, min(14500.0, pFreq * 1.85), min(6400.0, pFreq * 0.8), ch ^ 0x517cc1b7u);
-          let sig = (0.62 * b1 + 0.58 * b2) * env * amp;
-          let pan = hashU32(ch ^ 0x165667b1u) * 1.4 - 0.7;
-          sum = sum + panGains(pan) * sig;
-        }
-      }
-    }
-  }
-  return sum;
-}
-
-// Stereo Poisson raindrop taps + crisp micro-splash air (zero tonal blips, zero <280 Hz mud).
-fn rainDrops(t: f32, rate: f32, seed: u32) -> vec2<f32> {
-  var sum = vec2<f32>(0.0, 0.0);
-  let baseCell = 0.021 / clamp(rate, 0.45, 2.2);
-  for (var layer: i32 = 0; layer < 2; layer = layer + 1) {
-    let cd = select(baseCell * 1.531, baseCell, layer == 0);
-    let lSeed = seed ^ select(0x517cc1b7u, 0u, layer == 0);
-    let cellBase = i32(floor(t / cd));
-    for (var off: i32 = -1; off <= 0; off = off + 1) {
-      let c = cellBase + off;
-      if (c < 0) { continue; }
-      let ch = (bitcast<u32>(c) * 0x9e3779b1u) ^ lSeed;
-      if (hashU32(ch) < 0.62) {
-        let jitter = hashU32(ch ^ 0x85ebca6bu) * 0.9;
-        let tFire = (f32(c) + jitter) * cd;
-        let dt = t - tFire;
-        if (dt >= 0.0 && dt < 0.018) {
-          let fTap = mix(2400.0, 7400.0, hashU32(ch ^ 0xc2b2ae35u));
-          let fSplash = mix(6400.0, 12800.0, hashU32(ch ^ 0x27d4eb2fu));
-          let atk = clamp(dt * 4200.0, 0.0, 1.0);
-          let tapEnv = exp(-dt * (520.0 + 480.0 * hashU32(ch ^ 0x19u))) * atk;
-          let splEnv = exp(-dt * 155.0) * clamp((dt - 0.0008) * 1800.0, 0.0, 1.0);
-          let amp = 0.45 + 0.65 * hashU32(ch ^ 0x41u);
-          let tap = bandNoise(dt, fTap, fTap * 0.62, ch) * tapEnv * 0.78;
-          let splash = bandNoise(dt, fSplash, 4200.0, ch ^ 0x99u) * splEnv * 0.56;
-          let pan = hashU32(ch ^ 0x165667b1u) * 1.6 - 0.8;
-          sum = sum + panGains(pan) * ((tap + splash) * amp);
-        }
-      }
-    }
-  }
-  return sum;
-}
-
-// Discrete scattered granular spore air puffs (12-24 ms raised-cosine bursts, zero static hiss).
-fn sporePuffs(t: f32, seed: u32) -> vec2<f32> {
-  var sum = vec2<f32>(0.0, 0.0);
-  for (var layer: i32 = 0; layer < 2; layer = layer + 1) {
-    let cd = select(0.145, 0.095, layer == 0);
-    let lSeed = seed ^ select(0x41a37b1du, 0u, layer == 0);
-    let cellBase = i32(floor(t / cd));
-    for (var off: i32 = -1; off <= 0; off = off + 1) {
-      let c = cellBase + off;
-      if (c < 0) { continue; }
-      let ch = (bitcast<u32>(c) * 0x9e3779b1u) ^ lSeed;
-      if (hashU32(ch) < 0.68) {
-        let jitter = hashU32(ch ^ 0x85ebca6bu) * 0.85;
-        let tFire = (f32(c) + jitter) * cd;
-        let pDur = 0.014 + 0.014 * hashU32(ch ^ 0x33u);
-        let dt = t - tFire;
-        if (dt >= 0.0 && dt < pDur) {
-          let u = dt / pDur;
-          let env = 0.5 - 0.5 * cos(TAU * u);
-          let fCenter = mix(2400.0, 8200.0, hashU32(ch ^ 0xc2b2ae35u));
-          let amp = 0.45 + 0.65 * hashU32(ch ^ 0x27d4eb2fu);
-          let sig = (bandNoise(dt, fCenter, fCenter * 0.85, ch) * 0.72
-            + bandNoise(dt, min(11500.0, fCenter * 1.65), fCenter * 0.7, ch ^ 0x77u) * 0.35) * env * amp;
-          let pan = hashU32(ch ^ 0x165667b1u) * 1.7 - 0.85;
-          sum = sum + panGains(pan) * sig;
-        }
-      }
-    }
-  }
-  return sum;
-}
-
-struct CtrlFrame {
-  v0: vec4<f32>,
-  v1: vec4<f32>,
-  v2: vec4<f32>,
-  v3: vec4<f32>,
-}
-
-fn readCtrl(t: f32, controlCount: u32, controlRateHz: f32) -> CtrlFrame {
-  let maxIdx = controlCount - 1u;
-  let pos = clamp(t * controlRateHz, 0.0, f32(maxIdx));
-  let c0 = min(maxIdx, u32(pos));
-  let c1 = min(maxIdx, c0 + 1u);
-  let frac = pos - f32(c0);
-  let b0 = c0 * 4u;
-  let b1 = c1 * 4u;
-  return CtrlFrame(
-    mix(ctrl[b0 + 0u], ctrl[b1 + 0u], frac),
-    mix(ctrl[b0 + 1u], ctrl[b1 + 1u], frac),
-    mix(ctrl[b0 + 2u], ctrl[b1 + 2u], frac),
-    mix(ctrl[b0 + 3u], ctrl[b1 + 3u], frac)
-  );
-}
-
-fn synthEvent(kind: i32, dt: f32, dur: f32, pitch: f32, brightness: f32, seedF: f32) -> vec2<f32> {
-  let seed = bitcast<u32>(i32(clamp(seedF * 100000.0, -2.0e9, 2.0e9))) + 0x13579bdfu;
-  let m1 = 0.88 + 0.24 * hashU32(seed ^ 0x11u);
-  let m2 = 0.86 + 0.28 * hashU32(seed ^ 0x29u);
-  let m3 = 0.86 + 0.28 * hashU32(seed ^ 0x47u);
-  let atk = clamp(dt / 0.00028, 0.0, 1.0);
-  let rel = clamp((dur - dt) / 0.0032, 0.0, 1.0);
-  let win = atk * rel;
-
-  var out = vec2<f32>(0.0, 0.0);
-
-  if (kind == 0) {
-    // 0: clickDown \u2014 crisp Omron microswitch snap + tight ABS shell resonance (zero <180 Hz mud)
-    let leaf = bandNoise(dt, 3550.0 * pitch * m1, 1850.0, seed ^ 0x05u) * exp(-dt * 2300.0) * 0.34;
-    let d1 = max(0.0, dt - 0.00035);
-    let mGate = clamp((dt - 0.00025) * 4500.0, 0.0, 1.0);
-    let snapMid = bandNoise(d1, (3650.0 + 1150.0 * brightness) * pitch * m2, 2200.0, seed) * exp(-d1 * 960.0) * 0.92;
-    let snapAir = bandNoise(d1, (8200.0 + 2600.0 * brightness) * m3, 5200.0, seed ^ 0x33u) * exp(-d1 * 1280.0) * 0.68;
-    let shell = sin(TAU * (520.0 * pitch * m1) * d1) * exp(-d1 * 235.0) * 0.26
-      + bandNoise(d1, 1520.0 * pitch * m2, 720.0, seed ^ 0x77u) * exp(-d1 * 380.0) * 0.36;
-    let s = leaf + (snapMid + snapAir + shell) * mGate;
-    out = vec2<f32>(s, s);
-  } else if (kind == 1) {
-    // 1: clickUp \u2014 lighter higher-pitched microswitch release snap (zero <380 Hz)
-    let snap = bandNoise(dt, (4850.0 + 1400.0 * brightness) * pitch * m2, 2500.0, seed) * exp(-dt * 1080.0) * 0.82;
-    let air = bandNoise(dt, (9400.0 + 2200.0 * brightness) * m3, 5400.0, seed ^ 0x55u) * exp(-dt * 1420.0) * 0.62;
-    let topCase = sin(TAU * (1280.0 * pitch * m1) * dt) * exp(-dt * 420.0) * 0.16;
-    let s = snap + air + topCase;
-    out = vec2<f32>(s, s);
-  } else if (kind == 2) {
-    // 2: dragTick \u2014 crisp tactile micro-detent + faint desk/trackpad glide
-    let det = bandNoise(dt, (3200.0 + 1800.0 * brightness) * pitch * m1, 2200.0, seed) * exp(-dt * 760.0) * 0.72
-      + bandNoise(dt, 7800.0 * m2, 4200.0, seed ^ 0x17u) * exp(-dt * 1150.0) * 0.44;
-    let glide = bandNoise(dt, 1850.0 * pitch, 1100.0, seed ^ 0x89u) * exp(-dt * 145.0) * 0.2;
-    let s = det + glide;
-    out = vec2<f32>(s, s);
-  } else if (kind == 3) {
-    // 3: keyChar \u2014 3-layer tactile mechanical switch (pre-travel leaf + dual HF stem snap + 3-mode PBT/plate thock)
-    let leaf = bandNoise(dt, 3550.0 * pitch * m1, 1650.0, seed ^ 0x11u) * exp(-dt * 2100.0) * 0.28;
-    let d2 = max(0.0, dt - 0.00065);
-    let bGate = clamp((dt - 0.0005) * 4200.0, 0.0, 1.0);
-    let snapPres = bandNoise(d2, (3950.0 + 1350.0 * brightness) * pitch * m2, 2400.0, seed) * exp(-d2 * 840.0) * 0.88;
-    let snapAir = bandNoise(d2, (8600.0 + 2500.0 * brightness) * m3, 5400.0, seed ^ 0x43u) * exp(-d2 * 1180.0) * 0.64;
-    let mode1 = (0.55 * sin(TAU * (258.0 * pitch * m1) * d2) + 0.45 * bandNoise(d2, 295.0 * pitch * m1, 130.0, seed ^ 0x05u)) * exp(-d2 * 125.0) * 0.34;
-    let mode2 = (0.42 * sin(TAU * (760.0 * pitch * m2) * d2) + 0.58 * bandNoise(d2, 830.0 * pitch * m2, 360.0, seed ^ 0x17u)) * exp(-d2 * 195.0) * 0.38;
-    let mode3 = (0.34 * sin(TAU * (1860.0 * pitch * m3) * d2) + 0.66 * bandNoise(d2, 1980.0 * pitch * m3, 980.0, seed ^ 0x23u)) * exp(-d2 * 320.0) * 0.48;
-    let s = leaf + (snapPres + snapAir + mode1 + mode2 + mode3) * bGate;
-    out = vec2<f32>(s, s);
-  } else if (kind == 4) {
-    // 4: keySpace \u2014 hollow wide PBT spacebar thock + dual stabilizer wire micro-rattles
-    let thock = (0.58 * sin(TAU * (182.0 * pitch * m1) * dt) + 0.42 * bandNoise(dt, 215.0 * pitch * m1, 110.0, seed ^ 0x09u)) * exp(-dt * 95.0) * 0.46;
-    let bar = (0.4 * sin(TAU * (610.0 * pitch * m2) * dt) + 0.6 * bandNoise(dt, 680.0 * pitch * m2, 320.0, seed ^ 0x19u)) * exp(-dt * 165.0) * 0.36;
-    let clack = bandNoise(dt, 1620.0 * pitch * m3, 860.0, seed ^ 0x27u) * exp(-dt * 280.0) * 0.42;
-    let snap = bandNoise(dt, 4100.0 * m2, 2500.0, seed) * exp(-dt * 760.0) * 0.72
-      + bandNoise(dt, 8400.0 * m3, 4800.0, seed ^ 0x3bu) * exp(-dt * 1080.0) * 0.48;
-    var stab = 0.0;
-    if (dt > 0.00085) {
-      let ds1 = dt - 0.00085;
-      stab = stab + bandNoise(ds1, 3100.0 * m1, 1800.0, seed ^ 0x61u) * exp(-ds1 * 720.0) * 0.36;
-    }
-    if (dt > 0.0023) {
-      let ds2 = dt - 0.0023;
-      stab = stab + (bandNoise(ds2, 4200.0 * m3, 2100.0, seed ^ 0x73u) * 0.28 + bandNoise(ds2, 7600.0 * m2, 3600.0, seed ^ 0x85u) * 0.22) * exp(-ds2 * 640.0);
-    }
-    let s = thock + bar + clack + snap + stab;
-    out = vec2<f32>(s, s);
-  } else if (kind == 5) {
-    // 5: keyReturn \u2014 heavy stabilized Enter/Return with secondary clack & faint steel plate ping
-    let thock = (0.54 * sin(TAU * (212.0 * pitch * m1) * dt) + 0.46 * bandNoise(dt, 250.0 * pitch * m1, 125.0, seed ^ 0x07u)) * exp(-dt * 105.0) * 0.42;
-    let plate = (0.4 * sin(TAU * (740.0 * pitch * m2) * dt) + 0.6 * bandNoise(dt, 820.0 * pitch * m2, 380.0, seed ^ 0x1du)) * exp(-dt * 175.0) * 0.38;
-    let snap = bandNoise(dt, 4250.0 * m2, 2400.0, seed) * exp(-dt * 780.0) * 0.86
-      + bandNoise(dt, 9100.0 * m3, 5200.0, seed ^ 0x41u) * exp(-dt * 1120.0) * 0.6;
-    let ping = sin(TAU * (2880.0 * pitch * m1) * dt) * exp(-dt * 92.0) * 0.07;
-    var stab = 0.0;
-    if (dt > 0.0018) {
-      let ds = dt - 0.0018;
-      stab = (bandNoise(ds, 2450.0 * m3, 1400.0, seed ^ 0x77u) * 0.38 + bandNoise(ds, 5600.0 * m1, 2600.0, seed ^ 0x91u) * 0.28) * exp(-ds * 580.0);
-    }
-    let s = thock + plate + snap + ping + stab;
-    out = vec2<f32>(s, s);
-  } else if (kind == 6) {
-    // 6: keycapPress \u2014 close-mic mechanical shortcut keycap press
-    let leaf = bandNoise(dt, 3650.0 * pitch * m1, 1750.0, seed ^ 0x13u) * exp(-dt * 2000.0) * 0.3;
-    let d2 = max(0.0, dt - 0.00055);
-    let bGate = clamp((dt - 0.0004) * 4400.0, 0.0, 1.0);
-    let mode1 = (0.52 * sin(TAU * (242.0 * pitch * m1) * d2) + 0.48 * bandNoise(d2, 285.0 * pitch * m1, 140.0, seed ^ 0x0bu)) * exp(-d2 * 118.0) * 0.36;
-    let mode2 = (0.4 * sin(TAU * (780.0 * pitch * m2) * d2) + 0.6 * bandNoise(d2, 860.0 * pitch * m2, 380.0, seed ^ 0x1fu)) * exp(-d2 * 185.0) * 0.38;
-    let mode3 = bandNoise(d2, 1920.0 * pitch * m3, 1020.0, seed ^ 0x2bu) * exp(-d2 * 310.0) * 0.46;
-    let snap = bandNoise(d2, (4100.0 + 1300.0 * brightness) * m2, 2400.0, seed) * exp(-d2 * 820.0) * 0.92
-      + bandNoise(d2, (8900.0 + 2400.0 * brightness) * m3, 5400.0, seed ^ 0x4bu) * exp(-d2 * 1160.0) * 0.66;
-    let s = leaf + (mode1 + mode2 + mode3 + snap) * bGate;
-    out = vec2<f32>(s, s);
-  } else if (kind == 12) {
-    // 12: keyUp \u2014 authentic mechanical key-release UPSTROKE top-housing clack (zero <220 Hz mud!)
-    let topBody = (0.42 * sin(TAU * (510.0 * pitch * m1) * dt) + 0.58 * bandNoise(dt, 580.0 * pitch * m1, 240.0, seed ^ 0x15u)) * exp(-dt * 240.0) * 0.24;
-    let topClack = bandNoise(dt, (3200.0 + 1400.0 * brightness) * pitch * m2, 2100.0, seed) * exp(-dt * 540.0) * 0.78;
-    let springAir = bandNoise(dt, (8200.0 + 2600.0 * brightness) * m3, 5000.0, seed ^ 0x5du) * exp(-dt * 860.0) * 0.64;
-    let springTing = sin(TAU * (3650.0 * pitch * m2) * dt) * exp(-dt * 230.0) * 0.08;
-    let s = topBody + topClack + springAir + springTing;
-    out = vec2<f32>(s, s);
-  } else if (kind == 7) {
-    // 7: slashWhoosh \u2014 3 tightly overlapping wide-bw analytical Doppler sweeps (fills 250-5500 Hz seamlessly!)
-    let u = clamp(dt / dur, 0.0, 1.0);
-    let env = pow(sin(PI * u), 1.25) * exp(-u * 0.62);
-    let phSub = 150.0 * dt + (440.0 * dur / PI) * (1.0 - cos(PI * u));
-    let phMid = 400.0 * dt + (1780.0 * dur / PI) * (1.0 - cos(PI * u));
-    let phHi = 1280.0 * dt + (4100.0 * dur / PI) * (1.0 - cos(PI * u));
-    let airL = bandNoisePhase(dt, phSub * pitch, 380.0, seed ^ 0x13u) * 0.58
-      + bandNoisePhase(dt, phMid * pitch, 1450.0, seed) * 0.88
-      + bandNoisePhase(dt, phHi * pitch, 2900.0, seed ^ 0x29u) * 0.46;
-    let airR = bandNoisePhase(dt, phSub * pitch, 380.0, seed ^ 0x517cc1bau) * 0.58
-      + bandNoisePhase(dt, phMid * pitch, 1450.0, seed ^ 0x517cc1b7u) * 0.88
-      + bandNoisePhase(dt, phHi * pitch, 2900.0, seed ^ 0x517cc1d0u) * 0.46;
-    let apex = dur * 0.28;
-    var edgeL = 0.0;
-    var edgeR = 0.0;
-    if (dt > apex) {
-      let da = dt - apex;
-      let edgeEnv = exp(-da * 110.0) * clamp(da * 3000.0, 0.0, 1.0);
-      edgeL = bandNoise(da, 5200.0 * pitch, 3800.0, seed ^ 0x99u) * edgeEnv * 0.42
-        + sin(TAU * (1950.0 * pitch) * da) * exp(-da * 55.0) * 0.08;
-      edgeR = bandNoise(da, 5200.0 * pitch, 3800.0, seed ^ 0x517cc999u) * edgeEnv * 0.42
-        + sin(TAU * (1950.0 * pitch) * da) * exp(-da * 55.0) * 0.08;
-    }
-    out = vec2<f32>(airL * env + edgeL, airR * env + edgeR);
-  } else if (kind == 8) {
-    // 8: drawTick \u2014 crisp vector/metric settle tick (zero <350 Hz)
-    let tick = bandNoise(dt, 2800.0 * pitch * m1, 1600.0, seed) * exp(-dt * 420.0) * 0.68
-      + bandNoise(dt, 7600.0 * m2, 4200.0, seed ^ 0x21u) * exp(-dt * 760.0) * 0.48
-      + sin(TAU * (1480.0 * pitch) * dt) * exp(-dt * 380.0) * 0.22;
-    out = vec2<f32>(tick, tick);
-  } else if (kind == 9) {
-    // 9: flashImpact \u2014 tight 28ms punch + 220-780 Hz chest bridge + shutter snap & wide overlapping air tail
-    let punchPhase = (58.0 * dt + (64.0 / 34.0) * (1.0 - exp(-34.0 * dt))) * pitch;
-    let punch = sin(TAU * punchPhase) * exp(-dt * 34.0) * 0.46;
-    let chest = (bandNoise(dt, 340.0 * m1, 300.0, seed ^ 0x15u) * 0.62
-      + bandNoise(dt, 780.0 * m2, 680.0, seed ^ 0x25u) * 0.46) * exp(-dt * 23.0);
-    let shutter = (bandNoise(dt, 2600.0 * m1, 2200.0, seed) * 0.56
-      + bandNoise(dt, 6200.0 * m2, 4800.0, seed ^ 0x35u) * 0.48) * exp(-dt * 115.0);
-    let airL = (bandNoise(dt, 1850.0, 1650.0, seed ^ 0x41u) * 0.34
-      + bandNoise(dt, 4400.0, 3600.0, seed ^ 0x67u) * 0.28
-      + bandNoise(dt, 8400.0, 5200.0, seed ^ 0x89u) * 0.16) * exp(-dt * 11.5);
-    let airR = (bandNoise(dt, 1850.0, 1650.0, seed ^ 0x517cc141u) * 0.34
-      + bandNoise(dt, 4400.0, 3600.0, seed ^ 0x517cc167u) * 0.28
-      + bandNoise(dt, 8400.0, 5200.0, seed ^ 0x517cc189u) * 0.16) * exp(-dt * 11.5);
-    out = vec2<f32>(punch + chest + shutter + airL, punch + chest + shutter + airR);
-  } else if (kind == 10) {
-    // 10: pixelHudBlip \u2014 dry bit-stepped retro percussive click (zero <450 Hz, zero sustained melody)
-    let dtQ = floor(dt * 12000.0) * (1.0 / 12000.0);
-    let stepEnv = exp(-dt * 280.0);
-    let ph = (1100.0 * dtQ + (1100.0 / 260.0) * (1.0 - exp(-260.0 * dtQ))) * pitch;
-    let crunch = bandNoise(dtQ, 4800.0 * m1, 3200.0, seed) * exp(-dt * 390.0) * 0.64
-      + bandNoise(dtQ, 8800.0 * m2, 4200.0, seed ^ 0x2fu) * exp(-dt * 520.0) * 0.42;
-    let s = sin(TAU * ph) * stepEnv * 0.36 + crunch;
-    out = vec2<f32>(s, s);
-  } else if (kind == 11) {
-    // 11: focusServo \u2014 crisp articulated 4-pulse optical lens stepper burst + metal barrel body
-    var s = 0.0;
-    for (var k: i32 = 0; k < 4; k = k + 1) {
-      let tk = f32(k) * 0.0072;
-      if (dt >= tk) {
-        let dk = dt - tk;
-        let kSeed = seed ^ (bitcast<u32>(k + 1) * 0x9e37u);
-        let pEnv = exp(-dk * 680.0) * clamp(dk * 4500.0, 0.0, 1.0);
-        let kAmp = 1.0 - f32(k) * 0.12;
-        s = s + (bandNoise(dk, (2800.0 + f32(k) * 480.0) * pitch, 2100.0, kSeed) * 0.85
-          + bandNoise(dk, 6600.0, 3800.0, kSeed ^ 0x11u) * 0.56
-          + bandNoise(dk, 1250.0 * pitch, 950.0, kSeed ^ 0x33u) * 0.42
-          + sin(TAU * (660.0 * pitch) * dk) * 0.36) * pEnv * kAmp;
-      }
-    }
-    out = vec2<f32>(s, s);
-  } else {
-    // 13: shaderCue \u2014 subtle acoustic transition air sweep + micro optical/relay click
-    let u = clamp(dt / dur, 0.0, 1.0);
-    let env = sin(PI * u) * exp(-u * 0.6);
-    let phSweep = 1200.0 * dt + (4200.0 * brightness * dur / PI) * (1.0 - cos(PI * u));
-    let swL = bandNoisePhase(dt, phSweep * pitch, 1900.0, seed) * 0.48
-      + bandNoise(dt, 7800.0 * brightness, 4400.0, seed ^ 0x31u) * 0.26;
-    let swR = bandNoisePhase(dt, phSweep * pitch, 1900.0, seed ^ 0x517cc1b7u) * 0.48
-      + bandNoise(dt, 7800.0 * brightness, 4400.0, seed ^ 0x517cc131u) * 0.26;
-    let relay = (bandNoise(dt, 3600.0 * pitch, 2000.0, seed ^ 0x71u) * 0.44
-      + bandNoise(dt, 8600.0, 4600.0, seed ^ 0x83u) * 0.34) * exp(-dt * 740.0);
-    out = vec2<f32>(swL * env + relay, swR * env + relay);
-  }
-
-  return out * win;
-}
-
-fn synthBed(kind: i32, t: f32, rate: f32, seedF: f32) -> vec2<f32> {
-  let seed = bitcast<u32>(i32(clamp(seedF * 10000.0, -2.0e9, 2.0e9))) + 0x4f1bbcd1u;
-  let seedR = seed ^ 0x517cc1b7u;
-
-  if (kind == 0) {
-    // 0: fire \u2014 seamless overlapping flame body (zero 500-700 Hz gap) + prominent dry wood crackles
-    let lfo1 = 0.54 + 0.46 * vnoise(t * 4.8 * rate, seed ^ 0x09u);
-    let lfo2 = 0.64 + 0.36 * vnoise(t * 13.1 * rate, seed ^ 0x2bu);
-    let flick = lfo1 * lfo2;
-    let cr = clamp(rate, 0.75, 1.35);
-    let fL = (bandNoise(t, 200.0 * cr, 190.0, seed) * 0.48
-      + bandNoise(t, 415.0 * cr, 390.0, seed ^ 0x0du) * 0.42
-      + bandNoise(t, 840.0, 760.0, seed ^ 0x19u) * 0.24
-      + bandNoise(t, 1680.0, 1480.0, seed ^ 0x37u) * 0.11) * flick;
-    let fR = (bandNoise(t, 200.0 * cr, 190.0, seedR) * 0.48
-      + bandNoise(t, 415.0 * cr, 390.0, seedR ^ 0x0du) * 0.42
-      + bandNoise(t, 840.0, 760.0, seedR ^ 0x19u) * 0.24
-      + bandNoise(t, 1680.0, 1480.0, seedR ^ 0x37u) * 0.11) * flick;
-    let cracks = dryCrackles(t, 0.038, clamp(0.38 * rate, 0.12, 0.76), 1750.0, 9600.0, 1250.0, seed, 3.6);
-    return vec2<f32>(fL, fR) + cracks * 2.35;
-  } else if (kind == 1) {
-    // 1: smoke \u2014 seamless 4-band counter-panning plume (zero 500-1000 Hz trench, zero sub flutter)
-    let swirl = 0.5 + 0.5 * sin(TAU * 0.44 * t + seedF);
-    let lfoL = 0.52 + 0.48 * vnoise(t * 1.25 * rate, seed ^ 0x03u) * (0.65 + 0.35 * swirl);
-    let lfoR = 0.52 + 0.48 * vnoise(t * 1.25 * rate, seedR ^ 0x03u) * (1.0 - 0.35 * swirl);
-    let sL = (bandNoise(t, 165.0, 150.0, seed) * 0.44
-      + bandNoise(t, 345.0, 315.0, seed ^ 0x0bu) * 0.42
-      + bandNoise(t, 720.0, 650.0, seed ^ 0x15u) * 0.28
-      + bandNoise(t, 1480.0, 1280.0, seed ^ 0x29u) * 0.14) * lfoL;
-    let sR = (bandNoise(t, 165.0, 150.0, seedR) * 0.44
-      + bandNoise(t, 345.0, 315.0, seedR ^ 0x0bu) * 0.42
-      + bandNoise(t, 720.0, 650.0, seedR ^ 0x15u) * 0.28
-      + bandNoise(t, 1480.0, 1280.0, seedR ^ 0x29u) * 0.14) * lfoR;
-    return vec2<f32>(sL, sR);
-  } else if (kind == 2) {
-    // 2: embers \u2014 restrained breathing convection draft + crisp prominent floating ember sparks (zero steam wall)
-    let conv = 0.35 + 0.65 * pow(clamp(0.5 + 0.5 * vnoise(t * 1.9 * rate, seed ^ 0x0du), 0.0, 1.0), 1.4);
-    let dL = (bandNoise(t, 680.0, 620.0, seed ^ 0x07u) * 0.12
-      + bandNoise(t, 1550.0, 1400.0, seed) * 0.11
-      + bandNoise(t, 3400.0, 3000.0, seed ^ 0x21u) * 0.08
-      + bandNoise(t, 7200.0, 5600.0, seed ^ 0x35u) * 0.05) * conv;
-    let dR = (bandNoise(t, 680.0, 620.0, seedR ^ 0x07u) * 0.12
-      + bandNoise(t, 1550.0, 1400.0, seedR) * 0.11
-      + bandNoise(t, 3400.0, 3000.0, seedR ^ 0x21u) * 0.08
-      + bandNoise(t, 7200.0, 5600.0, seedR ^ 0x35u) * 0.05) * conv;
-    let sparks = dryCrackles(t, 0.031, clamp(0.42 * rate, 0.14, 0.8), 2400.0, 12400.0, 1650.0, seed, 4.4);
-    return vec2<f32>(dL, dR) + sparks * 2.15;
-  } else if (kind == 3) {
-    // 3: spores \u2014 delicate granular raised-cosine stereo air puffs over near-silent floor
-    let fl = 0.045 * (0.5 + 0.5 * sin(TAU * 0.62 * t + seedF));
-    let baseL = bandNoise(t, 1950.0, 1750.0, seed) * fl;
-    let baseR = bandNoise(t, 1950.0, 1750.0, seedR) * fl;
-    let puffs = sporePuffs(t, seed ^ 0x17u);
-    return vec2<f32>(baseL, baseR) + puffs * 0.85;
-  } else if (kind == 4) {
-    // 4: aura \u2014 seamless overlapping warm-to-shimmer non-musical surge + crisp micro-static sparks
-    let m1 = 0.52 + 0.48 * sin(TAU * 0.73 * t + seedF);
-    let m2 = 0.52 + 0.48 * sin(TAU * 1.31 * t + seedF * 1.7);
-    let m3 = 0.52 + 0.48 * sin(TAU * 2.17 * t + seedF * 2.3);
-    let aL = bandNoise(t, 460.0, 430.0, seed) * (0.38 * m1)
-      + bandNoise(t, 1020.0, 940.0, seed ^ 0x05u) * (0.34 * m2)
-      + bandNoise(t, 2150.0, 1950.0, seed ^ 0x13u) * (0.21 * m3)
-      + bandNoise(t, 4500.0, 3800.0, seed ^ 0x27u) * (0.11 * m1);
-    let aR = bandNoise(t, 460.0, 430.0, seedR) * (0.38 * m2)
-      + bandNoise(t, 1020.0, 940.0, seedR ^ 0x05u) * (0.34 * m3)
-      + bandNoise(t, 2150.0, 1950.0, seedR ^ 0x13u) * (0.21 * m1)
-      + bandNoise(t, 4500.0, 3800.0, seedR ^ 0x27u) * (0.11 * m2);
-    let staticBursts = dryCrackles(t, 0.032, clamp(0.36 * rate, 0.1, 0.75), 3100.0, 11800.0, 2100.0, seed, 4.8);
-    return vec2<f32>(aL, aR) + staticBursts * 1.55;
-  } else if (kind == 5) {
-    // 5: rain \u2014 restrained seamless rain sheet + foreground crisp stereo Poisson droplet patters
-    let modR = 0.8 + 0.2 * vnoise(t * 1.05, seed ^ 0x44u);
-    let shL = (bandNoise(t, 740.0, 680.0, seed ^ 0x03u) * 0.09
-      + bandNoise(t, 1520.0, 1380.0, seed) * 0.14
-      + bandNoise(t, 3050.0, 2750.0, seed ^ 0x11u) * 0.16
-      + bandNoise(t, 6100.0, 5200.0, seed ^ 0x23u) * 0.13
-      + bandNoise(t, 10200.0, 6800.0, seed ^ 0x31u) * 0.08) * modR;
-    let shR = (bandNoise(t, 740.0, 680.0, seedR ^ 0x03u) * 0.09
-      + bandNoise(t, 1520.0, 1380.0, seedR) * 0.14
-      + bandNoise(t, 3050.0, 2750.0, seedR ^ 0x11u) * 0.16
-      + bandNoise(t, 6100.0, 5200.0, seedR ^ 0x23u) * 0.13
-      + bandNoise(t, 10200.0, 6800.0, seedR ^ 0x31u) * 0.08) * modR;
-    let drops = rainDrops(t, rate, seed);
-    return vec2<f32>(shL, shR) + drops * 2.15;
-  } else if (kind == 6) {
-    // 6: snow \u2014 seamless bridged winter air (zero 2.5-4.2 kHz gap) with \xB19 dB asymmetric wind swells
-    let g1 = 0.5 + 0.5 * vnoise(t * 0.72, seed ^ 0x07u);
-    let g2 = 0.5 + 0.5 * sin(TAU * 0.54 * t + seedF);
-    let g3 = 0.5 + 0.5 * sin(TAU * 0.31 * t + seedF * 1.9);
-    let gust = 0.16 + 0.84 * pow(clamp(0.45 * g1 + 0.35 * g2 + 0.2 * g3, 0.0, 1.0), 1.85);
-    let sL = (bandNoise(t, 760.0, 700.0, seed) * 0.34
-      + bandNoise(t, 1540.0, 1420.0, seed ^ 0x13u) * 0.32
-      + bandNoise(t, 3100.0, 2800.0, seed ^ 0x25u) * 0.22
-      + bandNoise(t, 6200.0, 5000.0, seed ^ 0x39u) * 0.11) * gust;
-    let sR = (bandNoise(t, 760.0, 700.0, seedR) * 0.34
-      + bandNoise(t, 1540.0, 1420.0, seedR ^ 0x13u) * 0.32
-      + bandNoise(t, 3100.0, 2800.0, seedR ^ 0x25u) * 0.22
-      + bandNoise(t, 6200.0, 5000.0, seedR ^ 0x39u) * 0.11) * gust;
-    let cryst = dryCrackles(t, 0.085, 0.24, 5200.0, 11400.0, 1850.0, seed ^ 0x71u, 1.6);
-    return vec2<f32>(sL, sR) + cryst * 0.38;
-  } else if (kind == 7) {
-    // 7: torch \u2014 intimate overlapping close-mic flame flicker + crisp wick crackles
-    let flick = 0.6 + 0.4 * vnoise(t * 8.6 * rate, seed ^ 0x12u);
-    let cr = clamp(rate, 0.75, 1.35);
-    let tL = (bandNoise(t, 210.0 * cr, 195.0, seed) * 0.44
-      + bandNoise(t, 450.0 * cr, 410.0, seed ^ 0x17u) * 0.34
-      + bandNoise(t, 960.0, 860.0, seed ^ 0x23u) * 0.18) * flick;
-    let tR = (bandNoise(t, 210.0 * cr, 195.0, seedR) * 0.44
-      + bandNoise(t, 450.0 * cr, 410.0, seedR ^ 0x17u) * 0.34
-      + bandNoise(t, 960.0, 860.0, seedR ^ 0x23u) * 0.18) * flick;
-    let wick = dryCrackles(t, 0.052, 0.28, 2400.0, 9600.0, 1400.0, seed ^ 0x55u, 3.0);
-    return vec2<f32>(tL, tR) + wick * 1.15;
-  } else if (kind == 8) {
-    // 8: beam \u2014 subtle restrained radiant air sheen (zero harsh aerosol wall)
-    let sh = 0.65 + 0.35 * sin(TAU * 0.85 * t + seedF);
-    let bL = (bandNoise(t, 2250.0, 1980.0, seed) * 0.11 + bandNoise(t, 4700.0, 3900.0, seed ^ 0x19u) * 0.08) * sh;
-    let bR = (bandNoise(t, 2250.0, 1980.0, seedR) * 0.11 + bandNoise(t, 4700.0, 3900.0, seedR ^ 0x19u) * 0.08) * sh;
-    return vec2<f32>(bL, bR);
-  }
-  // 9: shadow \u2014 warm velvety dark room pressure (200-650 Hz, zero sub flutter)
-  let sL = bandNoise(t, 255.0, 225.0, seed) * 0.56 + bandNoise(t, 500.0, 440.0, seed ^ 0x2du) * 0.42;
-  let sR = bandNoise(t, 255.0, 225.0, seedR) * 0.56 + bandNoise(t, 500.0, 440.0, seedR ^ 0x2du) * 0.42;
-  return vec2<f32>(sL, sR);
-}
-
-@compute @workgroup_size(256)
-fn pass1_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let pIdx = gid.x;
-  let haloSamples = u32(hdr[4].x);
-  let chunkCount = u32(hdr[3].w);
-  let totalPass1 = haloSamples + chunkCount;
-  if (pIdx >= totalPass1) { return; }
-
-  let totalSamples = u32(hdr[0].y);
-  let chunkStart = i32(hdr[3].z);
-  let signedN = chunkStart - i32(haloSamples) + i32(pIdx);
-  if (signedN < 0 || u32(signedN) >= totalSamples) {
-    pass1Buf[pIdx] = vec2<f32>(0.0, 0.0);
-    return;
-  }
-
-  let sampleRate = hdr[0].x;
-  let controlRateHz = hdr[0].z;
-  let controlCount = max(2u, u32(hdr[0].w));
-  let eventCount = u32(hdr[1].x);
-  let bedCount = u32(hdr[1].y);
-  let shaderGain = hdr[1].w;
-  let clickGain = hdr[2].x;
-  let keyboardGain = hdr[2].y;
-  let particleGain = hdr[2].z;
-  let motionGain = hdr[2].w;
-  let binSamples = max(1u, u32(hdr[3].x));
-  let binCount = max(1u, u32(hdr[3].y));
-
-  let invSr = 1.0 / sampleRate;
-  let n = u32(signedN);
-  let nf = f32(n);
-  let t = nf * invSr;
-  let c = readCtrl(t, controlCount, controlRateHz);
-
-  var acc = vec2<f32>(0.0, 0.0);
-  var evActivity = 0.0;
-
-  // 1. Discrete Foley Events in 0.25s bin
-  if (eventCount > 0u) {
-    let bin = min(binCount - 1u, n / binSamples);
-    let bMeta = binMeta[bin];
-    let bOff = bMeta.x;
-    let bCnt = bMeta.y;
-    for (var k: u32 = 0u; k < bCnt; k = k + 1u) {
-      let evIdx = binIndices[bOff + k];
-      let ev0 = events[evIdx * 2u + 0u];
-      let ev1 = events[evIdx * 2u + 1u];
-      let s0 = ev0.x;
-      let durS = ev0.y;
-      if (nf < s0 || nf >= s0 + durS) { continue; }
-      let kind = i32(ev0.z);
-      let evGain = ev0.w;
-      let pan = ev1.x;
-      let pitch = ev1.y;
-      let bright = ev1.z;
-      let seedF = ev1.w;
-
-      var catGain = motionGain;
-      if (kind <= 2) { catGain = clickGain; }
-      else if (kind <= 6 || kind == 12) { catGain = keyboardGain; }
-      else if (kind == 13) { catGain = shaderGain; }
-      if (catGain <= 0.0001) { continue; }
-
-      let sig = synthEvent(kind, (nf - s0) * invSr, durS * invSr, pitch, bright, seedF);
-      let g = evGain * catGain;
-      acc = acc + sig * panGains(pan) * g;
-      evActivity = max(evActivity, min(1.0, g));
-    }
-  }
-
-  // 2. Continuous Particle & Light Beds (gently pocketed by 3 dB when foreground UI/motion fires)
-  if (bedCount > 0u && particleGain > 0.0001) {
-    let fadeBed = sampleRate * 0.08;
-    let bedDuck = 1.0 - 0.3 * evActivity;
-    for (var b: u32 = 0u; b < bedCount; b = b + 1u) {
-      let b0 = beds[b * 2u + 0u];
-      let b1 = beds[b * 2u + 1u];
-      let fromS = b0.x;
-      let toS = b0.y;
-      if (nf < fromS || nf >= toS) { continue; }
-      let kind = i32(b0.z);
-      let inten = b0.w;
-      let pan = b1.x;
-      let rate = b1.y;
-      let seedF = b1.w;
-
-      let env = min(clamp((nf - fromS) / fadeBed, 0.0, 1.0), clamp((toS - nf) / fadeBed, 0.0, 1.0));
-      let sig = synthBed(kind, t, rate, seedF);
-      acc = acc + sig * panGains(pan) * (inten * particleGain * env * bedDuck);
-    }
-  }
-
-  // 3. Camera / 3D Tilt Aerodynamic Doppler Whoosh (seamless 4-band velocity crossfade, zero gaps)
-  if (motionGain > 0.0001) {
-    let vel = clamp(c.v0.x * 0.55 + c.v0.y * 0.45 + c.v0.z * 0.72, 0.0, 1.5);
-    let whooshAmt = smoothstep(0.06, 1.05, vel);
-    if (whooshAmt > 0.001) {
-      let hiBlend = clamp((vel - 0.12) * 0.92, 0.0, 1.0);
-      let airBlend = clamp((vel - 0.3) * 1.08, 0.0, 1.0);
-      let wL = bandNoise(t, 240.0, 215.0, 0x202u) * (0.095 * (1.0 - 0.3 * hiBlend))
-        + bandNoise(t, 560.0, 510.0, 0x212u) * (0.115 * (0.6 + 0.4 * hiBlend))
-        + bandNoise(t, 1320.0, 1200.0, 0x101u) * (0.115 * (0.35 + 0.65 * hiBlend))
-        + bandNoise(t, 3100.0, 2650.0, 0x109u) * (0.085 * (0.2 + 0.8 * airBlend));
-      let wR = bandNoise(t, 240.0, 215.0, 0x517cc3bfu) * (0.095 * (1.0 - 0.3 * hiBlend))
-        + bandNoise(t, 560.0, 510.0, 0x517cc3cfu) * (0.115 * (0.6 + 0.4 * hiBlend))
-        + bandNoise(t, 1320.0, 1200.0, 0x517cc2b8u) * (0.115 * (0.35 + 0.65 * hiBlend))
-        + bandNoise(t, 3100.0, 2650.0, 0x517cc2c9u) * (0.085 * (0.2 + 0.8 * airBlend));
-      let panSwirl = 0.58 * sin(t * 2.4);
-      acc = acc + vec2<f32>(wL, wR) * panGains(panSwirl) * (whooshAmt * motionGain);
-    }
-  }
-
-  // 4. Audio Shader Acoustic Texture & Focus Air (seamless bandlimited air)
-  if (shaderGain > 0.0001) {
-    let focusY = c.v0.w;
-    let focusRate = c.v1.x;
-    let crtHum = c.v2.x;
-    let filmFlutter = c.v2.y;
-    let roomAir = c.v2.z;
-    let subAir = c.v3.y;
-    let highSpark = c.v3.z;
-    let tiltBand = c.v3.w;
-
-    var sh = vec2<f32>(
-      bandNoise(t, 1600.0, 1450.0, 0x303u) * 0.6 + bandNoise(t, 3400.0, 2900.0, 0x313u) * 0.45,
-      bandNoise(t, 1600.0, 1450.0, 0x517cc4b0u) * 0.6 + bandNoise(t, 3400.0, 2900.0, 0x517cc4c0u) * 0.45
-    ) * (0.012 * roomAir);
-
-    if (subAir > 0.005) {
-      sh = sh + vec2<f32>(
-        bandNoise(t, 135.0, 110.0, 0x404u),
-        bandNoise(t, 135.0, 110.0, 0x517cc5b1u)
-      ) * (0.024 * subAir);
-    }
-    if (tiltBand > 0.005) {
-      let uF = clamp(1.0 - focusY, 0.0, 1.0);
-      let wLo = clamp(1.0 - uF * 2.0, 0.0, 1.0);
-      let wHi = clamp(uF * 2.0 - 1.0, 0.0, 1.0);
-      let wMid = 1.0 - wLo - wHi;
-      let bGain = 0.022 * tiltBand * (1.0 + focusRate * 0.75);
-      let tL = bandNoise(t, 960.0, 760.0, 0x505u) * wLo
-        + bandNoise(t, 2250.0, 1800.0, 0x506u) * wMid
-        + bandNoise(t, 4800.0, 3600.0, 0x507u) * wHi;
-      let tR = bandNoise(t, 960.0, 760.0, 0x517cc6b2u) * wLo
-        + bandNoise(t, 2250.0, 1800.0, 0x517cc6b3u) * wMid
-        + bandNoise(t, 4800.0, 3600.0, 0x517cc6b4u) * wHi;
-      sh = sh + vec2<f32>(tL, tR) * bGain;
-    }
-    if (crtHum > 0.005) {
-      let ph120 = (t * 120.0 - floor(t * 120.0)) * TAU;
-      let phFly = (t * 15625.0 - floor(t * 15625.0)) * TAU;
-      let hum = (sin(ph120) * 0.0048 + sin(phFly) * 0.0034) * crtHum;
-      sh = sh + vec2<f32>(
-        hum + bandNoise(t, 1650.0, 1450.0, 0x606u) * 0.011 * crtHum,
-        hum + bandNoise(t, 1650.0, 1450.0, 0x517cc7b3u) * 0.011 * crtHum
-      );
-    }
-    if (filmFlutter > 0.005) {
-      let flutterMod = 0.68 + 0.32 * sin(TAU * (t * 24.0 - floor(t * 24.0))) * (0.7 + 0.3 * sin(TAU * (t * 3.5 - floor(t * 3.5))));
-      sh = sh + vec2<f32>(
-        bandNoise(t, 1250.0, 1120.0, 0x707u) * 0.016 + bandNoise(t, 3600.0, 3000.0, 0x717u) * 0.01,
-        bandNoise(t, 1250.0, 1120.0, 0x517cc8b4u) * 0.016 + bandNoise(t, 3600.0, 3000.0, 0x517cc8c4u) * 0.01
-      ) * (filmFlutter * flutterMod);
-    }
-    if (highSpark > 0.005) {
-      sh = sh + vec2<f32>(
-        bandNoise(t, 6400.0, 4800.0, 0x808u),
-        bandNoise(t, 6400.0, 4800.0, 0x517cc9b5u)
-      ) * (0.012 * highSpark);
-    }
-
-    acc = acc + sh * shaderGain;
-  }
-
-  pass1Buf[pIdx] = acc;
-}
-
-@compute @workgroup_size(256)
-fn pass2_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let i = gid.x;
-  let chunkCount = u32(hdr[3].w);
-  if (i >= chunkCount) { return; }
-
-  let sampleRate = hdr[0].x;
-  let totalSamples = u32(hdr[0].y);
-  let controlRateHz = hdr[0].z;
-  let controlCount = max(2u, u32(hdr[0].w));
-  let masterGain = hdr[1].z;
-  let chunkStart = u32(hdr[3].z);
-  let haloSamples = u32(hdr[4].x);
-  let fadeSamples = u32(hdr[4].y);
-
-  let invSr = 1.0 / sampleRate;
-  let n = chunkStart + i;
-  let t = f32(n) * invSr;
-  let c = readCtrl(t, controlCount, controlRateHz);
-
-  let warmth = c.v1.y;
-  let bitcrush = c.v1.z;
-  let lowpassHz = c.v1.w;
-  let crtHum = c.v2.x;
-  let filmFlutter = c.v2.y;
-  let reverb = c.v2.w;
-  let stereoWidth = c.v3.x;
-  let highSpark = c.v3.z;
-  let tiltBand = c.v3.w;
-  let centerIdx = haloSamples + i;
-
-  // 1. Linear-phase 9-tap causal Hann-sinc low-pass FIR
-  let fc = clamp(lowpassHz * invSr, 0.025, 0.46);
-  var dry = pass1Buf[centerIdx];
-  if (fc < 0.42) {
-    var sum = vec2<f32>(0.0, 0.0);
-    var wSum = 0.0;
-    for (var m: i32 = -4; m <= 4; m = m + 1) {
-      let tapIdx = u32(max(0, i32(centerIdx) - (4 + m)));
-      let mf = f32(m);
-      let w = 0.5 * (1.0 + cos(PI * mf / 4.5));
-      var h = 2.0 * fc;
-      if (m != 0) {
-        h = sin(TAU * fc * mf) / (PI * mf);
-      }
-      let coeff = w * h;
-      sum = sum + pass1Buf[tapIdx] * coeff;
-      wSum = wSum + coeff;
-    }
-    let invW = select(1.0, 1.0 / wSum, abs(wSum) > 1e-6);
-    dry = sum * invW;
-  }
-
-  // 2. Clean 45 Hz Master DC/Sub Blocker (12-tap strided Hann moving average subtraction)
-  var dcAvg = vec2<f32>(0.0, 0.0);
-  let dcStride = max(1u, u32(sampleRate * 0.002));
-  for (var d: u32 = 0u; d < 12u; d = d + 1u) {
-    let off = d * dcStride;
-    let idx = select(0u, centerIdx - off, centerIdx >= off);
-    dcAvg = dcAvg + pass1Buf[idx];
-  }
-  dry = dry - dcAvg * (1.0 / 12.0) * 0.65;
-
-  // 3. Per-Preset Spectral Contour (Tilt-Shift Miniature Focus / CRT Cabinet / Editorial Presence / Anamorphic Haas)
-  if (tiltBand > 0.35 || crtHum > 0.25) {
-    // Causal ~360 Hz HPF via short moving-average subtraction
-    let hpSpan = select(28u, 20u, tiltBand > 0.35);
-    var lpLow = vec2<f32>(0.0, 0.0);
-    for (var k: u32 = 0u; k < 8u; k = k + 1u) {
-      let off = k * (hpSpan / 4u);
-      let idx = select(0u, centerIdx - off, centerIdx >= off);
-      lpLow = lpLow + pass1Buf[idx];
-    }
-    lpLow = lpLow * 0.125;
-    let hpAmt = clamp(max(tiltBand * 0.85, crtHum * 0.9), 0.0, 0.92);
-    dry = dry - lpLow * hpAmt;
-
-    // Mid-presence focus emphasis (1-sample / 4-sample HF focus boost)
-    let p4 = select(0u, centerIdx - 4u, centerIdx >= 4u);
-    let midFocus = dry - pass1Buf[p4] * 0.65;
-    if (tiltBand > 0.35) {
-      dry = dry + midFocus * (0.48 * tiltBand);
-    } else {
-      // CRT cabinet midrange nasal boost (~950 Hz resonance)
-      let p12 = select(0u, centerIdx - 12u, centerIdx >= 12u);
-      let cab = (pass1Buf[centerIdx] - pass1Buf[p12]) * 0.34;
-      dry = dry + cab * crtHum;
-    }
-  }
-
-  if (filmFlutter > 0.3) {
-    // Editorial / 90s cel close-mic presence + 18 ms tight desk slap
-    let p2 = select(0u, centerIdx - 2u, centerIdx >= 2u);
-    let pres = dry - pass1Buf[p2] * 0.55;
-    let dSlap = u32(0.018 * sampleRate);
-    let iSlap = select(0u, centerIdx - dSlap, centerIdx >= dSlap);
-    dry = dry + pres * (0.28 * filmFlutter) + pass1Buf[iSlap] * (0.16 * filmFlutter);
-  }
-
-  if (stereoWidth > 1.32) {
-    // Anamorphic Haas stereo micro-spread (0.65 ms R delay blend) + silky air lift
-    let haasD = u32(0.00065 * sampleRate);
-    let iHaas = select(0u, centerIdx - haasD, centerIdx >= haasD);
-    let p1 = select(0u, centerIdx - 1u, centerIdx >= 1u);
-    let air = dry - pass1Buf[p1];
-    dry = vec2<f32>(dry.x + air.x * 0.24, mix(dry.y, pass1Buf[iHaas].y, 0.42) + air.y * 0.24);
-  }
-
-  // 4. Bitcrush (ZOH decimation + soft bit quantization for HD-2D sparkle & CRT/Retro grit)
-  if (bitcrush > 0.01) {
-    let step = select(1u + u32(floor(bitcrush * 5.0)), 2u, bitcrush < 0.28);
-    let heldN = (n / step) * step;
-    let diff = n - heldN;
-    let hIdx = select(0u, centerIdx - diff, centerIdx >= diff);
-    let levels = mix(1024.0, 64.0, bitcrush);
-    let invLevels = 1.0 / levels;
-    let held = pass1Buf[hIdx];
-    let crushed = round(held * levels) * invLevels;
-    dry = mix(dry, crushed, clamp(bitcrush * 0.92, 0.0, 0.72));
-  }
-
-  // 5. Stereo Early-Reflections Room Air (with bright shimmer tap emphasis for HD-2D / Manhwa)
-  if (reverb > 0.005) {
-    let tapMsL = array<f32, 8>(9.7, 17.3, 27.1, 39.7, 51.9, 66.1, 82.3, 99.7);
-    let tapMsR = array<f32, 8>(11.9, 20.9, 30.7, 43.3, 57.1, 71.9, 88.7, 106.3);
-    let tapGain = array<f32, 8>(0.34, 0.27, 0.22, 0.18, 0.14, 0.11, 0.08, 0.06);
-    var wetL = 0.0;
-    var wetR = 0.0;
-    for (var tap: u32 = 0u; tap < 8u; tap = tap + 1u) {
-      let dL = u32(tapMsL[tap] * 0.001 * sampleRate);
-      let dR = u32(tapMsR[tap] * 0.001 * sampleRate);
-      let iL0 = select(0u, centerIdx - dL, centerIdx >= dL);
-      let iL1 = select(0u, centerIdx - (dL + 2u), centerIdx >= (dL + 2u));
-      let iR0 = select(0u, centerIdx - dR, centerIdx >= dR);
-      let iR1 = select(0u, centerIdx - (dR + 2u), centerIdx >= (dR + 2u));
-      let slBase = (pass1Buf[iL0].x + pass1Buf[iL1].x) * 0.5;
-      let srBase = (pass1Buf[iR0].y + pass1Buf[iR1].y) * 0.5;
-      let slHi = pass1Buf[iL0].x - pass1Buf[iL1].x;
-      let srHi = pass1Buf[iR0].y - pass1Buf[iR1].y;
-      let sl = slBase + slHi * (0.45 * highSpark);
-      let sr = srBase + srHi * (0.45 * highSpark);
-      let g = tapGain[tap];
-      wetL = wetL + (sl * 0.78 + sr * 0.22) * g;
-      wetR = wetR + (sr * 0.78 + sl * 0.22) * g;
-    }
-    dry = dry + vec2<f32>(wetL, wetR) * (reverb * 0.38);
-  }
-
-  // 6. Analog Warmth Saturation
-  if (warmth > 0.01) {
-    let drive = 1.0 + warmth * 1.55;
-    let invNorm = 1.0 / safeTanh(drive);
-    dry = vec2<f32>(safeTanh(dry.x * drive), safeTanh(dry.y * drive)) * invNorm;
-  }
-
-  // 7. Stereo Width + Master Bus Lift (broadcast foley loudness + soft-knee ceiling)
-  let mid = 0.5 * (dry.x + dry.y);
-  let side = 0.5 * (dry.x - dry.y) * stereoWidth;
-  var finalLR = vec2<f32>(mid + side, mid - side) * (masterGain * 1.48);
-
-  // 8. Edge De-click Fade
-  if (fadeSamples > 0u) {
-    if (n == 0u) {
-      finalLR = vec2<f32>(0.0, 0.0);
-    } else if (n < fadeSamples) {
-      let f = 0.5 - 0.5 * cos(PI * f32(n) / f32(fadeSamples));
-      finalLR = finalLR * f;
-    }
-    let rem = totalSamples - 1u - n;
-    if (rem == 0u) {
-      finalLR = vec2<f32>(0.0, 0.0);
-    } else if (rem < fadeSamples) {
-      let f = 0.5 - 0.5 * cos(PI * f32(rem) / f32(fadeSamples));
-      finalLR = finalLR * f;
-    }
-  }
-
-  // 9. Mastering Soft-Knee Limiter (-2.4 dBFS nominal ceiling) + IEEE-754 NaN/Inf Guard
-  let cleanL = select(0.0, finalLR.x, abs(finalLR.x) <= 1e6);
-  let cleanR = select(0.0, finalLR.y, abs(finalLR.y) <= 1e6);
-  let limL = clamp(safeTanh(cleanL * 1.05) * 0.78, -0.82, 0.82);
-  let limR = clamp(safeTanh(cleanR * 1.05) * 0.78, -0.82, 0.82);
-  outBuf[i] = vec2<f32>(limL, limR);
-}
-`
-);
-var cachedPipelines = null;
-function getAudioPipelines(device) {
-  if (cachedPipelines && cachedPipelines.device === device) {
-    return cachedPipelines;
-  }
-  const module = device.createShaderModule({ code: AUDIO_COMPUTE_WGSL });
-  const pass1Pipeline = device.createComputePipeline({
-    layout: "auto",
-    compute: { module, entryPoint: "pass1_main" }
-  });
-  const pass2Pipeline = device.createComputePipeline({
-    layout: "auto",
-    compute: { module, entryPoint: "pass2_main" }
-  });
-  cachedPipelines = { device, pass1Pipeline, pass2Pipeline };
-  device.lost?.then(() => {
-    if (cachedPipelines?.device === device) {
-      cachedPipelines = null;
-    }
-  });
-  return cachedPipelines;
-}
-var GPU_BUF_UNIFORM = 64 | 8;
-var GPU_BUF_STORAGE = 128 | 8 | 4;
-var GPU_BUF_READBACK = 1 | 8;
-function createAndWriteBuffer(device, data, usage) {
-  const byteSize = Math.max(16, Math.ceil(data.byteLength / 16) * 16);
-  const buf = device.createBuffer({
-    size: byteSize,
-    usage
-  });
-  device.queue.writeBuffer(buf, 0, data);
-  return buf;
-}
-async function renderAudioWebGPU(compiled, slice) {
-  const device = await getSharedWebGPUDevice();
-  if (!device || typeof device.createComputePipeline !== "function") {
-    return null;
-  }
-  const { pass1Pipeline, pass2Pipeline } = getAudioPipelines(device);
-  const { totalSamples, header, controls, events, beds, binMeta, binIndices } = compiled;
-  const startSample = slice ? Math.max(0, Math.min(Math.max(0, totalSamples - 1), Math.round(slice.startSample))) : 0;
-  const sampleCount = slice ? Math.max(1, Math.min(totalSamples - startSample, Math.round(slice.sampleCount))) : totalSamples;
-  const haloSamples = Math.max(1024, Math.round(header[16]));
-  const chunkCap = Math.min(GPU_CHUNK_SAMPLES, sampleCount);
-  const pass1Frames = haloSamples + chunkCap;
-  const hdrBuf = createAndWriteBuffer(device, header, GPU_BUF_UNIFORM);
-  const ctrlBuf = createAndWriteBuffer(device, controls.length >= AUDIO_CTRL_FLOATS ? controls : new Float32Array(AUDIO_CTRL_FLOATS * 2), GPU_BUF_STORAGE);
-  const evBuf = createAndWriteBuffer(device, events.length >= AUDIO_EVENT_FLOATS ? events : new Float32Array(AUDIO_EVENT_FLOATS), GPU_BUF_STORAGE);
-  const bedBuf = createAndWriteBuffer(device, beds.length >= AUDIO_BED_FLOATS ? beds : new Float32Array(AUDIO_BED_FLOATS), GPU_BUF_STORAGE);
-  const binMetaBuf = createAndWriteBuffer(device, binMeta, GPU_BUF_STORAGE);
-  const binIdxBuf = createAndWriteBuffer(device, binIndices, GPU_BUF_STORAGE);
-  const pass1Buf = device.createBuffer({
-    size: pass1Frames * 8,
-    usage: 128
-    // STORAGE
-  });
-  const outBuf = device.createBuffer({
-    size: Math.max(16, chunkCap * 8),
-    usage: 128 | 4
-    // STORAGE | COPY_SRC
-  });
-  const readbackBuf = device.createBuffer({
-    size: Math.max(16, chunkCap * 8),
-    usage: GPU_BUF_READBACK
-  });
-  const pass1BindGroup = device.createBindGroup({
-    layout: pass1Pipeline.getBindGroupLayout(0),
-    entries: [
-      { binding: 0, resource: { buffer: hdrBuf } },
-      { binding: 1, resource: { buffer: ctrlBuf } },
-      { binding: 2, resource: { buffer: evBuf } },
-      { binding: 3, resource: { buffer: bedBuf } },
-      { binding: 4, resource: { buffer: binMetaBuf } },
-      { binding: 5, resource: { buffer: binIdxBuf } },
-      { binding: 6, resource: { buffer: pass1Buf } }
-    ]
-  });
-  const pass2BindGroup = device.createBindGroup({
-    layout: pass2Pipeline.getBindGroupLayout(0),
-    entries: [
-      { binding: 0, resource: { buffer: hdrBuf } },
-      { binding: 1, resource: { buffer: ctrlBuf } },
-      { binding: 6, resource: { buffer: pass1Buf } },
-      { binding: 7, resource: { buffer: outBuf } }
-    ]
-  });
-  const left = new Float32Array(sampleCount);
-  const right = new Float32Array(sampleCount);
-  const hdrScratch = new Float32Array(header);
-  try {
-    for (let offset = 0; offset < sampleCount; offset += chunkCap) {
-      const count = Math.min(chunkCap, sampleCount - offset);
-      hdrScratch[14] = startSample + offset;
-      hdrScratch[15] = count;
-      device.queue.writeBuffer(hdrBuf, 0, hdrScratch);
-      const encoder = device.createCommandEncoder();
-      const cPass1 = encoder.beginComputePass();
-      cPass1.setPipeline(pass1Pipeline);
-      cPass1.setBindGroup(0, pass1BindGroup);
-      cPass1.dispatchWorkgroups(Math.ceil((haloSamples + count) / WORKGROUP_SIZE2));
-      cPass1.end();
-      const cPass2 = encoder.beginComputePass();
-      cPass2.setPipeline(pass2Pipeline);
-      cPass2.setBindGroup(0, pass2BindGroup);
-      cPass2.dispatchWorkgroups(Math.ceil(count / WORKGROUP_SIZE2));
-      cPass2.end();
-      encoder.copyBufferToBuffer(outBuf, 0, readbackBuf, 0, count * 8);
-      device.queue.submit([encoder.finish()]);
-      await readbackBuf.mapAsync(1, 0, count * 8);
-      const mapped = new Float32Array(readbackBuf.getMappedRange(0, count * 8));
-      for (let j = 0; j < count; j++) {
-        left[offset + j] = mapped[j * 2];
-        right[offset + j] = mapped[j * 2 + 1];
-      }
-      readbackBuf.unmap();
-    }
-    return { left, right };
-  } finally {
-    try {
-      hdrBuf.destroy();
-      ctrlBuf.destroy();
-      evBuf.destroy();
-      bedBuf.destroy();
-      binMetaBuf.destroy();
-      binIdxBuf.destroy();
-      pass1Buf.destroy();
-      outBuf.destroy();
-      readbackBuf.destroy();
-    } catch {
-    }
-  }
-}
-
-// dist/audio.js
-function isExplicitlyDisabled(scene, options) {
-  if (options.audio === false)
-    return true;
-  if (typeof options.audio === "object" && options.audio !== null) {
-    if (options.audio.enabled === false)
-      return true;
-    return false;
-  }
-  if (options.audio === true)
-    return false;
-  if (scene.audio?.enabled === false)
-    return true;
-  if (options.onlyWhenEnabled) {
-    return !isSceneAudioEnabled(scene, options.audio);
-  }
-  return false;
-}
-function computeAudioStats(left, right) {
-  const n = Math.min(left.length, right.length);
-  if (n === 0)
-    return { peak: 0, rms: 0 };
-  let peak = 0;
-  let sumSq = 0;
-  for (let i = 0; i < n; i++) {
-    let l = left[i];
-    let r = right[i];
-    if (!Number.isFinite(l)) {
-      l = 0;
-      left[i] = 0;
-    }
-    if (!Number.isFinite(r)) {
-      r = 0;
-      right[i] = 0;
-    }
-    const al = Math.abs(l);
-    const ar = Math.abs(r);
-    if (al > peak)
-      peak = al;
-    if (ar > peak)
-      peak = ar;
-    sumSq += l * l + r * r;
-  }
-  const rms = Math.sqrt(sumSq / (2 * n));
-  return { peak, rms };
-}
-async function renderSceneAudio(scene, options = {}) {
-  const range = resolveSceneTimeRange(scene.duration, options.from, options.to);
-  const cfg = mergeAudioConfig(scene, options.audio);
-  const sampleRate = cfg.sampleRate;
-  const fullDurationSec = Math.max(0.05, scene.duration);
-  const fullTotalSamples = Math.max(1, Math.round(fullDurationSec * sampleRate));
-  const startSample = clamp(Math.round(range.fromSec * sampleRate), 0, Math.max(0, fullTotalSamples - 1));
-  const endSample = clamp(Math.round(range.toSec * sampleRate), startSample + 1, fullTotalSamples);
-  const sampleCount = endSample - startSample;
-  const engine = options.engine ?? "auto";
-  if (isExplicitlyDisabled(scene, options)) {
-    return {
-      left: new Float32Array(sampleCount),
-      right: new Float32Array(sampleCount),
-      sampleRate,
-      durationSec: range.durationSec,
-      backend: engine === "webgpu" ? "webgpu" : "wasm",
-      renderMs: 0,
-      eventCount: 0,
-      bedCount: 0,
-      peak: 0,
-      rms: 0,
-      enabled: false
-    };
-  }
-  const t0 = performance.now();
-  const compiled = compileAudioTimeline(scene, {
-    audio: options.audio,
-    shader: options.shader
-  });
-  const slice = { startSample, sampleCount };
-  let backend = "wasm";
-  let pcm = null;
-  if (engine === "webgpu" || engine === "auto") {
-    pcm = await renderAudioWebGPU(compiled, slice);
-    if (pcm) {
-      backend = "webgpu";
-    } else if (engine === "webgpu") {
-      throw new Error("WebGPU compute audio engine is unavailable in this environment.");
-    }
-  }
-  if (!pcm) {
-    pcm = await renderAudioWasm(compiled, slice);
-    backend = "wasm";
-  }
-  if (startSample > 0 || endSample < fullTotalSamples) {
-    const cutFadeSamples = Math.min(Math.round(compiled.sampleRate * 0.01), Math.floor(sampleCount * 0.25));
-    if (startSample > 0 && cutFadeSamples > 0) {
-      pcm.left[0] = 0;
-      pcm.right[0] = 0;
-      for (let k = 1; k < cutFadeSamples; k++) {
-        const f = 0.5 - 0.5 * Math.cos(Math.PI * k / cutFadeSamples);
-        pcm.left[k] *= f;
-        pcm.right[k] *= f;
-      }
-    }
-    if (endSample < fullTotalSamples && cutFadeSamples > 0) {
-      const last2 = sampleCount - 1;
-      pcm.left[last2] = 0;
-      pcm.right[last2] = 0;
-      for (let rem = 1; rem < cutFadeSamples; rem++) {
-        const idx = last2 - rem;
-        const f = 0.5 - 0.5 * Math.cos(Math.PI * rem / cutFadeSamples);
-        pcm.left[idx] *= f;
-        pcm.right[idx] *= f;
-      }
-    }
-  }
-  const eventCount = range.isSliced ? compiled.discreteEvents.filter((ev) => ev.startSec < range.toSec && ev.startSec + ev.durationSec > range.fromSec).length : compiled.eventCount;
-  const bedCount = range.isSliced ? compiled.bedSpecs.filter((bed) => bed.fromSec < range.toSec && bed.toSec > range.fromSec).length : compiled.bedCount;
-  const renderMs = Math.max(0.1, Math.round((performance.now() - t0) * 10) / 10);
-  const { peak, rms } = computeAudioStats(pcm.left, pcm.right);
-  return {
-    left: pcm.left,
-    right: pcm.right,
-    sampleRate: compiled.sampleRate,
-    durationSec: range.durationSec,
-    backend,
-    renderMs,
-    eventCount,
-    bedCount,
-    peak,
-    rms,
-    enabled: true
-  };
-}
-var MotionAudioPlayer = class {
-  ctx = null;
-  gainNode = null;
-  sourceNode = null;
-  buffer = null;
-  lastResult = null;
-  volume = 1;
-  playing = false;
-  startCtxTime = 0;
-  startOffsetSec = 0;
-  prepareSeq = 0;
-  ensureContext() {
-    if (typeof window === "undefined")
-      return null;
-    const Ctor = window.AudioContext ?? window.webkitAudioContext;
-    if (!Ctor)
-      return null;
-    if (!this.ctx) {
-      this.ctx = new Ctor();
-      this.gainNode = this.ctx.createGain();
-      this.gainNode.gain.value = this.volume;
-      this.gainNode.connect(this.ctx.destination);
-    }
-    return this.ctx;
-  }
-  async prepare(scene, opts = {}) {
-    const seq = ++this.prepareSeq;
-    const wasPlaying = this.playing;
-    const currentOffset = this.getCurrentOffset();
-    const result = await renderSceneAudio(scene, opts);
-    if (seq !== this.prepareSeq) {
-      return result;
-    }
-    const ctx = this.ensureContext();
-    if (ctx) {
-      const buf = ctx.createBuffer(2, result.left.length, result.sampleRate);
-      buf.copyToChannel(new Float32Array(result.left), 0);
-      buf.copyToChannel(new Float32Array(result.right), 1);
-      this.buffer = buf;
-    }
-    this.lastResult = result;
-    if (wasPlaying) {
-      this.startBuffer(currentOffset);
-    }
-    return result;
-  }
-  getMetrics() {
-    return this.lastResult;
-  }
-  getCurrentOffset() {
-    if (!this.buffer || !this.ctx || !this.playing)
-      return this.startOffsetSec;
-    const dur = Math.max(0.05, this.buffer.duration);
-    const elapsed = Math.max(0, this.ctx.currentTime - this.startCtxTime);
-    return (this.startOffsetSec + elapsed) % dur;
-  }
-  stopSource() {
-    if (this.sourceNode) {
-      try {
-        this.sourceNode.stop();
-      } catch {
-      }
-      try {
-        this.sourceNode.disconnect();
-      } catch {
-      }
-      this.sourceNode = null;
-    }
-  }
-  startBuffer(offsetSec) {
-    this.stopSource();
-    const ctx = this.ensureContext();
-    if (!ctx || !this.gainNode || !this.buffer)
-      return;
-    if (ctx.state === "suspended") {
-      void ctx.resume();
-    }
-    const dur = Math.max(0.05, this.buffer.duration);
-    const normOffset = (offsetSec % dur + dur) % dur;
-    const src = ctx.createBufferSource();
-    src.buffer = this.buffer;
-    src.loop = true;
-    src.loopStart = 0;
-    src.loopEnd = dur;
-    src.connect(this.gainNode);
-    src.start(0, normOffset);
-    this.sourceNode = src;
-    this.startCtxTime = ctx.currentTime;
-    this.startOffsetSec = normOffset;
-  }
-  /** Synchronously creates and resumes AudioContext inside a user click gesture (Safari/Chrome autoplay safe). */
-  unlock() {
-    const ctx = this.ensureContext();
-    if (ctx && ctx.state === "suspended") {
-      void ctx.resume();
-    }
-  }
-  play(offsetSec = this.startOffsetSec) {
-    this.unlock();
-    this.playing = true;
-    this.startOffsetSec = Math.max(0, offsetSec);
-    if (this.buffer) {
-      this.startBuffer(this.startOffsetSec);
-    }
-  }
-  pause() {
-    if (this.playing) {
-      this.startOffsetSec = this.getCurrentOffset();
-    }
-    this.playing = false;
-    this.stopSource();
-  }
-  seek(offsetSec) {
-    this.startOffsetSec = Math.max(0, offsetSec);
-    if (this.playing && this.buffer) {
-      this.startBuffer(this.startOffsetSec);
-    }
-  }
-  syncToTime(visualTimeSec, maxDriftSec = 0.09) {
-    if (!this.playing || !this.buffer)
-      return;
-    const dur = Math.max(0.05, this.buffer.duration);
-    const audioT = this.getCurrentOffset();
-    const rawDiff = Math.abs(audioT - visualTimeSec % dur);
-    const wrapDiff = Math.min(rawDiff, dur - rawDiff);
-    if (wrapDiff > maxDriftSec) {
-      this.startBuffer(visualTimeSec);
-    }
-  }
-  setVolume(v) {
-    this.volume = clamp(v, 0, 1.5);
-    if (this.gainNode && this.ctx) {
-      this.gainNode.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.015);
-    }
-  }
-  dispose() {
-    this.prepareSeq++;
-    this.playing = false;
-    this.stopSource();
-    this.buffer = null;
-    this.lastResult = null;
-    if (this.ctx) {
-      void this.ctx.close().catch(() => {
-      });
-      this.ctx = null;
-      this.gainNode = null;
-    }
-  }
-};
 
 // dist/compositor.js
 function isLayerActiveAt(from, to, t) {
@@ -21947,7 +19616,7 @@ var VideoSample = class _VideoSample {
         offset: destinationOffset,
         stride: computedLayout.destinationStride
       };
-      for (let row = 0; row < computedLayout.sourceHeight; row++) {
+      for (let row2 = 0; row2 < computedLayout.sourceHeight; row2++) {
         if (sourceOffset + rowBytes > sourceData.byteLength) {
           throw new Error(`Source buffer OOB read.`);
         }
@@ -21966,8 +19635,8 @@ var VideoSample = class _VideoSample {
       const needsAlphaConversion = this.format.includes("X") && options.format.includes("A");
       if (needsRgbConversion || needsAlphaConversion) {
         const computedLayout = combinedLayout.computedLayouts[0];
-        for (let row = 0; row < computedLayout.sourceHeight; row++) {
-          const rowStart = computedLayout.destinationOffset + row * computedLayout.destinationStride;
+        for (let row2 = 0; row2 < computedLayout.sourceHeight; row2++) {
+          const rowStart = computedLayout.destinationOffset + row2 * computedLayout.destinationStride;
           const rowEnd = rowStart + computedLayout.sourceWidthBytes;
           for (let i = rowStart; i < rowEnd; i += 4) {
             if (needsRgbConversion) {
@@ -40726,7 +38395,7 @@ var VideoDecoderWrapper = class extends DecoderWrapper {
           };
         }
       }
-      const stack = new Error("Decoding error").stack;
+      const stack2 = new Error("Decoding error").stack;
       this.decoder = new VideoDecoder({
         output: (frame) => {
           try {
@@ -40736,7 +38405,7 @@ var VideoDecoderWrapper = class extends DecoderWrapper {
           }
         },
         error: (error) => {
-          error.stack = stack;
+          error.stack = stack2;
           this.onError(error);
         }
       });
@@ -40816,7 +38485,7 @@ var VideoDecoderWrapper = class extends DecoderWrapper {
         }
         this.alphaDecoderQueueSize--;
       };
-      const stack = new Error("Decoding error").stack;
+      const stack2 = new Error("Decoding error").stack;
       this.alphaDecoder = new VideoDecoder({
         output: (frame) => {
           try {
@@ -40826,7 +38495,7 @@ var VideoDecoderWrapper = class extends DecoderWrapper {
           }
         },
         error: (error) => {
-          error.stack = stack;
+          error.stack = stack2;
           this.onError(error);
         }
       });
@@ -43977,15 +41646,15 @@ var VideoEncoderWrapper = class {
     const nullAlphaChunkQueue = [];
     let encodedAlphaChunkCount = 0;
     let alphaEncoderQueue = 0;
-    const handleError = (error, stack2) => {
+    const handleError = (error, stack3) => {
       if (isCodecReclaimedError(error)) {
         this.encodersReclaimed = true;
         return;
       }
-      error.stack = stack2;
+      error.stack = stack3;
       this.setError(error);
     };
-    const stack = new Error("Encoding error").stack;
+    const stack2 = new Error("Encoding error").stack;
     this.encoder = new VideoEncoder({
       output: (chunk, meta) => {
         try {
@@ -44018,11 +41687,11 @@ var VideoEncoderWrapper = class {
           this.setError(error);
         }
       },
-      error: (error) => handleError(error, stack)
+      error: (error) => handleError(error, stack2)
     });
     this.encoder.configure(encoderConfig);
     if (this.encodingConfig.alpha === "keep") {
-      const stack2 = new Error("Encoding error").stack;
+      const stack3 = new Error("Encoding error").stack;
       this.alphaEncoder = new VideoEncoder({
         // We ignore the alpha chunk's metadata
         // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -44043,7 +41712,7 @@ var VideoEncoderWrapper = class {
             this.setError(error);
           }
         },
-        error: (error) => handleError(error, stack2)
+        error: (error) => handleError(error, stack3)
       });
       this.alphaEncoder.configure(encoderConfig);
     }
@@ -44791,7 +42460,7 @@ var AudioEncoderWrapper = class {
         const primingShiftInSamples = await detectAudioEncoderPrimingShift(this.encodingConfig.codec, encoderConfig.codec);
         const primingShift = primingShiftInSamples / encoderConfig.sampleRate;
         let opusPreSkip = 0;
-        const stack = new Error("Encoding error").stack;
+        const stack2 = new Error("Encoding error").stack;
         this.encoder = new AudioEncoder({
           output: (chunk, meta) => {
             try {
@@ -44819,7 +42488,7 @@ var AudioEncoderWrapper = class {
             }
           },
           error: (error) => {
-            error.stack = stack;
+            error.stack = stack2;
             this.setError(error);
           }
         });
@@ -50417,33 +48086,22 @@ if (globalThis[MEDIABUNNY_LOADED_SYMBOL]) {
 globalThis[MEDIABUNNY_LOADED_SYMBOL] = true;
 
 // dist/exporter.js
-async function exportSceneAudioToWav(scene, options = {}) {
-  const res = await renderSceneAudio(scene, {
-    audio: options.audio,
-    shader: options.shader,
-    engine: options.audioEngine,
-    from: options.from,
-    to: options.to
+async function resolveExportSoundtrack(scene, input) {
+  if (input === false)
+    return null;
+  const spec = input ?? scene.soundtrack;
+  if (!spec)
+    return null;
+  if (spec instanceof Soundtrack)
+    return spec;
+  if (typeof spec === "string" || spec instanceof Blob || spec instanceof ArrayBuffer) {
+    return decodeSoundtrack(spec);
+  }
+  return decodeSoundtrack(spec.src, {
+    volume: spec.volume,
+    trimFrom: spec.trimFrom,
+    analysisFps: spec.analysisFps
   });
-  const wav = encodeWavPcm16(res.left, res.right, res.sampleRate);
-  return {
-    buffer: wav.buffer,
-    blob: wav.blob,
-    metrics: {
-      sampleRate: wav.sampleRate,
-      channels: 2,
-      durationSec: res.durationSec,
-      frames: wav.frames,
-      bytes: wav.bytes,
-      backend: res.backend,
-      renderMs: res.renderMs,
-      eventCount: res.eventCount,
-      bedCount: res.bedCount,
-      peak: res.peak,
-      rms: res.rms,
-      enabled: res.enabled
-    }
-  };
 }
 async function exportSceneToMp4(scene, options = {}) {
   const range = resolveSceneTimeRange(scene.duration, options.from, options.to);
@@ -50467,35 +48125,8 @@ async function exportSceneToMp4(scene, options = {}) {
   const resolvedAssets = await prepareSceneHtmlAssets(renderScene, options.assets, {
     minDpr: Math.min(4, Math.max(2, Math.ceil(pixelScale)))
   });
-  const audioCfgOverride = options.audio !== void 0 ? options.audio : options.audioShader;
-  const muxAudio = isSceneAudioEnabled(renderScene, audioCfgOverride);
-  const wantSeparateWav = Boolean(options.separateAudioWav);
-  let audioRes = null;
-  let audioWav;
-  if (muxAudio || wantSeparateWav) {
-    const synthConfig = muxAudio ? audioCfgOverride : {
-      ...renderScene.audio ?? {},
-      ...typeof options.audio === "object" && options.audio !== null ? options.audio : {},
-      ...options.audioShader ?? {},
-      enabled: true
-    };
-    audioRes = await renderSceneAudio(renderScene, {
-      audio: synthConfig,
-      shader: options.shader,
-      engine: options.audioEngine ?? (options.preferWebGPU === false ? "wasm" : "auto"),
-      from: range.fromSec,
-      to: range.toSec
-    });
-    if (wantSeparateWav) {
-      const wav = encodeWavPcm16(audioRes.left, audioRes.right, audioRes.sampleRate);
-      audioWav = {
-        buffer: wav.buffer,
-        blob: wav.blob,
-        bytes: wav.bytes,
-        sampleRate: wav.sampleRate
-      };
-    }
-  }
+  const soundtrack = await resolveExportSoundtrack(renderScene, options.soundtrack);
+  const audioSlice = soundtrack ? soundtrack.slicePcm(range.fromSec, range.toSec) : null;
   const target = new BufferTarget();
   const output = new Output({
     format: new Mp4OutputFormat({ fastStart: "in-memory" }),
@@ -50509,7 +48140,7 @@ async function exportSceneToMp4(scene, options = {}) {
   });
   output.addVideoTrack(videoSource, { frameRate: fps });
   let audioSource = null;
-  if (muxAudio && audioRes && typeof AudioEncoder !== "undefined") {
+  if (audioSlice && typeof AudioEncoder !== "undefined") {
     audioSource = new AudioSampleSource({
       codec: "aac",
       bitrate: 192e3
@@ -50519,24 +48150,24 @@ async function exportSceneToMp4(scene, options = {}) {
   const totalFrames = Math.max(1, Math.round(range.durationSec * fps));
   const frameDuration = 1 / fps;
   const t0 = performance.now();
-  const audioChunkFrames = audioRes ? Math.max(1024, Math.round(audioRes.sampleRate * 0.25)) : 12e3;
+  const audioChunkFrames = audioSlice ? Math.max(1024, Math.round(audioSlice.sampleRate * 0.25)) : 12e3;
   let audioCursor = 0;
   const pushAudioUpTo = async (targetTimeSec) => {
-    if (!audioSource || !audioRes)
+    if (!audioSource || !audioSlice)
       return;
-    const totalAudioFrames = Math.min(audioRes.left.length, audioRes.right.length);
-    const targetFrame = Math.min(totalAudioFrames, Math.ceil(targetTimeSec * audioRes.sampleRate));
+    const totalAudioFrames = Math.min(audioSlice.left.length, audioSlice.right.length);
+    const targetFrame = Math.min(totalAudioFrames, Math.ceil(targetTimeSec * audioSlice.sampleRate));
     while (audioCursor < targetFrame) {
       const count = Math.min(audioChunkFrames, totalAudioFrames - audioCursor);
       const planar = new Float32Array(count * 2);
-      planar.set(audioRes.left.subarray(audioCursor, audioCursor + count), 0);
-      planar.set(audioRes.right.subarray(audioCursor, audioCursor + count), count);
+      planar.set(audioSlice.left.subarray(audioCursor, audioCursor + count), 0);
+      planar.set(audioSlice.right.subarray(audioCursor, audioCursor + count), count);
       const sample = new AudioSample({
         data: planar,
         format: "f32-planar",
         numberOfChannels: 2,
-        sampleRate: audioRes.sampleRate,
-        timestamp: audioCursor / audioRes.sampleRate
+        sampleRate: audioSlice.sampleRate,
+        timestamp: audioCursor / audioSlice.sampleRate
       });
       try {
         await audioSource.add(sample);
@@ -50585,7 +48216,6 @@ async function exportSceneToMp4(scene, options = {}) {
     return {
       buffer,
       blob,
-      audioWav,
       metrics: {
         frames: totalFrames,
         durationSec: range.durationSec,
@@ -50593,11 +48223,7 @@ async function exportSceneToMp4(scene, options = {}) {
         effectiveFps: Math.round(totalFrames / (encodeMs / 1e3) * 10) / 10,
         bytes: buffer.byteLength,
         usedWebGPU: compositor.usingWebGPU,
-        audioBackend: audioRes?.backend,
-        audioRenderMs: audioRes?.renderMs,
-        audioEvents: audioRes?.eventCount,
-        audioBeds: audioRes?.bedCount,
-        audioBytes: audioWav?.bytes
+        soundtrackMuxed: Boolean(audioSource)
       }
     };
   } finally {
@@ -50720,9 +48346,9 @@ async function renderContactSheetPng(scene, timestamps, options = {}) {
         deterministic: true
       });
       const col = i % cols;
-      const row = Math.floor(i / cols);
+      const row2 = Math.floor(i / cols);
       const dx = col * tileW;
-      const dy = row * tileH;
+      const dy = row2 * tileH;
       sctx.drawImage(renderCanvas, 0, 0, renderCanvas.width, renderCanvas.height, dx, dy, tileW, tileH);
       sctx.fillStyle = "rgba(24, 24, 27, 0.82)";
       sctx.beginPath();
@@ -50904,8851 +48530,11 @@ function autoChoreographTake(take, opts = {}) {
     assets: { ...take.keyframes, ...take.clips }
   };
 }
-
-// dist/demos/aiPrReview.js
-var PR_CSS = `
-.pr-card {
-  width: 100%; height: 100%;
-  background: #FFFFFF;
-  border: 1px solid #E4E4E7;
-  border-radius: 18px;
-  display: flex; flex-direction: column;
-  overflow: hidden;
-  font-size: 12.5px;
-}
-.pr-top {
-  padding: 16px 20px 14px;
-  border-bottom: 1px solid #E4E4E7;
-  background: #FAFAFB;
-}
-.pr-title-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.pr-title { font-size: 17px; font-weight: 800; letter-spacing: -0.02em; color: #18181B; }
-.pr-num { color: #71717A; font-weight: 600; }
-.pr-meta { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 11.5px; color: #52525B; }
-.branch { font-family: ui-monospace, monospace; background: #EFF6FF; color: #1D4ED8; padding: 2px 7px; border-radius: 6px; font-weight: 600; font-size: 11px; }
-.status-open { background: #ECFDF5; color: #17754A; border: 1px solid #A7F3D0; padding: 3px 10px; border-radius: 99px; font-weight: 700; font-size: 11.5px; }
-.status-merged { background: #F3E8FF; color: #7C3AED; border: 1px solid #DDD6FE; padding: 3px 10px; border-radius: 99px; font-weight: 700; font-size: 11.5px; }
-.file-bar {
-  display: flex; justify-content: space-between; align-items: center;
-  padding: 8px 18px; background: #F5F5F7; border-bottom: 1px solid #E4E4E7;
-  font-family: ui-monospace, monospace; font-size: 11.5px; color: #27272A; font-weight: 600;
-}
-.diff {
-  flex: 1; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11.8px; line-height: 1.72;
-  padding: 8px 0; background: #FFFFFF;
-}
-.dline { display: grid; grid-template-columns: 36px 20px 1fr; padding: 0 14px; white-space: pre; }
-.dline .ln { color: #A1A1AA; text-align: right; padding-right: 10px; user-select: none; }
-.dline.del { background: #FEF2F2; color: #991B1B; }
-.dline.del .sg { color: #DC2626; font-weight: 700; }
-.dline.add { background: #F0FDF4; color: #14532D; }
-.dline.add .sg { color: #16A34A; font-weight: 700; }
-.dline.ctx { color: #3F3F46; }
-`;
-function buildPrHtml(merged) {
-  const pill = merged ? `<span class="status-merged">Merged</span>` : `<span class="status-open">Open \xB7 Ready</span>`;
-  return `
-<div class="pr-card">
-  <div class="pr-top">
-    <div class="pr-title-row">
-      <div class="pr-title">Fix WGSL non-uniform textureSample <span class="pr-num">#418</span></div>
-      ${pill}
-    </div>
-    <div class="pr-meta">
-      <span class="branch">feat/wgsl-blur</span>
-      <span>\u2192</span>
-      <span class="branch">main</span>
-      <span>\xB7</span>
-      <span style="color:#16A34A;font-weight:700">+14</span>
-      <span style="color:#DC2626;font-weight:700">-4</span>
-      <span>\xB7</span>
-      <span>src/webgpu.ts</span>
-    </div>
-  </div>
-  <div class="file-bar">
-    <span>src/webgpu.ts</span>
-    <span style="color:#71717A">WGSL fragment shader</span>
-  </div>
-  <div class="diff">
-    <div class="dline ctx"><span class="ln">52</span><span class="sg"> </span><span>  let mag = length(vel);</span></div>
-    <div class="dline ctx"><span class="ln">53</span><span class="sg"> </span><span>  if (mag &lt; 0.00035) {</span></div>
-    <div class="dline del"><span class="ln">54</span><span class="sg">-</span><span>    return textureSample(srcTex, samp, in.uv);</span></div>
-    <div class="dline add"><span class="ln">54</span><span class="sg">+</span><span>    return textureSampleLevel(srcTex, samp, in.uv, 0.0);</span></div>
-    <div class="dline ctx"><span class="ln">55</span><span class="sg"> </span><span>  }</span></div>
-    <div class="dline ctx"><span class="ln">56</span><span class="sg"> </span><span>  var acc = vec4&lt;f32&gt;(0.0);</span></div>
-    <div class="dline ctx"><span class="ln">57</span><span class="sg"> </span><span>  for (var i: i32 = -6; i &lt;= 6; i = i + 1) {</span></div>
-    <div class="dline ctx"><span class="ln">58</span><span class="sg"> </span><span>    let f = f32(i) / 6.0;</span></div>
-    <div class="dline ctx"><span class="ln">59</span><span class="sg"> </span><span>    let w = exp(-2.2 * f * f);</span></div>
-    <div class="dline del"><span class="ln">60</span><span class="sg">-</span><span>    acc += textureSample(srcTex, samp, uv) * w;</span></div>
-    <div class="dline add"><span class="ln">60</span><span class="sg">+</span><span>    acc += textureSampleLevel(srcTex, samp, uv, 0.0) * w;</span></div>
-    <div class="dline ctx"><span class="ln">61</span><span class="sg"> </span><span>  }</span></div>
-    <div class="dline ctx"><span class="ln">62</span><span class="sg"> </span><span>  return acc / wSum;</span></div>
-  </div>
-</div>`;
-}
-var REVIEW_COMMENT_CSS = `
-.comment {
-  width: 100%; height: 100%;
-  background: #18181B; color: #FFFFFF;
-  border: 1px solid #3F3F46; border-radius: 14px;
-  padding: 13px 16px;
-  display: flex; flex-direction: column; gap: 6px;
-}
-.c-hdr { display: flex; align-items: center; justify-content: space-between; font-size: 12px; }
-.c-author { display: flex; align-items: center; gap: 8px; font-weight: 700; }
-.avatar { width: 20px; height: 20px; border-radius: 6px; background: #FFD23F; color: #2B1A10; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 800; }
-.c-tag { font-size: 10.5px; font-weight: 700; color: #FFD23F; background: #27272A; padding: 2px 7px; border-radius: 6px; }
-.c-body { font-size: 12.2px; color: #D4D4D8; line-height: 1.45; }
-.c-code { font-family: ui-monospace, monospace; color: #86EFAC; background: #27272A; padding: 1px 5px; border-radius: 4px; font-size: 11px; }
-`;
-var REVIEW_COMMENT_HTML = `
-<div class="comment">
-  <div class="c-hdr">
-    <div class="c-author"><span class="avatar">B</span><span>WGSL Verifier</span></div>
-    <span class="c-tag">Uniformity Pass \u2713</span>
-  </div>
-  <div class="c-body">
-    Switching to <span class="c-code">textureSampleLevel(..., 0.0)</span> removes implicit derivative checks inside per-fragment velocity branches. Zero pipeline validation stalls.
-  </div>
-</div>`;
-var BENCH_CARD_CSS = `
-.bench {
-  width: 100%; height: 100%;
-  background: #18181B; color: #FFFFFF;
-  border-radius: 18px; padding: 18px 20px;
-  display: flex; flex-direction: column; justify-content: space-between;
-}
-.b-hdr { display: flex; justify-content: space-between; align-items: center; }
-.b-lbl { font-size: 11px; font-weight: 700; color: #A1A1AA; letter-spacing: 0.08em; text-transform: uppercase; font-family: ui-monospace, monospace; }
-.b-pill { background: #27272A; color: #FFD23F; font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 99px; }
-.b-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
-.b-cell { background: #222226; border: 1px solid #2E2E34; border-radius: 12px; padding: 12px; height: 84px; }
-.b-k { font-size: 11px; color: #A1A1AA; font-weight: 600; }
-.b-v { font-size: 24px; font-weight: 800; letter-spacing: -0.03em; margin-top: 4px; color: #FFFFFF; }
-`;
-var BENCH_CARD_HTML = `
-<div class="bench">
-  <div class="b-hdr">
-    <span class="b-lbl">Apple Silicon GPU Bench</span>
-    <span class="b-pill">WebGPU + WebCodecs</span>
-  </div>
-  <div class="b-grid">
-    <div class="b-cell"><div class="b-k">Encode Speed</div></div>
-    <div class="b-cell"><div class="b-k">11s 720p60 Time</div></div>
-    <div class="b-cell"><div class="b-k">Dropped Frames</div><div class="b-v" style="color:#86EFAC">0</div></div>
-    <div class="b-cell"><div class="b-k">Output Size</div><div class="b-v">2.15 MB</div></div>
-  </div>
-</div>`;
-var CHECKS_CSS = `
-.checks {
-  width: 100%; height: 100%;
-  background: #FFFFFF; border: 1px solid #E4E4E7; border-radius: 18px;
-  padding: 18px 20px; display: flex; flex-direction: column; justify-content: space-between;
-}
-.ck-title { font-size: 14px; font-weight: 800; color: #18181B; }
-.ck-list { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
-.ck-row { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; color: #27272A; }
-.ck-ok { color: #17754A; font-weight: 700; font-family: ui-monospace, monospace; font-size: 11.5px; }
-.merge-btn {
-  background: #FFD23F; color: #2B1A10; font-weight: 800; font-size: 14px;
-  padding: 12px 16px; border-radius: 12px; text-align: center;
-}
-.merged-btn {
-  background: #7C3AED; color: #FFFFFF; font-weight: 800; font-size: 14px;
-  padding: 12px 16px; border-radius: 12px; text-align: center;
-}
-`;
-function buildChecksHtml(merged) {
-  const btn = merged ? `<div class="merged-btn">\u2713 Merged into main</div>` : `<div class="merge-btn">Approve &amp; Merge</div>`;
-  return `
-<div class="checks">
-  <div>
-    <div class="ck-title">All checks passed</div>
-    <div class="ck-list">
-      <div class="ck-row"><span>TypeScript strict check</span><span class="ck-ok">\u2713 0.4s</span></div>
-      <div class="ck-row"><span>Vitest HDR &amp; timeline</span><span class="ck-ok">\u2713 51/51</span></div>
-      <div class="ck-row"><span>WebGPU WGSL validation</span><span class="ck-ok">\u2713 Pass</span></div>
-      <div class="ck-row"><span>Cloudflare Workers export</span><span class="ck-ok">\u2713 Ready</span></div>
-    </div>
-  </div>
-  ${btn}
-</div>`;
-}
-function createAiPrReviewScene() {
-  return {
-    id: "ai-pr-review",
-    title: "PR Diff & Agent Review (HTML/CSS)",
-    description: "GitHub-style unified code diff with 2.5D Z-depth AI review callout, focal-plane rack-focus, HDR emissive merge confirmation, and GPU motion blur.",
-    width: 1280,
-    height: 720,
-    fps: 60,
-    duration: 11.5,
-    background: "#F5F5F7",
-    shutterAngle: 190,
-    shader: {
-      preset: "cinema",
-      hdr: true,
-      toneMap: "agx",
-      bloom: 0.18,
-      bloomThreshold: 0.96,
-      bloomRadius: 1.12
-    },
-    camera: [
-      { t: 0, x: 640, y: 360, zoom: 1.04, tiltX: 4.5, tiltY: -7, focusBlur: 0.35, focusDistance: 0, aperture: 0 },
-      { t: 1.15, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, focusDistance: 0, aperture: 0, easing: "springGentle" },
-      { t: 2.35, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusDistance: 0, aperture: 0 },
-      // Zoom into unified WGSL diff + rack-focus gently onto elevated 2.5D AI review comment (z=115)
-      { t: 3.1, x: 410, y: 370, zoom: 1.44, focusDistance: 115, aperture: 0.56, easing: "springGentle" },
-      { t: 5.4, x: 410, y: 370, zoom: 1.44, focusDistance: 115, aperture: 0.56 },
-      // Whip-pan across to right column (GPU Bench + Approve & Merge)
-      { t: 6.15, x: 970, y: 400, zoom: 1.32, focusDistance: 0, aperture: 0.18, easing: "spring" },
-      { t: 8.65, x: 970, y: 400, zoom: 1.32, focusDistance: 0, aperture: 0.18 },
-      // Pull back to full settled merged state
-      { t: 9.4, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" },
-      { t: 11.5, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0 }
-    ],
-    layers: [
-      {
-        id: "dots",
-        type: "grid",
-        z: -95,
-        spacing: 28,
-        color: "#E2E2E8",
-        variant: "dots",
-        dotRadius: 1.15
-      },
-      // Top-level header
-      {
-        id: "pr-hdr",
-        type: "text",
-        from: 0.05,
-        x: 56,
-        y: 30,
-        motionBlur: 0.4,
-        text: "Complex HTML/CSS layouts \xB7 rendered on GPU",
-        fontSize: 24,
-        fontWeight: 800,
-        color: "#18181B",
-        letterSpacing: -0.7,
-        stagger: "word",
-        staggerDelay: 0.045
-      },
-      {
-        id: "pr-badge",
-        type: "badge",
-        from: 0.25,
-        x: 1006,
-        y: 30,
-        motionBlur: 0.35,
-        text: "TOML + Inline HTML/CSS",
-        fill: "#FFFFFF",
-        color: "#2B1A10",
-        stroke: "#E4E4E7",
-        dotColor: "#D3336A",
-        fontSize: 12
-      },
-      // LEFT COLUMN: Rich HTML/CSS GitHub PR & Unified Diff (recedes gently during AI review focus)
-      {
-        id: "pr-left-open",
-        type: "html",
-        from: 0.2,
-        to: 7.75,
-        x: 56,
-        y: springTo(0.2, 114, 78, { easing: "springSnappy" }),
-        z: [
-          { t: 0.2, value: 0 },
-          { t: 3.15, value: 0 },
-          { t: 3.55, value: -38, easing: "springGentle" },
-          { t: 5.4, value: -38 },
-          { t: 6.1, value: 0, easing: "springGentle" }
-        ],
-        motionBlur: 0.45,
-        width: 704,
-        height: 590,
-        radius: 18,
-        css: PR_CSS,
-        html: buildPrHtml(false),
-        shadow: { color: "rgba(15, 23, 42, 0.09)", blur: 32, offsetY: 14 },
-        opacity: springTo(0.2, 0, 1, { duration: 0.35 })
-      },
-      {
-        id: "pr-left-merged",
-        type: "html",
-        from: 7.7,
-        to: 11.5,
-        x: 56,
-        y: 78,
-        width: 704,
-        height: 590,
-        radius: 18,
-        css: PR_CSS,
-        html: buildPrHtml(true),
-        shadow: { color: "rgba(15, 23, 42, 0.09)", blur: 32, offsetY: 14 }
-      },
-      // Inline AI Review Comment Card floating in 2.5D foreground depth above the diff
-      {
-        id: "ai-comment",
-        type: "html",
-        from: 3.25,
-        to: 11.5,
-        x: 108,
-        y: springTo(3.25, 488, 466, { easing: "springSnappy" }),
-        z: [
-          { t: 3.25, value: 65 },
-          { t: 3.65, value: 115, easing: "springSnappy" },
-          { t: 5.4, value: 115 },
-          { t: 6.2, value: 24, easing: "springGentle" }
-        ],
-        rotateX: [
-          { t: 3.25, value: 6 },
-          { t: 3.65, value: 0, easing: "springSnappy" }
-        ],
-        motionBlur: 0.55,
-        width: 604,
-        height: 108,
-        radius: 14,
-        css: REVIEW_COMMENT_CSS,
-        html: REVIEW_COMMENT_HTML,
-        shadow: { color: "rgba(0, 0, 0, 0.28)", blur: 32, offsetY: 14 },
-        opacity: springTo(3.25, 0, 1, { duration: 0.3 })
-      },
-      // RIGHT COLUMN: Nested group container (dark KPI bench + checks card)
-      {
-        id: "right-column-group",
-        type: "group",
-        from: 0.34,
-        x: 780,
-        y: springTo(0.34, 118, 78, { easing: "springSnappy" }),
-        motionBlur: 0.45,
-        opacity: springTo(0.34, 0, 1, { duration: 0.35 }),
-        children: [
-          {
-            id: "bench-html",
-            type: "html",
-            width: 444,
-            height: 282,
-            radius: 18,
-            css: BENCH_CARD_CSS,
-            html: BENCH_CARD_HTML,
-            shadow: { color: "rgba(15, 23, 42, 0.16)", blur: 30, offsetY: 14 }
-          },
-          // Live Canvas rolling counters positioned cleanly inside the 2 top cells of the HTML dark bench!
-          {
-            id: "bench-fps-counter",
-            type: "counter",
-            from: 0.6,
-            x: 34,
-            y: 128,
-            value: [
-              { t: 0.7, value: 0 },
-              { t: 2, value: 182, easing: "easeOutExpo" }
-            ],
-            suffix: " fps",
-            fontSize: 26,
-            fontWeight: 800,
-            color: "#FFD23F",
-            letterSpacing: -1
-          },
-          {
-            id: "bench-time-counter",
-            type: "counter",
-            from: 0.7,
-            x: 242,
-            y: 128,
-            value: [
-              { t: 0.8, value: 24 },
-              { t: 2.1, value: 3.6, easing: "easeOutExpo" }
-            ],
-            suffix: " s",
-            decimals: 1,
-            fontSize: 26,
-            fontWeight: 800,
-            color: "#FFFFFF",
-            letterSpacing: -1
-          },
-          // Bottom Checks + Approve & Merge card
-          {
-            id: "checks-open",
-            type: "html",
-            from: 0.44,
-            to: 7.75,
-            y: 302,
-            width: 444,
-            height: 288,
-            radius: 18,
-            css: CHECKS_CSS,
-            html: buildChecksHtml(false),
-            shadow: { color: "rgba(15, 23, 42, 0.08)", blur: 26, offsetY: 12 }
-          },
-          {
-            id: "checks-merged",
-            type: "html",
-            from: 7.7,
-            to: 11.5,
-            y: 302,
-            width: 444,
-            height: 288,
-            radius: 18,
-            css: CHECKS_CSS,
-            html: buildChecksHtml(true),
-            shadow: { color: "rgba(15, 23, 42, 0.08)", blur: 26, offsetY: 12 }
-          }
-        ]
-      },
-      // Crisp HDR emissive check/merge confirmation badge glowing right on approval
-      {
-        id: "merge-confirmed-badge",
-        type: "badge",
-        from: 7.72,
-        to: 11.5,
-        x: 992,
-        y: springTo(7.72, 412, 394, { easing: "springSnappy" }),
-        z: 45,
-        emissive: 0.72,
-        motionBlur: 0.45,
-        text: "Merged \xB7 51/51 Checks",
-        fill: "#18181B",
-        color: "#FFFFFF",
-        stroke: "#7C3AED",
-        dotColor: "#22C55E",
-        fontSize: 12,
-        opacity: springTo(7.72, 0, 1, { duration: 0.25 })
-      },
-      // Organic macOS cursor sweeping in to click Approve & Merge
-      {
-        id: "pr-cursor",
-        type: "cursor",
-        from: 6.5,
-        to: 9.6,
-        size: 28,
-        fill: "#FFFFFF",
-        stroke: "#111113",
-        rippleColor: "#7C3AED",
-        waypoints: [
-          { t: 6.5, x: 760, y: 440 },
-          { t: 7.65, x: 1002, y: 618, click: true, arc: 0.18 },
-          { t: 9.2, x: 1060, y: 560, arc: 0.12 }
-        ],
-        opacity: [
-          { t: 6.5, value: 0 },
-          { t: 6.7, value: 1 },
-          { t: 9.2, value: 1 },
-          { t: 9.6, value: 0 }
-        ]
-      }
-    ]
-  };
-}
-
-// dist/demos/animePvTrailer.js
-var DEFAULT_ANIME_PV_ASSETS = {
-  "anime-awakening": "trailers/anime-awakening.jpg",
-  "anime-mecha": "trailers/anime-mecha.jpg",
-  "anime-underworld": "trailers/anime-underworld.jpg"
-};
-function createAnimePvTrailerScene(assetOverrides, preset = "manhwa") {
-  const assets = { ...DEFAULT_ANIME_PV_ASSETS, ...assetOverrides };
-  const auraSparks = [
-    {
-      id: "pv-aura-glow",
-      type: "light",
-      kind: "torch",
-      from: 1.35,
-      to: 5.2,
-      x: 640,
-      y: 340,
-      radius: 360,
-      intensity: 0.52,
-      color: "#38BDF8",
-      speed: 1.6,
-      seed: 51
-    },
-    {
-      id: "pv-aura-mist",
-      type: "particles",
-      preset: "smoke",
-      from: 1.35,
-      to: 5.2,
-      x: 640,
-      y: 650,
-      spreadX: 1120,
-      spreadY: 70,
-      count: 32,
-      speed: 45,
-      windX: -42,
-      size: 32,
-      color: "#111827",
-      seed: 52
-    },
-    {
-      id: "pv-aura-streaks",
-      type: "particles",
-      preset: "aura",
-      from: 1.35,
-      to: 5.2,
-      x: 640,
-      y: 590,
-      spreadX: 460,
-      spreadY: 160,
-      count: 92,
-      speed: 380,
-      size: 28,
-      color: "#38BDF8",
-      colorEnd: "#818CF8",
-      emissive: 1.45,
-      seed: 53
-    }
-  ];
-  const strikeSparks = [
-    {
-      id: "pv-strike-glow",
-      type: "light",
-      kind: "torch",
-      from: 7.45,
-      to: 9.3,
-      x: 720,
-      y: 360,
-      radius: 320,
-      intensity: 0.48,
-      color: "#FF6B35",
-      emissive: 1,
-      speed: 1.5,
-      seed: 55
-    },
-    {
-      id: "pv-strike-embers",
-      type: "particles",
-      preset: "embers",
-      from: 7.45,
-      to: 9.3,
-      x: 720,
-      y: 480,
-      spreadX: 1080,
-      spreadY: 220,
-      count: 88,
-      speed: 240,
-      windX: -120,
-      size: 4.2,
-      color: "#FFD23F",
-      colorEnd: "#FF5A36",
-      emissive: 1.5,
-      seed: 56
-    }
-  ];
-  return {
-    id: "anime-pv-trailer",
-    title: "Eclipse Protocol \u2014 Anime PV Trailer",
-    description: "13.5s high-impact Anime & Manhwa PV featuring HDR ACES Dual-Kawase bloom, Curl-FBM aura light leaks, 2.5D tilted title panels with rack-focus DoF, GPU speed wipes, and live 90s Cel / Manhwa / Underworld shaders.",
-    width: 1280,
-    height: 720,
-    fps: 60,
-    duration: 13.5,
-    background: "#050508",
-    shutterAngle: 185,
-    shader: {
-      preset,
-      hdr: true,
-      toneMap: "aces",
-      bloomThreshold: 0.8,
-      bloomRadius: 1.3
-    },
-    assets,
-    camera: [
-      // Beat intro (2.5D stark title cards with Curl-FBM aura backdrop)
-      { t: 0, x: 640, y: 360, zoom: 1, focusDistance: 60, aperture: 0.35 },
-      { t: 1.32, x: 640, y: 360, zoom: 1, focusDistance: 60, aperture: 0.35 },
-      // Act I: Explosive whip-zoom from Shadow Hunter's glowing cyan eyes -> full stance
-      { t: 1.36, x: 640, y: 215, zoom: 1.72, focusDistance: 0, aperture: 0, easing: "linear" },
-      { t: 2.15, x: 640, y: 356, zoom: 1.04, focusDistance: 0, aperture: 0, easing: "springSnappy" },
-      { t: 5.15, x: 640, y: 332, zoom: 1.15, focusDistance: 0, aperture: 0, easing: "easeInOutCubic" },
-      // Mid beat card
-      { t: 5.2, x: 640, y: 360, zoom: 1, focusDistance: 70, aperture: 0.38, easing: "linear" },
-      { t: 5.64, x: 640, y: 360, zoom: 1, focusDistance: 70, aperture: 0.38, easing: "linear" },
-      // Act IIa: 90s Mecha towering low-angle pan up against sunset sky
-      { t: 5.68, x: 640, y: 416, zoom: 1.18, focusDistance: 0, aperture: 0, easing: "linear" },
-      { t: 7.42, x: 640, y: 322, zoom: 1.04, focusDistance: 0, aperture: 0, easing: "easeOutCubic" },
-      // Act IIb: Underworld spear lunge impact pan
-      { t: 7.46, x: 560, y: 368, zoom: 1.24, focusDistance: 0, aperture: 0, easing: "linear" },
-      { t: 8.15, x: 665, y: 350, zoom: 1.06, focusDistance: 0, aperture: 0, easing: "springSnappy" },
-      { t: 9.3, x: 700, y: 344, zoom: 1.14, focusDistance: 0, aperture: 0, easing: "easeInOutCubic" },
-      // Act III: Theatrical PV Title Lockup pull-back with 2.5D focal-plane rack-focus
-      { t: 9.36, x: 640, y: 336, zoom: 1.18, focusBlur: 0.45, focusDistance: 0, aperture: 0.3, easing: "linear" },
-      { t: 10.4, x: 640, y: 354, zoom: 1.04, focusBlur: 0, focusDistance: 95, aperture: 0.62, easing: "easeOutCubic" },
-      { t: 13.5, x: 640, y: 360, zoom: 1, focusBlur: 0, focusDistance: 95, aperture: 0.52, easing: "easeOutCubic" }
-    ],
-    layers: [
-      // LEADING WEBGPU CURL-FBM + LIGHT-LEAK AURA BACKDROP (visible behind stark OVA beat cards)
-      {
-        id: "pv-curl-aura-bg",
-        type: "gradient",
-        kind: "shader",
-        width: 1280,
-        height: 720,
-        baseColor: "#050508",
-        blobBlend: "screen",
-        auroraNoise: 0.36,
-        auroraStyle: "curl",
-        auroraScale: 1.2,
-        auroraSpeed: 0.55,
-        lightLeakStreak: 0.68,
-        blobs: [
-          {
-            from: 0,
-            to: 1.4,
-            x: 260,
-            y: 340,
-            radiusX: 560,
-            radiusY: 220,
-            angle: -16,
-            color: "#EF4444",
-            opacity: 0.34,
-            emissive: 0.85,
-            driftX: 40,
-            speed: 0.9
-          },
-          {
-            from: 0,
-            to: 1.4,
-            x: 1020,
-            y: 390,
-            radiusX: 520,
-            radiusY: 240,
-            angle: 18,
-            color: "#38BDF8",
-            opacity: 0.36,
-            emissive: 1,
-            driftX: -36,
-            speed: 0.8
-          },
-          {
-            from: 5.15,
-            to: 5.7,
-            x: 640,
-            y: 360,
-            radiusX: 640,
-            radiusY: 240,
-            angle: -12,
-            color: "#EF4444",
-            opacity: 0.4,
-            emissive: 1.1,
-            speed: 1
-          }
-        ]
-      },
-      // OPENING BEAT 1 (0.0s..0.68s): Kinetic 2.5D OVA title flash with GPU motionBlur + HDR emissive
-      {
-        id: "beat-card-1",
-        type: "group",
-        from: 0,
-        to: 0.68,
-        x: [
-          { t: 0, value: -68 },
-          { t: 0.22, value: 0, easing: "easeOutExpo" }
-        ],
-        y: 0,
-        z: 60,
-        rotateY: [
-          { t: 0, value: -14 },
-          { t: 0.28, value: -2, easing: "easeOutCubic" }
-        ],
-        emissive: 1.05,
-        motionBlur: 0.78,
-        children: [
-          {
-            id: "b1-ep",
-            type: "text",
-            x: 132,
-            y: 258,
-            text: "EPISODE 01",
-            fontSize: 22,
-            fontWeight: 900,
-            letterSpacing: 6,
-            color: "#EF4444",
-            align: "left",
-            baseline: "middle"
-          },
-          {
-            id: "b1-main",
-            type: "text",
-            x: 130,
-            y: 342,
-            text: "THE GATE OPENS.",
-            fontSize: 78,
-            fontWeight: 900,
-            letterSpacing: 4,
-            color: "#FFFFFF",
-            align: "left",
-            baseline: "middle"
-          },
-          {
-            id: "b1-rule",
-            type: "rect",
-            x: 132,
-            y: 412,
-            width: 340,
-            height: 4,
-            fill: "#38BDF8"
-          }
-        ]
-      },
-      // OPENING BEAT 2 (0.68s..1.35s): Hard rhythmic cut with high-emissive kinetic punch
-      {
-        id: "beat-card-2",
-        type: "group",
-        from: 0.68,
-        to: 1.35,
-        x: 0,
-        y: 0,
-        z: [
-          { t: 0.68, value: 180 },
-          { t: 1.05, value: 60, easing: "easeOutExpo" }
-        ],
-        rotateY: [
-          { t: 0.68, value: 10 },
-          { t: 1.35, value: -2, easing: "easeOutCubic" }
-        ],
-        emissive: 1.25,
-        motionBlur: 0.8,
-        children: [
-          {
-            id: "b2-main",
-            type: "text",
-            x: 640,
-            y: 360,
-            text: "ARISE.",
-            fontSize: 108,
-            fontWeight: 900,
-            letterSpacing: 14,
-            color: "#FFFFFF",
-            align: "center",
-            baseline: "middle",
-            scale: [
-              { t: 0.68, value: 1.12 },
-              { t: 1.35, value: 1, easing: "easeOutCubic" }
-            ]
-          }
-        ]
-      },
-      // ACT I PLATE: Manhwa Shadow Hunter Awakening
-      {
-        id: "plate-awakening",
-        type: "media",
-        from: 1.35,
-        to: 5.2,
-        assetId: "anime-awakening",
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fit: "cover",
-        radius: 0
-      },
-      // Atmospheric Curl-FBM + lightLeakStreak cyan/violet aura wash over Act I
-      {
-        id: "pv-aura-leak",
-        type: "gradient",
-        kind: "shader",
-        from: 1.35,
-        to: 5.2,
-        width: 1280,
-        height: 720,
-        baseColor: "#000000",
-        blendMode: "screen",
-        auroraNoise: 0.36,
-        auroraStyle: "curl",
-        auroraScale: 1.15,
-        auroraSpeed: 0.55,
-        lightLeakStreak: 0.62,
-        emissive: 0.75,
-        opacity: 0.42,
-        blobs: [
-          {
-            x: 640,
-            y: 520,
-            radiusX: 560,
-            radiusY: 220,
-            angle: -8,
-            color: "#38BDF8",
-            opacity: 0.55,
-            emissive: 0.8
-          },
-          {
-            x: 240,
-            y: 260,
-            radiusX: 420,
-            radiusY: 200,
-            angle: 22,
-            color: "#6366F1",
-            opacity: 0.42,
-            emissive: 0.6
-          }
-        ]
-      },
-      ...auraSparks,
-      // Theatrical anime PV subtitle pill (Act I)
-      {
-        id: "pv-sub-group",
-        type: "group",
-        fixed: true,
-        from: 1.85,
-        to: 4.95,
-        x: 640,
-        y: 612,
-        opacity: [
-          { t: 1.85, value: 0 },
-          { t: 2.25, value: 1, easing: "easeOutCubic" },
-          { t: 4.65, value: 1 },
-          { t: 4.95, value: 0 }
-        ],
-        children: [
-          {
-            id: "pv-sub-bg",
-            type: "card",
-            x: -365,
-            y: -22,
-            width: 730,
-            height: 44,
-            radius: 8,
-            fill: "rgba(5, 6, 14, 0.78)"
-          },
-          {
-            id: "pv-sub-1",
-            type: "text",
-            x: 0,
-            y: 1,
-            text: "\u201CWhen the gate broke, only one shadow answered.\u201D",
-            fontSize: 23,
-            fontWeight: 800,
-            letterSpacing: 1,
-            color: "#F8FAFC",
-            align: "center",
-            baseline: "middle"
-          }
-        ]
-      },
-      // MID BEAT CARD (5.2s..5.66s) — 2.5D kinetic wipe over Curl-FBM crimson aura
-      {
-        id: "beat-card-3",
-        type: "group",
-        from: 5.2,
-        to: 5.66,
-        x: [
-          { t: 5.2, value: 90 },
-          { t: 5.38, value: 0, easing: "easeOutExpo" }
-        ],
-        y: 0,
-        z: 70,
-        rotateY: [
-          { t: 5.2, value: 12 },
-          { t: 5.45, value: 0, easing: "easeOutCubic" }
-        ],
-        emissive: 1.25,
-        motionBlur: 0.85,
-        children: [
-          {
-            id: "b3-main",
-            type: "text",
-            x: 640,
-            y: 350,
-            text: "PROTOCOL ZERO",
-            fontSize: 74,
-            fontWeight: 900,
-            letterSpacing: 10,
-            color: "#FFFFFF",
-            align: "center",
-            baseline: "middle"
-          },
-          {
-            id: "b3-sub",
-            type: "text",
-            x: 640,
-            y: 416,
-            text: "UNIT-01 DEPLOYED \xB7 18:42 JST",
-            fontSize: 16,
-            fontWeight: 800,
-            letterSpacing: 5,
-            color: "#EF4444",
-            align: "center",
-            baseline: "middle"
-          }
-        ]
-      },
-      // ACT IIa PLATE: 1995 Sunset Mecha Cel Frame
-      {
-        id: "plate-mecha",
-        type: "media",
-        from: 5.66,
-        to: 7.46,
-        assetId: "anime-mecha",
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fit: "cover",
-        radius: 0
-      },
-      // Technical OVA HUD stamp in top-left during Mecha reveal
-      {
-        id: "mecha-hud",
-        type: "text",
-        fixed: true,
-        from: 5.8,
-        to: 7.4,
-        x: 78,
-        y: 94,
-        text: "SECTOR 07 // SUNSET DEPLOYMENT",
-        fontSize: 14,
-        fontWeight: 800,
-        fontFamily: "mono",
-        letterSpacing: 3,
-        color: "#FFE4B5",
-        align: "left",
-        baseline: "middle"
-      },
-      // ACT IIb PLATE: Underworld Graphic Ink Warrior Strike
-      {
-        id: "plate-underworld",
-        type: "media",
-        from: 7.46,
-        to: 9.35,
-        assetId: "anime-underworld",
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fit: "cover",
-        radius: 0
-      },
-      // Molten vermilion Curl-FBM + lightLeakStreak energy wash over Underworld Strike
-      {
-        id: "pv-strike-leak",
-        type: "gradient",
-        kind: "shader",
-        from: 7.46,
-        to: 9.35,
-        width: 1280,
-        height: 720,
-        baseColor: "#000000",
-        blendMode: "screen",
-        auroraNoise: 0.4,
-        auroraStyle: "curl",
-        auroraScale: 1.25,
-        auroraSpeed: 0.65,
-        lightLeakStreak: 0.7,
-        emissive: 0.95,
-        opacity: 0.36,
-        blobs: [
-          {
-            x: 820,
-            y: 340,
-            radiusX: 520,
-            radiusY: 220,
-            angle: -20,
-            color: "#FF5A36",
-            opacity: 0.56,
-            emissive: 0.9
-          },
-          {
-            x: 420,
-            y: 520,
-            radiusX: 460,
-            radiusY: 180,
-            angle: 14,
-            color: "#FFD23F",
-            opacity: 0.42,
-            emissive: 0.75
-          }
-        ]
-      },
-      ...strikeSparks,
-      // Dynamic HDR emissive anime impact speed-line diagonal accents with GPU velocity motionBlur
-      {
-        id: "speed-line-1",
-        type: "path",
-        from: 7.46,
-        to: 7.95,
-        d: "M 1180 140 L 220 510",
-        stroke: "#FFF7C4",
-        strokeWidth: 5,
-        emissive: 2.4,
-        motionBlur: 0.9,
-        draw: [
-          { t: 7.46, value: 0 },
-          { t: 7.72, value: 1, easing: "easeOutExpo" }
-        ],
-        opacity: [
-          { t: 7.46, value: 0.95 },
-          { t: 7.95, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      {
-        id: "speed-line-2",
-        type: "path",
-        from: 7.52,
-        to: 8,
-        d: "M 1220 220 L 300 570",
-        stroke: "#38BDF8",
-        strokeWidth: 3.5,
-        emissive: 1.9,
-        motionBlur: 0.85,
-        draw: [
-          { t: 7.52, value: 0 },
-          { t: 7.78, value: 1, easing: "easeOutExpo" }
-        ],
-        opacity: [
-          { t: 7.52, value: 0.85 },
-          { t: 8, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      // ACT III FINALE: Dimmed Shadow Hunter Backdrop + 2.5D Tilted Theatrical PV Lockup
-      {
-        id: "plate-finale",
-        type: "media",
-        from: 9.35,
-        to: 13.5,
-        assetId: "anime-awakening",
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fit: "cover",
-        radius: 0
-      },
-      {
-        id: "pv-scrim",
-        type: "rect",
-        from: 9.35,
-        to: 13.5,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "rgba(5, 6, 14, 0.70)"
-      },
-      {
-        id: "pv-lockup",
-        type: "group",
-        from: 9.55,
-        to: 13.5,
-        x: 640,
-        y: 356,
-        z: [
-          { t: 9.55, value: 195 },
-          { t: 10.45, value: 95, easing: "easeOutCubic" }
-        ],
-        rotateX: [
-          { t: 9.55, value: 6 },
-          { t: 10.45, value: 0, easing: "easeOutCubic" }
-        ],
-        rotateY: [
-          { t: 9.55, value: -14 },
-          { t: 10.6, value: 3, easing: "easeOutCubic" },
-          { t: 13.5, value: -3, easing: "easeInOutCubic" }
-        ],
-        emissive: 0.75,
-        motionBlur: 0.55,
-        opacity: [
-          { t: 9.55, value: 0 },
-          { t: 10.15, value: 1, easing: "easeOutCubic" },
-          { t: 13.5, value: 1 }
-        ],
-        children: [
-          {
-            id: "pv-lockup-plate",
-            type: "card",
-            x: -430,
-            y: -102,
-            width: 860,
-            height: 242,
-            radius: 14,
-            fill: "rgba(5, 6, 14, 0.72)"
-          },
-          {
-            id: "pv-kicker",
-            type: "text",
-            x: 0,
-            y: -66,
-            text: "ORIGINAL ANIMATION PV",
-            fontSize: 17,
-            fontWeight: 800,
-            letterSpacing: 5.5,
-            color: "#7DD3FC",
-            align: "center",
-            baseline: "middle"
-          },
-          {
-            id: "pv-title",
-            type: "text",
-            from: 9.55,
-            x: 0,
-            y: -8,
-            text: "ECLIPSE PROTOCOL",
-            fontSize: 66,
-            fontWeight: 900,
-            letterSpacing: 8,
-            color: "#FFFFFF",
-            align: "center",
-            baseline: "middle",
-            blur: [
-              { t: 9.55, value: 16 },
-              { t: 10.25, value: 0, easing: "easeOutCubic" }
-            ]
-          },
-          {
-            id: "pv-rule",
-            type: "rect",
-            x: -190,
-            y: 36,
-            width: 380,
-            height: 3,
-            fill: "#38BDF8",
-            scaleX: [
-              { t: 9.9, value: 0 },
-              { t: 10.6, value: 1, easing: "easeOutExpo" }
-            ]
-          },
-          {
-            id: "pv-date",
-            type: "text",
-            x: 0,
-            y: 74,
-            text: "FALL 2026 \xB7 STREAMING WORLDWIDE",
-            fontSize: 20,
-            fontWeight: 800,
-            letterSpacing: 4,
-            color: "#FFD23F",
-            align: "center",
-            baseline: "middle",
-            opacity: [
-              { t: 10.25, value: 0 },
-              { t: 10.75, value: 1, easing: "easeOutCubic" }
-            ]
-          },
-          {
-            id: "pv-engine",
-            type: "text",
-            x: 0,
-            y: 112,
-            text: "COMPOSITED LIVE IN WEBGPU \xB7 90S CEL / MANHWA / INK",
-            fontSize: 14,
-            fontWeight: 800,
-            letterSpacing: 2.8,
-            color: "#CBD5E1",
-            align: "center",
-            baseline: "middle",
-            opacity: [
-              { t: 10.55, value: 0 },
-              { t: 11.05, value: 0.95, easing: "easeOutCubic" }
-            ]
-          }
-        ]
-      },
-      // IMPACT FLASH CUTS
-      {
-        id: "pv-flash-1",
-        type: "rect",
-        fixed: true,
-        from: 1.32,
-        to: 1.58,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#BAE6FD",
-        opacity: [
-          { t: 1.32, value: 0 },
-          { t: 1.37, value: 0.85 },
-          { t: 1.58, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      {
-        id: "pv-flash-2",
-        type: "rect",
-        fixed: true,
-        from: 7.42,
-        to: 7.72,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#FEF3C7",
-        opacity: [
-          { t: 7.42, value: 0 },
-          { t: 7.47, value: 0.9 },
-          { t: 7.72, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      {
-        id: "pv-flash-3",
-        type: "rect",
-        fixed: true,
-        from: 9.28,
-        to: 9.65,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#E0F2FE",
-        opacity: [
-          { t: 9.28, value: 0 },
-          { t: 9.36, value: 0.75 },
-          { t: 9.65, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      // CINEMATIC 2.39:1 LETTERBOX BARS
-      {
-        id: "pv-bar-top",
-        type: "rect",
-        fixed: true,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 54,
-        fill: "#050508"
-      },
-      {
-        id: "pv-bar-bottom",
-        type: "rect",
-        fixed: true,
-        x: 0,
-        y: 666,
-        width: 1280,
-        height: 54,
-        fill: "#050508"
-      }
-    ]
-  };
-}
-
-// dist/demos/bentoMetrics.js
-function createBentoMetricsScene() {
-  return {
-    id: "bento-metrics",
-    title: "Architecture & Live Telemetry",
-    description: "Light-mode Apple Bento grid with HDR AgX accent glow, 2.5D Z-elevation rack-focus, 90\xB0 orthogonal path pulses, and GPU motion blur.",
-    width: 1280,
-    height: 720,
-    fps: 60,
-    duration: 10,
-    background: "#F5F5F7",
-    shutterAngle: 180,
-    shader: {
-      preset: "studio",
-      hdr: true,
-      toneMap: "agx",
-      bloom: 0.16,
-      bloomThreshold: 0.96,
-      bloomRadius: 1.1
-    },
-    camera: [
-      { t: 0, x: 640, y: 360, zoom: 1.08, focusDistance: 0, aperture: 0 },
-      { t: 1.1, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" },
-      { t: 4.9, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0 },
-      // Zoom into the WebGPU center node (z=75) + gentle focal-plane DoF
-      { t: 5.55, x: 640, y: 245, zoom: 1.56, focusDistance: 75, aperture: 0.52, easing: "spring" },
-      { t: 6.95, x: 640, y: 245, zoom: 1.56, focusDistance: 75, aperture: 0.52 },
-      // Pan down to elevated dark telemetry anchor card (z=70)
-      { t: 7.6, x: 380, y: 525, zoom: 1.38, focusDistance: 70, aperture: 0.48, easing: "spring" },
-      { t: 8.5, x: 380, y: 525, zoom: 1.38, focusDistance: 70, aperture: 0.48 },
-      // Return to crisp flat Bento overview
-      { t: 9.15, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" }
-    ],
-    layers: [
-      {
-        id: "grid-lines",
-        type: "grid",
-        z: -95,
-        spacing: 40,
-        color: "#EBEBF0",
-        variant: "lines",
-        lineWidth: 1
-      },
-      // Header
-      {
-        id: "hdr-title",
-        type: "text",
-        from: 0.08,
-        x: 68,
-        y: 44,
-        motionBlur: 0.4,
-        text: "Zero-copy browser render pipeline",
-        fontSize: 32,
-        fontWeight: 800,
-        color: "#18181B",
-        letterSpacing: -1,
-        stagger: "word",
-        staggerDelay: 0.06
-      },
-      {
-        id: "hdr-badge",
-        type: "badge",
-        from: 0.35,
-        x: 1020,
-        y: 48,
-        emissive: 0.35,
-        motionBlur: 0.4,
-        text: "60 / 120 Hz Locked",
-        fill: "#18181B",
-        color: "#FFFFFF",
-        dotColor: "#FFD23F",
-        opacity: springTo(0.35, 0, 1, { duration: 0.4 })
-      },
-      // Top row container card
-      {
-        id: "arch-frame",
-        type: "card",
-        from: 0.45,
-        x: 68,
-        y: springTo(0.45, 134, 108, { easing: "springSnappy" }),
-        motionBlur: 0.48,
-        width: 1144,
-        height: 248,
-        radius: 22,
-        fill: "#FFFFFF",
-        stroke: "#E4E4E7",
-        shadow: { color: "rgba(15, 23, 42, 0.06)", blur: 26, offsetY: 10 },
-        opacity: springTo(0.45, 0, 1, { duration: 0.35 })
-      },
-      // Orthogonal 90° SmoothStep connectors with HDR emissive pulses between the 3 pipeline stages
-      {
-        id: "edge-1",
-        type: "path",
-        from: 1.15,
-        points: [
-          [388, 232],
-          [432, 232],
-          [432, 232],
-          [480, 232]
-        ],
-        cornerRadius: 10,
-        stroke: "#27272A",
-        strokeWidth: 2.5,
-        arrowEnd: true,
-        emissive: 0.78,
-        draw: [
-          { t: 1.15, value: 0 },
-          { t: 1.75, value: 1, easing: "easeOutCubic" }
-        ],
-        pulse: [
-          { t: 1.9, value: 0 },
-          { t: 3.1, value: 1, easing: "linear" },
-          { t: 3.11, value: 0 },
-          { t: 4.3, value: 1, easing: "linear" },
-          { t: 4.31, value: 0 },
-          { t: 5.5, value: 1, easing: "linear" },
-          { t: 5.51, value: 0 },
-          { t: 6.7, value: 1, easing: "linear" },
-          { t: 6.71, value: 0 },
-          { t: 8.5, value: 1, easing: "linear" }
-        ],
-        pulseColor: "#D3336A",
-        pulseRadius: 5
-      },
-      {
-        id: "edge-2",
-        type: "path",
-        from: 1.45,
-        points: [
-          [798, 232],
-          [844, 232],
-          [844, 232],
-          [892, 232]
-        ],
-        cornerRadius: 10,
-        stroke: "#27272A",
-        strokeWidth: 2.5,
-        arrowEnd: true,
-        emissive: 0.72,
-        draw: [
-          { t: 1.45, value: 0 },
-          { t: 2.05, value: 1, easing: "easeOutCubic" }
-        ],
-        pulse: [
-          { t: 2.2, value: 0 },
-          { t: 3.4, value: 1, easing: "linear" },
-          { t: 3.41, value: 0 },
-          { t: 4.6, value: 1, easing: "linear" },
-          { t: 4.61, value: 0 },
-          { t: 5.8, value: 1, easing: "linear" },
-          { t: 5.81, value: 0 },
-          { t: 7, value: 1, easing: "linear" },
-          { t: 7.01, value: 0 },
-          { t: 8.8, value: 1, easing: "linear" }
-        ],
-        pulseColor: "#17754A",
-        pulseRadius: 5
-      },
-      // Stage 1: Scene JSON / Take
-      {
-        id: "node-1",
-        type: "card",
-        from: 0.72,
-        x: 112,
-        y: springTo(0.72, 186, 162, { easing: "springSnappy" }),
-        motionBlur: 0.48,
-        width: 276,
-        height: 140,
-        radius: 16,
-        fill: "#F5F5F7",
-        stroke: "#E4E4E7",
-        opacity: springTo(0.72, 0, 1, { duration: 0.3 })
-      },
-      {
-        id: "node-1-tag",
-        type: "badge",
-        from: 0.85,
-        x: 134,
-        y: 184,
-        text: "01 \xB7 SCENE SPEC",
-        fill: "#FFFFFF",
-        color: "#52525B",
-        stroke: "#E4E4E7",
-        fontSize: 11
-      },
-      {
-        id: "node-1-t",
-        type: "text",
-        from: 0.9,
-        x: 134,
-        y: 222,
-        text: "Declarative Timeline",
-        fontSize: 20,
-        fontWeight: 700,
-        color: "#18181B"
-      },
-      {
-        id: "node-1-s",
-        type: "text",
-        from: 0.95,
-        x: 134,
-        y: 252,
-        text: "Keyframes \xB7 springs \xB7 events.json",
-        fontSize: 13,
-        fontWeight: 500,
-        color: "#71717A"
-      },
-      // Stage 2 (Center Anchor): 2.5D Elevating WebGPU HDR Compositor Card
-      {
-        id: "node-2-group",
-        type: "group",
-        from: 0.92,
-        x: 482,
-        y: springTo(0.92, 186, 162, { easing: "springSnappy" }),
-        z: [
-          { t: 4.9, value: 0 },
-          { t: 5.55, value: 75, easing: "spring" },
-          { t: 6.95, value: 75 },
-          { t: 7.55, value: 0, easing: "springGentle" }
-        ],
-        motionBlur: 0.48,
-        opacity: springTo(0.92, 0, 1, { duration: 0.3 }),
-        children: [
-          {
-            id: "node-2",
-            type: "card",
-            x: 0,
-            y: 0,
-            width: 316,
-            height: 140,
-            radius: 16,
-            fill: "#18181B",
-            shadow: { color: "rgba(15, 23, 42, 0.22)", blur: 28, offsetY: 12 }
-          },
-          {
-            id: "node-2-tag",
-            type: "badge",
-            from: 1.05,
-            x: 22,
-            y: 22,
-            text: "02 \xB7 WEBGPU WGSL",
-            fill: "#27272A",
-            color: "#FFD23F",
-            dotColor: "#FFD23F",
-            fontSize: 11
-          },
-          {
-            id: "node-2-t",
-            type: "text",
-            from: 1.1,
-            x: 22,
-            y: 60,
-            text: "HDR Optics & Motion Blur",
-            fontSize: 19.5,
-            fontWeight: 700,
-            color: "#FFFFFF"
-          },
-          {
-            id: "node-2-s",
-            type: "text",
-            from: 1.15,
-            x: 22,
-            y: 90,
-            text: "Dual-Kawase bloom \xB7 AgX \xB7 2.5D DoF",
-            fontSize: 13,
-            fontWeight: 500,
-            color: "#A1A1AA"
-          }
-        ]
-      },
-      // Stage 3: Hardware MP4 Output
-      {
-        id: "node-3",
-        type: "card",
-        from: 1.12,
-        x: 894,
-        y: springTo(1.12, 186, 162, { easing: "springSnappy" }),
-        motionBlur: 0.48,
-        width: 276,
-        height: 140,
-        radius: 16,
-        fill: "#F5F5F7",
-        stroke: "#E4E4E7",
-        opacity: springTo(1.12, 0, 1, { duration: 0.3 })
-      },
-      {
-        id: "node-3-tag",
-        type: "badge",
-        from: 1.25,
-        x: 916,
-        y: 184,
-        text: "03 \xB7 WEBCODECS",
-        fill: "#ECFDF5",
-        color: "#17754A",
-        dotColor: "#17754A",
-        fontSize: 11
-      },
-      {
-        id: "node-3-t",
-        type: "text",
-        from: 1.3,
-        x: 916,
-        y: 222,
-        text: "Hardware H.264 MP4",
-        fontSize: 20,
-        fontWeight: 700,
-        color: "#18181B"
-      },
-      {
-        id: "node-3-s",
-        type: "text",
-        from: 1.35,
-        x: 916,
-        y: 252,
-        text: "Faststart muxing \xB7 X-ready",
-        fontSize: 13,
-        fontWeight: 500,
-        color: "#71717A"
-      },
-      // Floating 2.5D callout appearing during zoom into Stage 2
-      {
-        id: "zoom-callout",
-        type: "callout",
-        from: 5.5,
-        to: 7.2,
-        x: 525,
-        y: 96,
-        z: 92,
-        motionBlur: 0.45,
-        text: "Zero jitter at 120 Hz",
-        subtext: "Shutter velocity derived analytically from camera(t)",
-        fill: "#18181B",
-        color: "#FFFFFF",
-        subColor: "#A1A1AA",
-        accent: "#FFD23F",
-        pointer: "bottom",
-        opacity: [
-          { t: 5.5, value: 0 },
-          { t: 5.75, value: 1, easing: "springSnappy" },
-          { t: 6.9, value: 1 },
-          { t: 7.2, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      // Bottom-left 2.5D Dark Anchor Telemetry Card
-      {
-        id: "metric-dark-group",
-        type: "group",
-        from: 1.4,
-        x: 68,
-        y: springTo(1.4, 416, 376, { easing: "springSnappy" }),
-        z: [
-          { t: 7.05, value: 0 },
-          { t: 7.6, value: 70, easing: "spring" },
-          { t: 8.5, value: 70 },
-          { t: 9.15, value: 0, easing: "springGentle" }
-        ],
-        motionBlur: 0.48,
-        opacity: springTo(1.4, 0, 1, { duration: 0.35 }),
-        children: [
-          {
-            id: "metric-dark",
-            type: "card",
-            x: 0,
-            y: 0,
-            width: 562,
-            height: 288,
-            radius: 22,
-            fill: "#18181B",
-            shadow: { color: "rgba(15, 23, 42, 0.16)", blur: 32, offsetY: 14 }
-          },
-          {
-            id: "metric-dark-lbl",
-            type: "text",
-            from: 1.55,
-            x: 34,
-            y: 30,
-            text: "EFFECTIVE ENCODE THROUGHPUT",
-            fontSize: 12,
-            fontWeight: 700,
-            fontFamily: "mono",
-            color: "#A1A1AA",
-            letterSpacing: 1.1
-          },
-          {
-            id: "metric-dark-num",
-            type: "counter",
-            from: 1.6,
-            x: 32,
-            y: 56,
-            value: [
-              { t: 1.65, value: 0 },
-              { t: 3.1, value: 384, easing: "easeOutExpo" }
-            ],
-            suffix: " fps",
-            fontSize: 74,
-            fontWeight: 800,
-            color: "#FFFFFF",
-            letterSpacing: -3
-          }
-        ]
-      },
-      // Luminous HDR #FFD23F sparkline aligned in Z with the Dark Anchor Card
-      {
-        id: "metric-dark-spark",
-        type: "sparkline",
-        from: 1.9,
-        x: 102,
-        y: 530,
-        z: [
-          { t: 7.05, value: 0 },
-          { t: 7.6, value: 70, easing: "spring" },
-          { t: 8.5, value: 70 },
-          { t: 9.15, value: 0, easing: "springGentle" }
-        ],
-        emissive: 0.88,
-        width: 494,
-        height: 104,
-        values: [140, 210, 290, 340, 365, 378, 392, 388, 405, 398, 412, 384],
-        stroke: "#FFD23F",
-        strokeWidth: 3.2,
-        fillTop: "rgba(255, 210, 63, 0.22)",
-        fillBottom: "rgba(255, 210, 63, 0)",
-        gridLines: 2,
-        gridColor: "#27272A",
-        draw: [
-          { t: 1.95, value: 0 },
-          { t: 3.6, value: 1, easing: "easeOutCubic" }
-        ]
-      },
-      // Bottom-right White Frame Budget Card
-      {
-        id: "metric-light",
-        type: "card",
-        from: 1.52,
-        x: 650,
-        y: springTo(1.52, 416, 376, { easing: "springSnappy" }),
-        motionBlur: 0.48,
-        width: 562,
-        height: 288,
-        radius: 22,
-        fill: "#FFFFFF",
-        stroke: "#E4E4E7",
-        shadow: { color: "rgba(15, 23, 42, 0.06)", blur: 24, offsetY: 10 },
-        opacity: springTo(1.52, 0, 1, { duration: 0.35 })
-      },
-      {
-        id: "metric-light-lbl",
-        type: "text",
-        from: 1.65,
-        x: 684,
-        y: 406,
-        text: "FRAME TIME BUDGET (120 HZ = 8.3 MS)",
-        fontSize: 12,
-        fontWeight: 700,
-        fontFamily: "mono",
-        color: "#71717A",
-        letterSpacing: 1
-      },
-      {
-        id: "metric-light-num",
-        type: "counter",
-        from: 1.7,
-        x: 682,
-        y: 432,
-        value: [
-          { t: 1.75, value: 16.4 },
-          { t: 3.2, value: 2.1, easing: "easeOutExpo" }
-        ],
-        suffix: " ms",
-        decimals: 1,
-        fontSize: 74,
-        fontWeight: 800,
-        color: "#18181B",
-        letterSpacing: -3
-      },
-      {
-        id: "metric-light-bars",
-        type: "barChart",
-        from: 2.1,
-        x: 684,
-        y: 526,
-        width: 494,
-        height: 120,
-        barHeight: 12,
-        gap: 18,
-        stagger: 0.12,
-        labelColor: "#52525B",
-        trackColor: "#F1F1F4",
-        bars: [
-          { label: "Canvas 2D vector pass", value: 1.2, max: 8.3, color: "#2563EB", valueLabel: "1.2 ms" },
-          { label: "WebGPU motion blur + H.264", value: 0.9, max: 8.3, color: "#17754A", valueLabel: "0.9 ms" }
-        ]
-      }
-    ]
-  };
-}
-
-// dist/demos/codeToMotion.js
-function createCodeToMotionScene() {
-  const codeLines = [
-    "{",
-    '  "fps": 60,',
-    '  "shutterAngle": 180,',
-    '  "camera": [',
-    '    { "t": 3.4, "zoom": 1.32, "easing": "spring" }',
-    "  ],",
-    '  "layers": [',
-    '    { "type": "card", "fill": "#18181B" },',
-    '    { "type": "sparkline", "draw": [0, 1] },',
-    '    { "type": "cursor", "click": "Deploy" },',
-    '    { "type": "badge", "text": "Live \xB7 0.9s" }',
-    "  ]",
-    "}"
-  ];
-  return {
-    id: "code-to-motion",
-    title: "Code \u2192 Motion Sync",
-    description: "Split-screen 2.5D explainer shifting focal-plane depth from declarative code to live rendered output with HDR pulses and GPU motion blur.",
-    width: 1280,
-    height: 720,
-    fps: 60,
-    duration: 10.5,
-    background: "#F5F5F7",
-    shutterAngle: 180,
-    shader: {
-      preset: "studio",
-      hdr: true,
-      toneMap: "agx",
-      bloom: 0.16,
-      bloomThreshold: 0.96,
-      bloomRadius: 1.1
-    },
-    camera: [
-      { t: 0, x: 640, y: 360, zoom: 1, focusDistance: 45, aperture: 0.42 },
-      { t: 3.35, x: 640, y: 360, zoom: 1, focusDistance: 45, aperture: 0.42 },
-      // Rack-focus smoothly from left code editor (z=45 -> -45) to right live rendered preview (z=-35 -> 65)
-      { t: 4, x: 760, y: 375, zoom: 1.18, focusDistance: 65, aperture: 0.56, easing: "springGentle" },
-      { t: 7.8, x: 760, y: 375, zoom: 1.18, focusDistance: 65, aperture: 0.56 },
-      { t: 8.5, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" }
-    ],
-    layers: [
-      {
-        id: "dots",
-        type: "grid",
-        z: -95,
-        spacing: 28,
-        color: "#E2E2E8",
-        variant: "dots",
-        dotRadius: 1.15
-      },
-      // Top header
-      {
-        id: "title",
-        type: "text",
-        from: 0.05,
-        x: 64,
-        y: 44,
-        motionBlur: 0.4,
-        text: "12 lines of JSON. Studio-grade video.",
-        fontSize: 30,
-        fontWeight: 800,
-        color: "#18181B",
-        letterSpacing: -0.9,
-        stagger: "word",
-        staggerDelay: 0.05
-      },
-      {
-        id: "top-pill",
-        type: "badge",
-        from: 0.3,
-        x: 1034,
-        y: 46,
-        motionBlur: 0.35,
-        text: "Agent-First DSL",
-        fill: "#FFFFFF",
-        color: "#2B1A10",
-        stroke: "#E4E4E7",
-        dotColor: "#D3336A"
-      },
-      // LEFT: 2.5D Dark Code Editor Card (tack-sharp at start, recedes gently as live preview takes focus)
-      {
-        id: "code-editor",
-        type: "code",
-        from: 0.2,
-        x: 64,
-        y: springTo(0.2, 146, 114, { easing: "springSnappy" }),
-        z: [
-          { t: 0.2, value: 45 },
-          { t: 3.35, value: 45 },
-          { t: 4, value: -45, easing: "springGentle" },
-          { t: 7.8, value: -45 },
-          { t: 8.5, value: 0, easing: "springGentle" }
-        ],
-        rotateY: [
-          { t: 0.2, value: 3.5 },
-          { t: 3.35, value: 3.5 },
-          { t: 4, value: 5.5, easing: "springGentle" },
-          { t: 7.8, value: 5.5 },
-          { t: 8.5, value: 0, easing: "springGentle" }
-        ],
-        motionBlur: 0.48,
-        width: 548,
-        height: 540,
-        title: "scene.json",
-        theme: "dark",
-        fontSize: 15,
-        radius: 20,
-        lines: codeLines,
-        shadow: { color: "rgba(15, 23, 42, 0.18)", blur: 36, offsetY: 16 },
-        visibleChars: [
-          { t: 0.3, value: 0 },
-          { t: 2.4, value: 420, easing: "easeOutCubic" }
-        ],
-        highlightLine: [
-          { t: 2.5, value: 8 },
-          { t: 3.35, value: 5, easing: "springSnappy" },
-          { t: 4.9, value: 9, easing: "springSnappy" },
-          { t: 6.4, value: 10, easing: "springSnappy" },
-          { t: 7.6, value: 11, easing: "springSnappy" }
-        ]
-      },
-      // Luminous HDR orthogonal connector from code card to preview card
-      {
-        id: "bridge",
-        type: "path",
-        from: 1.9,
-        points: [
-          [612, 384],
-          [668, 384]
-        ],
-        stroke: "#D3336A",
-        strokeWidth: 3,
-        arrowEnd: true,
-        emissive: 0.85,
-        draw: [
-          { t: 1.9, value: 0 },
-          { t: 2.4, value: 1, easing: "easeOutCubic" }
-        ],
-        pulse: [
-          { t: 2.6, value: 0 },
-          { t: 3.4, value: 1 },
-          { t: 4.9, value: 0 },
-          { t: 5.7, value: 1 },
-          { t: 6.5, value: 0 },
-          { t: 7.3, value: 1 }
-        ],
-        pulseColor: "#D3336A"
-      },
-      // RIGHT: 2.5D Live Stage Preview Group (pops into crisp focal plane at t=3.35..7.8s)
-      {
-        id: "stage-preview-group",
-        type: "group",
-        from: 0.35,
-        x: 668,
-        y: springTo(0.35, 146, 114, { easing: "springSnappy" }),
-        z: [
-          { t: 0.35, value: -35 },
-          { t: 3.35, value: -35 },
-          { t: 4, value: 65, easing: "springGentle" },
-          { t: 7.8, value: 65 },
-          { t: 8.5, value: 0, easing: "springGentle" }
-        ],
-        rotateY: [
-          { t: 0.35, value: -4 },
-          { t: 3.35, value: -4 },
-          { t: 4, value: -3.2, easing: "springGentle" },
-          { t: 7.8, value: -3.2 },
-          { t: 8.5, value: 0, easing: "springGentle" }
-        ],
-        motionBlur: 0.48,
-        children: [
-          {
-            id: "stage-shell",
-            type: "card",
-            x: 0,
-            y: 0,
-            width: 548,
-            height: 540,
-            radius: 20,
-            fill: "#FFFFFF",
-            stroke: "#E4E4E7",
-            shadow: { color: "rgba(15, 23, 42, 0.08)", blur: 32, offsetY: 14 }
-          },
-          {
-            id: "stage-hdr",
-            type: "text",
-            from: 0.55,
-            x: 32,
-            y: 28,
-            text: "LIVE OUTPUT \xB7 60 FPS",
-            fontSize: 12,
-            fontWeight: 700,
-            fontFamily: "mono",
-            color: "#71717A",
-            letterSpacing: 1
-          },
-          // Responds to line 8: { "type": "card", "fill": "#18181B" }
-          {
-            id: "demo-card",
-            type: "card",
-            from: 2.5,
-            x: 32,
-            y: springTo(2.5, 110, 70, { easing: "springSnappy" }),
-            width: 484,
-            height: 294,
-            radius: 18,
-            fill: "#18181B",
-            shadow: { color: "rgba(15, 23, 42, 0.16)", blur: 24, offsetY: 10 },
-            opacity: springTo(2.5, 0, 1, { duration: 0.3 })
-          },
-          {
-            id: "demo-card-title",
-            type: "text",
-            from: 2.65,
-            x: 62,
-            y: 98,
-            text: "Production Deployment",
-            fontSize: 22,
-            fontWeight: 700,
-            color: "#FFFFFF"
-          },
-          {
-            id: "demo-card-sub",
-            type: "text",
-            from: 2.75,
-            x: 62,
-            y: 128,
-            text: "motion.bebou.app \xB7 edge worker",
-            fontSize: 13,
-            fontWeight: 500,
-            fontFamily: "mono",
-            color: "#A1A1AA"
-          },
-          // Responds to line 9: sparkline
-          {
-            id: "demo-spark",
-            type: "sparkline",
-            from: 4.9,
-            x: 62,
-            y: 178,
-            width: 424,
-            height: 146,
-            values: [12, 18, 26, 24, 38, 49, 54, 68, 74, 89, 96, 118],
-            stroke: "#FFD23F",
-            strokeWidth: 3.5,
-            fillTop: "rgba(255, 210, 63, 0.24)",
-            fillBottom: "rgba(255, 210, 63, 0)",
-            gridLines: 3,
-            gridColor: "#27272A",
-            draw: [
-              { t: 4.95, value: 0 },
-              { t: 6.1, value: 1, easing: "easeOutCubic" }
-            ]
-          },
-          // Deploy button inside stage
-          {
-            id: "deploy-btn",
-            type: "card",
-            from: 2.7,
-            x: 32,
-            y: 398,
-            width: 190,
-            height: 50,
-            radius: 14,
-            fill: "#FFD23F",
-            scale: [
-              { t: 7.08, value: 1 },
-              { t: 7.16, value: 0.94, easing: "easeOutCubic" },
-              { t: 7.34, value: 1, easing: "springSnappy" }
-            ]
-          },
-          {
-            id: "deploy-btn-txt",
-            type: "text",
-            from: 2.7,
-            x: 127,
-            y: 414,
-            text: "Deploy",
-            fontSize: 16,
-            fontWeight: 700,
-            color: "#2B1A10",
-            align: "center"
-          },
-          // Responds to line 11: badge pops after click
-          {
-            id: "live-badge",
-            type: "badge",
-            from: 7.22,
-            x: 244,
-            y: 407,
-            text: "Live \xB7 0.9s",
-            fill: "#ECFDF5",
-            color: "#17754A",
-            stroke: "#A7F3D0",
-            dotColor: "#17754A",
-            fontSize: 14,
-            opacity: springTo(7.22, 0, 1, { duration: 0.35 }),
-            scale: springTo(7.22, 0.85, 1, { easing: "springBouncy" })
-          },
-          // Keyboard shortcut footer
-          {
-            id: "run-keys",
-            type: "keycap",
-            from: 2.8,
-            x: 32,
-            y: 476,
-            keys: ["\u2318", "\u21B5"],
-            pressed: [
-              { t: 7.05, value: 0 },
-              { t: 7.14, value: 1 },
-              { t: 7.32, value: 0, easing: "springSnappy" }
-            ]
-          },
-          {
-            id: "run-hint",
-            type: "text",
-            from: 2.8,
-            x: 136,
-            y: 487,
-            text: "Export MP4 in 1.2s",
-            fontSize: 14,
-            fontWeight: 600,
-            color: "#71717A"
-          },
-          // Responds to line 10: synthetic cursor locked in 3D plane with Deploy button
-          {
-            id: "sync-cursor",
-            type: "cursor",
-            from: 6.35,
-            to: 9.8,
-            size: 26,
-            fill: "#FFFFFF",
-            stroke: "#18181B",
-            rippleColor: "#D3336A",
-            waypoints: [
-              { t: 6.35, x: 452, y: 196 },
-              { t: 7.1, x: 127, y: 424, click: true, arc: 0.1 },
-              { t: 8.6, x: 292, y: 424, arc: 0.05 }
-            ],
-            opacity: [
-              { t: 6.35, value: 0 },
-              { t: 6.55, value: 1 },
-              { t: 9.4, value: 1 },
-              { t: 9.8, value: 0 }
-            ]
-          }
-        ]
-      },
-      // Responds to line 5: 2.5D floating camera zoom callout with subtle HDR accent
-      {
-        id: "cam-callout",
-        type: "callout",
-        from: 3.55,
-        to: 5.05,
-        x: 842,
-        y: 112,
-        z: 95,
-        emissive: 0.35,
-        motionBlur: 0.45,
-        text: "Spring camera zoom (180\xB0 shutter)",
-        fill: "#18181B",
-        color: "#FFFFFF",
-        accent: "#FFD23F",
-        pointer: "bottom",
-        opacity: [
-          { t: 3.55, value: 0 },
-          { t: 3.8, value: 1, easing: "springSnappy" },
-          { t: 4.8, value: 1 },
-          { t: 5.05, value: 0 }
-        ]
-      }
-    ]
-  };
-}
-
-// dist/demos/diagramsTake.js
-function createDiagramsShowcaseScene(assets, drag) {
-  const contentX = 96;
-  const contentY = 108;
-  const sx = drag ? contentX + drag.startX : 645;
-  const sy = drag ? contentY + drag.startY : 365;
-  const ex = drag ? contentX + drag.endX : 745;
-  const ey = drag ? contentY + drag.endY : 310;
-  return {
-    id: "diagrams-showcase",
-    title: "Topo \u2014 App Showcase & Sketch Wipe",
-    description: "Hybrid capture + motion design in light-mode Apple Bento: HDR AgX optics, subtle 2.5D Z-depth zoom focus, glowing connector pulses, and Swiss \u2194 Sketch wipe.",
-    width: 1280,
-    height: 720,
-    fps: 60,
-    duration: 11,
-    background: "#F5F5F7",
-    shutterAngle: 180,
-    shader: {
-      preset: "studio",
-      hdr: true,
-      toneMap: "agx",
-      bloom: 0.16,
-      bloomThreshold: 0.96,
-      bloomRadius: 1.1
-    },
-    camera: [
-      { t: 0, x: 640, y: 360, zoom: 1.06, focusDistance: 0, aperture: 0 },
-      { t: 1, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" },
-      { t: 2.3, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0 },
-      // Zoom into active dragged architecture stage with subtle 2.5D focal-plane separation
-      { t: 3, x: sx, y: sy, zoom: 1.44, focusDistance: 12, aperture: 0.45, easing: "springGentle" },
-      { t: 5.2, x: ex, y: ey, zoom: 1.44, focusDistance: 12, aperture: 0.45, easing: "springGentle" },
-      // Pull back cleanly for Before/After Swiss ↔ Sketch wipe
-      { t: 6.1, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" },
-      { t: 11, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0 }
-    ],
-    layers: [
-      {
-        id: "stage-grid",
-        type: "grid",
-        z: -110,
-        spacing: 32,
-        color: "#E4E4E7",
-        variant: "dots",
-        dotRadius: 1.2
-      },
-      // Luminous HDR orthogonal signal-pulse connectors flanking the app viewport frame
-      {
-        id: "topo-signal-in",
-        type: "path",
-        from: 0.35,
-        to: 6.2,
-        points: [
-          [24, 362],
-          [94, 362]
-        ],
-        stroke: "#D4D4D8",
-        strokeWidth: 2.2,
-        arrowEnd: true,
-        emissive: 1,
-        draw: [
-          { t: 0.35, value: 0 },
-          { t: 0.9, value: 1, easing: "easeOutCubic" }
-        ],
-        pulse: [
-          { t: 0.95, value: 0 },
-          { t: 2.3, value: 1, easing: "linear" },
-          { t: 2.31, value: 0 },
-          { t: 3.9, value: 1, easing: "linear" },
-          { t: 3.91, value: 0 },
-          { t: 5.6, value: 1, easing: "linear" }
-        ],
-        pulseColor: "#D3336A",
-        pulseRadius: 4.5
-      },
-      {
-        id: "topo-signal-out",
-        type: "path",
-        from: 0.55,
-        to: 6.2,
-        points: [
-          [1186, 362],
-          [1256, 362]
-        ],
-        stroke: "#D4D4D8",
-        strokeWidth: 2.2,
-        arrowEnd: true,
-        emissive: 1,
-        draw: [
-          { t: 0.55, value: 0 },
-          { t: 1.1, value: 1, easing: "easeOutCubic" }
-        ],
-        pulse: [
-          { t: 1.25, value: 0 },
-          { t: 2.6, value: 1, easing: "linear" },
-          { t: 2.61, value: 0 },
-          { t: 4.2, value: 1, easing: "linear" },
-          { t: 4.21, value: 0 },
-          { t: 5.9, value: 1, easing: "linear" }
-        ],
-        pulseColor: "#17754A",
-        pulseRadius: 4.5
-      },
-      // Clean fixed top backdrop strip so zoomed window chrome never collides with header
-      {
-        id: "hdr-strip",
-        type: "rect",
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 64,
-        fill: "#F5F5F7",
-        fixed: true
-      },
-      // Clean title bar above framed app
-      {
-        id: "app-title",
-        type: "text",
-        from: 0.08,
-        x: 96,
-        y: 22,
-        text: "diagrams.bebou.app",
-        fontSize: 22,
-        fontWeight: 800,
-        color: "#18181B",
-        letterSpacing: -0.6,
-        fixed: true
-      },
-      {
-        id: "app-badge",
-        type: "badge",
-        from: 0.15,
-        x: 944,
-        y: 20,
-        text: "Rust/WASM \xB7 120 Hz Force Layout",
-        fill: "#FFFFFF",
-        color: "#2B1A10",
-        stroke: "#E4E4E7",
-        dotColor: "#D3336A",
-        fontSize: 12,
-        fixed: true
-      },
-      // Phase 1 (0.0s - 6.3s): Live deterministic capture of Topo settling + node drag
-      {
-        id: "topo-live",
-        type: "media",
-        from: 0,
-        to: 6.35,
-        assetId: "topo-drag",
-        x: 96,
-        y: 74,
-        z: 0,
-        rotateX: [
-          { t: 0, value: 3.5 },
-          { t: 0.9, value: 0, easing: "springGentle" }
-        ],
-        motionBlur: 0.4,
-        width: 1088,
-        height: 576,
-        radius: 18,
-        stroke: "#E4E4E7",
-        strokeWidth: 1.5,
-        chromeTitle: "diagrams.bebou.app \u2014 Swiss Clean \xB7 90\xB0 Obstacle Routing",
-        chromeTheme: "light",
-        fit: "cover",
-        shadow: { color: "rgba(15, 23, 42, 0.14)", blur: 42, offsetY: 20 },
-        opacity: [
-          { t: 0, value: 0 },
-          { t: 0.3, value: 1, easing: "easeOutCubic" },
-          { t: 6.1, value: 1 },
-          { t: 6.35, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      // Floating 2.5D callout during force settle
-      {
-        id: "callout-settle",
-        type: "callout",
-        from: 0.55,
-        to: 2.3,
-        x: 136,
-        y: 136,
-        z: 68,
-        motionBlur: 0.45,
-        text: "Obstacle-aware 90\xB0 edge routing",
-        subtext: "Zero node overlap \xB7 deterministic 1/120s steps",
-        fill: "#18181B",
-        color: "#FFFFFF",
-        subColor: "#A1A1AA",
-        accent: "#FFD23F",
-        pointer: "none",
-        opacity: [
-          { t: 0.55, value: 0 },
-          { t: 0.85, value: 1, easing: "springSnappy" },
-          { t: 2.05, value: 1 },
-          { t: 2.3, value: 0 }
-        ]
-      },
-      // Floating 2.5D callout during node drag zoom
-      {
-        id: "callout-drag",
-        type: "callout",
-        from: 3.1,
-        to: 5.7,
-        x: 820,
-        y: 230,
-        z: 64,
-        motionBlur: 0.45,
-        text: "Live drag & instant re-route",
-        subtext: "Captured cursor-less \xB7 styled in motion studio",
-        fill: "#18181B",
-        color: "#FFFFFF",
-        subColor: "#A1A1AA",
-        accent: "#D3336A",
-        pointer: "left",
-        opacity: [
-          { t: 3.1, value: 0 },
-          { t: 3.4, value: 1, easing: "springSnappy" },
-          { t: 5.4, value: 1 },
-          { t: 5.7, value: 0 }
-        ]
-      },
-      // Synthetic cursor synced pixel-for-pixel to the node drag beat (2.9s - 4.5s)
-      {
-        id: "topo-cursor",
-        type: "cursor",
-        from: 2.1,
-        to: 5.8,
-        size: 28,
-        fill: "#FFFFFF",
-        stroke: "#111113",
-        rippleColor: "#D3336A",
-        waypoints: [
-          { t: 2.1, x: Math.max(160, sx - 190), y: Math.min(620, sy + 130) },
-          { t: 2.9, x: sx, y: sy, click: true, arc: 0.2 },
-          { t: 4.5, x: ex, y: ey, drag: true, arc: 0.08 },
-          { t: 5.4, x: Math.min(1140, ex + 58), y: Math.max(120, ey - 32), arc: 0.16 }
-        ],
-        opacity: [
-          { t: 2.2, value: 0 },
-          { t: 2.45, value: 1 },
-          { t: 5.5, value: 1 },
-          { t: 5.8, value: 0 }
-        ]
-      },
-      // Phase 2 (6.15s - 11.0s): Crisp Before/After Wipe (Swiss Clean ↔ Hand-Drawn Sketch)
-      {
-        id: "topo-wipe",
-        type: "wipe",
-        from: 6.15,
-        to: 11,
-        beforeAssetId: "topo-swiss",
-        afterAssetId: "topo-sketch",
-        beforeLabel: "Swiss Clean",
-        afterLabel: "Sketch Mode",
-        x: 96,
-        y: 88,
-        z: [
-          { t: 6.15, value: -28 },
-          { t: 6.75, value: 0, easing: "springGentle" }
-        ],
-        rotateY: [
-          { t: 6.15, value: -2.8 },
-          { t: 6.85, value: 0, easing: "springGentle" }
-        ],
-        motionBlur: 0.4,
-        width: 1088,
-        height: 590,
-        radius: 18,
-        stroke: "#E4E4E7",
-        dividerColor: "#18181B",
-        shadow: { color: "rgba(15, 23, 42, 0.14)", blur: 42, offsetY: 20 },
-        split: [
-          { t: 6.25, value: 0.88 },
-          { t: 8.1, value: 0.14, easing: "easeInOutCubic" },
-          { t: 8.7, value: 0.14 },
-          { t: 9.85, value: 0.5, easing: "springGentle" }
-        ],
-        opacity: springTo(6.15, 0, 1, { duration: 0.35 })
-      },
-      // Keycap hint (`K` toggles Sketch Mode in Topo)
-      {
-        id: "sketch-keycap",
-        type: "keycap",
-        from: 6.45,
-        to: 8.9,
-        x: 122,
-        y: 616,
-        keys: ["K"],
-        pressed: [
-          { t: 6.75, value: 0 },
-          { t: 6.84, value: 1 },
-          { t: 7.02, value: 0, easing: "springSnappy" }
-        ],
-        fixed: true,
-        opacity: [
-          { t: 6.45, value: 0 },
-          { t: 6.7, value: 1 },
-          { t: 8.6, value: 1 },
-          { t: 8.9, value: 0 }
-        ]
-      },
-      {
-        id: "sketch-caption",
-        type: "callout",
-        from: 6.55,
-        to: 10.8,
-        x: 172,
-        y: 612,
-        text: "Seeded Sketch Mode \u2014 zero jitter at 120 fps",
-        fill: "#18181B",
-        color: "#FFFFFF",
-        accent: "#FFD23F",
-        fixed: true,
-        opacity: [
-          { t: 6.55, value: 0 },
-          { t: 6.85, value: 1, easing: "springSnappy" },
-          { t: 10.5, value: 1 },
-          { t: 10.8, value: 0 }
-        ]
-      }
-    ],
-    assets: assets ?? {}
-  };
-}
-
-// dist/demos/indieGameTrailer.js
-var DEFAULT_GAME_TRAILER_ASSETS = {
-  "game-cathedral": "trailers/game-cathedral.jpg",
-  "game-boss": "trailers/game-boss.jpg",
-  "game-citadel": "trailers/game-citadel.jpg"
-};
-function createIndieGameTrailerScene(assetOverrides, preset = "hd2d") {
-  const assets = { ...DEFAULT_GAME_TRAILER_ASSETS, ...assetOverrides };
-  const cathedralMotes = [
-    {
-      id: "cath-beam-1",
-      type: "light",
-      kind: "beam",
-      from: 0,
-      to: 4.65,
-      x: 690,
-      y: 88,
-      angle: 127,
-      sway: 10,
-      speed: 0.9,
-      radius: 340,
-      length: 760,
-      intensity: 0.46,
-      color: "#FFE6A0",
-      emissive: 0.9,
-      seed: 1
-    },
-    {
-      id: "cath-shadow",
-      type: "light",
-      kind: "shadow",
-      from: 0,
-      to: 4.65,
-      x: 640,
-      y: 370,
-      radius: 440,
-      sway: 350,
-      speed: 0.85,
-      intensity: 0.42,
-      seed: 2
-    },
-    {
-      id: "cath-torch-l",
-      type: "light",
-      kind: "torch",
-      from: 0,
-      to: 4.65,
-      x: 336,
-      y: 478,
-      radius: 215,
-      intensity: 0.6,
-      speed: 1.15,
-      seed: 1
-    },
-    {
-      id: "cath-torch-r",
-      type: "light",
-      kind: "torch",
-      from: 0,
-      to: 4.65,
-      x: 1106,
-      y: 484,
-      radius: 215,
-      intensity: 0.6,
-      speed: 1.05,
-      seed: 4
-    },
-    {
-      id: "cath-smoke-l",
-      type: "particles",
-      preset: "smoke",
-      from: 0,
-      to: 4.65,
-      x: 336,
-      y: 438,
-      spreadX: 30,
-      spreadY: 14,
-      count: 20,
-      speed: 62,
-      windX: 28,
-      size: 20,
-      color: "#2B222C",
-      seed: 11
-    },
-    {
-      id: "cath-smoke-r",
-      type: "particles",
-      preset: "smoke",
-      from: 0,
-      to: 4.65,
-      x: 1106,
-      y: 444,
-      spreadX: 30,
-      spreadY: 14,
-      count: 20,
-      speed: 62,
-      windX: -18,
-      size: 20,
-      color: "#2B222C",
-      seed: 12
-    },
-    {
-      id: "cath-fire-l",
-      type: "particles",
-      preset: "fire",
-      from: 0,
-      to: 4.65,
-      x: 336,
-      y: 474,
-      spreadX: 28,
-      spreadY: 10,
-      count: 34,
-      speed: 112,
-      windX: 10,
-      size: 11.5,
-      seed: 21
-    },
-    {
-      id: "cath-fire-ml",
-      type: "particles",
-      preset: "fire",
-      from: 0,
-      to: 4.65,
-      x: 508,
-      y: 468,
-      spreadX: 18,
-      spreadY: 7,
-      count: 18,
-      speed: 82,
-      windX: 6,
-      size: 7.5,
-      seed: 23
-    },
-    {
-      id: "cath-fire-mr",
-      type: "particles",
-      preset: "fire",
-      from: 0,
-      to: 4.65,
-      x: 992,
-      y: 472,
-      spreadX: 18,
-      spreadY: 7,
-      count: 18,
-      speed: 82,
-      windX: -6,
-      size: 7.5,
-      seed: 24
-    },
-    {
-      id: "cath-fire-r",
-      type: "particles",
-      preset: "fire",
-      from: 0,
-      to: 4.65,
-      x: 1106,
-      y: 480,
-      spreadX: 28,
-      spreadY: 10,
-      count: 34,
-      speed: 112,
-      windX: -10,
-      size: 11.5,
-      seed: 22
-    },
-    {
-      id: "cath-spores",
-      type: "particles",
-      preset: "spores",
-      from: 0,
-      to: 4.65,
-      x: 610,
-      y: 470,
-      spreadX: 980,
-      spreadY: 280,
-      count: 68,
-      speed: 44,
-      windX: 26,
-      size: 4.2,
-      color: "#FFF3C4",
-      colorEnd: "#FFD23F",
-      emissive: 1.25,
-      seed: 31
-    }
-  ];
-  const bossSparks = [
-    {
-      id: "boss-shadow",
-      type: "light",
-      kind: "shadow",
-      from: 4.6,
-      to: 9.4,
-      x: 640,
-      y: 260,
-      radius: 480,
-      sway: 340,
-      speed: 1.1,
-      intensity: 0.44,
-      seed: 5
-    },
-    {
-      id: "boss-lava-glow",
-      type: "light",
-      kind: "torch",
-      from: 4.6,
-      to: 9.4,
-      x: 650,
-      y: 590,
-      radius: 440,
-      intensity: 0.56,
-      color: "#FF5A1F",
-      emissive: 1,
-      speed: 1.3,
-      seed: 6
-    },
-    {
-      id: "boss-sword-glow",
-      type: "light",
-      kind: "torch",
-      from: 4.6,
-      to: 9.4,
-      x: 990,
-      y: 96,
-      radius: 260,
-      intensity: 0.58,
-      color: "#FF8C24",
-      emissive: 1.2,
-      speed: 1.45,
-      seed: 7
-    },
-    {
-      id: "boss-smoke",
-      type: "particles",
-      preset: "smoke",
-      from: 4.6,
-      to: 9.4,
-      x: 640,
-      y: 590,
-      spreadX: 960,
-      spreadY: 80,
-      count: 34,
-      speed: 78,
-      windX: 38,
-      size: 30,
-      color: "#1F1418",
-      seed: 41
-    },
-    {
-      id: "boss-fire-l",
-      type: "particles",
-      preset: "fire",
-      from: 4.6,
-      to: 9.4,
-      x: 68,
-      y: 215,
-      spreadX: 46,
-      spreadY: 16,
-      count: 34,
-      speed: 145,
-      windX: 16,
-      size: 16,
-      seed: 42
-    },
-    {
-      id: "boss-fire-r",
-      type: "particles",
-      preset: "fire",
-      from: 4.6,
-      to: 9.4,
-      x: 1212,
-      y: 214,
-      spreadX: 46,
-      spreadY: 16,
-      count: 34,
-      speed: 145,
-      windX: -16,
-      size: 16,
-      seed: 43
-    },
-    {
-      id: "boss-fire-sword",
-      type: "particles",
-      preset: "fire",
-      from: 4.6,
-      to: 9.4,
-      x: 1020,
-      y: 78,
-      spreadX: 180,
-      spreadY: 32,
-      count: 36,
-      speed: 130,
-      windX: -28,
-      size: 12,
-      seed: 44
-    },
-    {
-      id: "boss-embers",
-      type: "particles",
-      preset: "embers",
-      from: 4.6,
-      to: 9.4,
-      x: 640,
-      y: 620,
-      spreadX: 1180,
-      spreadY: 160,
-      count: 105,
-      speed: 195,
-      windX: 64,
-      size: 4,
-      color: "#FFD23F",
-      colorEnd: "#FF4D29",
-      emissive: 1.5,
-      seed: 45
-    }
-  ];
-  const citadelSpores = [
-    {
-      id: "citadel-aurora",
-      type: "light",
-      kind: "beam",
-      from: 9.35,
-      to: 14,
-      x: 520,
-      y: 40,
-      angle: 82,
-      sway: 14,
-      speed: 0.75,
-      radius: 420,
-      length: 560,
-      intensity: 0.3,
-      color: "#34D399",
-      emissive: 0.9,
-      seed: 8
-    },
-    {
-      id: "citadel-snow",
-      type: "particles",
-      preset: "snow",
-      from: 9.35,
-      to: 14,
-      x: 640,
-      y: 120,
-      spreadX: 1360,
-      spreadY: 360,
-      count: 92,
-      speed: 145,
-      windX: -95,
-      size: 3.4,
-      seed: 61
-    },
-    {
-      id: "citadel-arcane",
-      type: "particles",
-      preset: "spores",
-      from: 9.35,
-      to: 14,
-      x: 860,
-      y: 380,
-      spreadX: 520,
-      spreadY: 220,
-      count: 48,
-      speed: 52,
-      windX: 14,
-      size: 4.2,
-      color: "#A5F3FC",
-      colorEnd: "#C4B5FD",
-      emissive: 1.35,
-      seed: 62
-    }
-  ];
-  return {
-    id: "indie-game-trailer",
-    title: "Ashen Crown \u2014 Indie Game Trailer",
-    description: "14s Steam promo trailer combining HD-2D pixel-art plates, HDR ACES Dual-Kawase bloom, Curl-FBM ember light leaks, 2.5D tilted title lockups with focal-plane DoF, and live-switchable Game-GPU shaders.",
-    width: 1280,
-    height: 720,
-    fps: 60,
-    duration: 14,
-    background: "#08070C",
-    shutterAngle: 165,
-    shader: {
-      preset,
-      hdr: true,
-      toneMap: "aces",
-      bloomThreshold: 0.82,
-      bloomRadius: 1.25
-    },
-    assets,
-    camera: [
-      // Act I: Rack-focus push-in through the Gothic cathedral sunbeams onto 2.5D title card
-      { t: 0, x: 585, y: 378, zoom: 1.24, focusBlur: 0.72, focusX: 0.48, focusY: 0.64, focusDistance: 0, aperture: 0 },
-      { t: 1.5, x: 630, y: 362, zoom: 1.08, focusBlur: 0, focusX: 0.5, focusY: 0.62, focusDistance: 85, aperture: 0.48, easing: "easeOutCubic" },
-      { t: 4.45, x: 655, y: 350, zoom: 1.18, focusBlur: 0, focusX: 0.54, focusY: 0.56, focusDistance: 0, aperture: 0, easing: "easeInOutCubic" },
-      // Act II: Explosive impact cut + micro camera shake on Boss Clash (no 3D card tilt on full-bleed dark letterbox)
-      { t: 4.65, x: 654, y: 364, zoom: 1.24, focusX: 0.56, focusY: 0.54, focusDistance: 0, aperture: 0, easing: "easeOutExpo" },
-      { t: 5.05, x: 640, y: 360, zoom: 1.06, focusX: 0.54, focusY: 0.54, focusDistance: 0, aperture: 0, easing: "springSnappy" },
-      // Hit-stop jolt right as the warrior's blazing slash connects with the boss
-      { t: 5.85, x: 676, y: 348, zoom: 1.18, focusX: 0.6, focusY: 0.52, focusDistance: 0, aperture: 0, easing: "easeOutExpo" },
-      { t: 6.25, x: 646, y: 356, zoom: 1.1, focusX: 0.56, focusY: 0.52, focusDistance: 0, aperture: 0, easing: "springSnappy" },
-      { t: 9.25, x: 670, y: 346, zoom: 1.18, focusX: 0.58, focusY: 0.5, focusDistance: 0, aperture: 0, easing: "easeInOutCubic" },
-      // Act III: Majestic pull-back revealing the Floating Citadel & 2.5D focal-plane Steam Title Card
-      { t: 9.45, x: 700, y: 342, zoom: 1.18, focusBlur: 0.35, focusX: 0.64, focusY: 0.48, focusDistance: 0, aperture: 0.25, easing: "linear" },
-      { t: 10.6, x: 648, y: 356, zoom: 1.04, focusBlur: 0, focusX: 0.56, focusY: 0.52, focusDistance: 90, aperture: 0.56, easing: "easeOutCubic" },
-      { t: 14, x: 640, y: 360, zoom: 1, focusBlur: 0, focusX: 0.52, focusY: 0.54, focusDistance: 90, aperture: 0.48, easing: "easeOutCubic" }
-    ],
-    layers: [
-      // LEADING WEBGPU CURL-FBM EMBER & ARCANE BACKDROP (visible beneath plate fade-ins & cuts)
-      {
-        id: "game-curl-backdrop",
-        type: "gradient",
-        kind: "shader",
-        width: 1280,
-        height: 720,
-        baseColor: "#08070C",
-        blobBlend: "screen",
-        auroraNoise: 0.34,
-        auroraStyle: "curl",
-        auroraScale: 1.15,
-        auroraSpeed: 0.45,
-        lightLeakStreak: 0.58,
-        blobs: [
-          {
-            from: 0,
-            to: 9.5,
-            x: 640,
-            y: 520,
-            radiusX: 640,
-            radiusY: 280,
-            angle: -10,
-            color: "#FF5A1F",
-            opacity: 0.38,
-            emissive: 0.9,
-            driftX: 30,
-            speed: 0.7
-          },
-          {
-            from: 9.2,
-            to: 14,
-            x: 680,
-            y: 260,
-            radiusX: 600,
-            radiusY: 260,
-            angle: 12,
-            color: "#34D399",
-            opacity: 0.32,
-            emissive: 0.75,
-            driftX: -24,
-            speed: 0.5
-          }
-        ]
-      },
-      // ACT I PLATE: Gothic Cathedral Sanctuary
-      {
-        id: "plate-cathedral",
-        type: "media",
-        from: 0,
-        to: 4.7,
-        assetId: "game-cathedral",
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fit: "cover",
-        radius: 0,
-        opacity: [
-          { t: 0, value: 0 },
-          { t: 0.55, value: 1, easing: "easeOutCubic" },
-          { t: 4.5, value: 1 },
-          { t: 4.7, value: 0 }
-        ]
-      },
-      ...cathedralMotes,
-      // ACT II PLATE: Molten Obsidian Boss Arena
-      {
-        id: "plate-boss",
-        type: "media",
-        from: 4.6,
-        to: 9.45,
-        assetId: "game-boss",
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fit: "cover",
-        radius: 0,
-        opacity: [
-          { t: 4.6, value: 0 },
-          { t: 4.75, value: 1, easing: "easeOutCubic" },
-          { t: 9.25, value: 1 },
-          { t: 9.45, value: 0 }
-        ]
-      },
-      // Volumetric Curl-FBM fire/ember light-leak wash sweeping across the molten arena
-      {
-        id: "boss-ember-leak",
-        type: "gradient",
-        kind: "shader",
-        from: 4.6,
-        to: 9.45,
-        width: 1280,
-        height: 720,
-        baseColor: "#000000",
-        blendMode: "screen",
-        auroraNoise: 0.38,
-        auroraStyle: "curl",
-        auroraScale: 1.2,
-        auroraSpeed: 0.6,
-        lightLeakStreak: 0.65,
-        emissive: 0.85,
-        opacity: 0.38,
-        blobs: [
-          {
-            x: 960,
-            y: 160,
-            radiusX: 460,
-            radiusY: 200,
-            angle: -24,
-            color: "#FF8C24",
-            opacity: 0.52,
-            emissive: 0.9
-          },
-          {
-            x: 480,
-            y: 600,
-            radiusX: 560,
-            radiusY: 210,
-            angle: 10,
-            color: "#EF4444",
-            opacity: 0.45,
-            emissive: 0.75
-          }
-        ]
-      },
-      // Dynamic glowing crimson-gold crescent slash energy accent with HDR emissive + velocity blur
-      {
-        id: "boss-slash-arc",
-        type: "path",
-        from: 5.65,
-        to: 6.35,
-        d: "M 495 250 Q 775 215 805 445 Q 720 510 560 495",
-        stroke: "#FFF6B8",
-        strokeWidth: 7,
-        emissive: 2.2,
-        motionBlur: 0.85,
-        draw: [
-          { t: 5.65, value: 0 },
-          { t: 5.95, value: 1, easing: "easeOutExpo" }
-        ],
-        opacity: [
-          { t: 5.65, value: 0 },
-          { t: 5.82, value: 0.95 },
-          { t: 6.35, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      ...bossSparks,
-      // ACT III PLATE: Starlit Floating Citadel
-      {
-        id: "plate-citadel",
-        type: "media",
-        from: 9.35,
-        to: 14,
-        assetId: "game-citadel",
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fit: "cover",
-        radius: 0,
-        opacity: [
-          { t: 9.35, value: 0 },
-          { t: 9.65, value: 1, easing: "easeOutCubic" },
-          { t: 14, value: 1 }
-        ]
-      },
-      ...citadelSpores,
-      // Subtle atmospheric scrim during Act III title lockup for razor-crisp typography contrast
-      {
-        id: "finale-scrim",
-        type: "rect",
-        from: 9.8,
-        to: 14,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "rgba(6, 7, 15, 0.44)",
-        opacity: [
-          { t: 9.8, value: 0 },
-          { t: 10.6, value: 1, easing: "easeOutCubic" },
-          { t: 14, value: 1 }
-        ]
-      },
-      // ACT I TITLE OVERLAY (2.5D tilted card floating cleanly in focal-plane DoF)
-      {
-        id: "act1-caption",
-        type: "group",
-        from: 0.75,
-        to: 4.1,
-        x: 640,
-        y: 238,
-        z: [
-          { t: 0.75, value: 150 },
-          { t: 1.45, value: 85, easing: "easeOutCubic" }
-        ],
-        rotateY: [
-          { t: 0.75, value: -10 },
-          { t: 1.5, value: 2, easing: "easeOutCubic" },
-          { t: 4.1, value: -2, easing: "easeInOutCubic" }
-        ],
-        rotateX: [
-          { t: 0.75, value: 6 },
-          { t: 1.45, value: 0, easing: "easeOutCubic" }
-        ],
-        emissive: 0.45,
-        motionBlur: 0.45,
-        opacity: [
-          { t: 0.75, value: 0 },
-          { t: 1.35, value: 1, easing: "easeOutCubic" },
-          { t: 3.55, value: 1 },
-          { t: 4.05, value: 0, easing: "easeInOutCubic" }
-        ],
-        children: [
-          {
-            id: "act1-pill",
-            type: "card",
-            x: -360,
-            y: -46,
-            width: 720,
-            height: 92,
-            radius: 10,
-            fill: "rgba(8, 7, 14, 0.76)"
-          },
-          {
-            id: "act1-kicker",
-            type: "text",
-            x: 0,
-            y: -22,
-            text: "AN HD-2D DARK FANTASY ACTION RPG",
-            fontSize: 12.5,
-            fontFamily: "pixel",
-            letterSpacing: 0.8,
-            color: "#FFD23F",
-            align: "center",
-            baseline: "middle"
-          },
-          {
-            id: "act1-line",
-            type: "text",
-            from: 0.9,
-            x: 0,
-            y: 16,
-            text: "THE KINGDOM FELL TO ASH.",
-            fontSize: 25,
-            fontFamily: "pixel",
-            letterSpacing: 1,
-            color: "#FFF9EB",
-            align: "center",
-            baseline: "middle",
-            blur: [
-              { t: 0.9, value: 10 },
-              { t: 1.5, value: 0, easing: "easeOutCubic" }
-            ]
-          }
-        ]
-      },
-      // ACT II AUTHENTIC BOSS HEALTH BAR HUD + ACTION CALLOUT
-      {
-        id: "boss-hud",
-        type: "group",
-        fixed: true,
-        from: 4.85,
-        to: 9.25,
-        x: 640,
-        y: 598,
-        opacity: [
-          { t: 4.85, value: 0 },
-          { t: 5.2, value: 1, easing: "springSnappy" },
-          { t: 8.95, value: 1 },
-          { t: 9.25, value: 0 }
-        ],
-        children: [
-          {
-            id: "boss-name",
-            type: "text",
-            x: -310,
-            y: -24,
-            text: "SOLARIS, THE HOLLOW WARDEN",
-            fontSize: 12.5,
-            fontFamily: "pixel",
-            letterSpacing: 0.6,
-            color: "#FFF5DF",
-            align: "left",
-            baseline: "middle"
-          },
-          {
-            id: "boss-phase",
-            type: "text",
-            x: 310,
-            y: -24,
-            text: "PHASE II \xB7 EMBER REIGN",
-            fontSize: 10.5,
-            fontFamily: "pixel",
-            letterSpacing: 0.5,
-            color: "#FFD23F",
-            align: "right",
-            baseline: "middle"
-          },
-          // Dark obsidian HP bar trough
-          {
-            id: "boss-hp-bg",
-            type: "rect",
-            x: -310,
-            y: -6,
-            width: 620,
-            height: 16,
-            radius: 3,
-            fill: "rgba(12, 10, 18, 0.88)",
-            stroke: "#C8A45D",
-            strokeWidth: 1.5
-          },
-          // Delayed amber damage-drain trail
-          {
-            id: "boss-hp-trail",
-            type: "rect",
-            x: -308,
-            y: -4,
-            width: [
-              { t: 5, value: 520 },
-              { t: 6.25, value: 520 },
-              { t: 7.2, value: 318, easing: "easeOutCubic" },
-              { t: 9.2, value: 318 }
-            ],
-            height: 12,
-            radius: 2,
-            fill: "#FFD23F"
-          },
-          // Crimson main boss HP bar dropping immediately on sword slash impact
-          {
-            id: "boss-hp-fill",
-            type: "rect",
-            x: -308,
-            y: -4,
-            width: [
-              { t: 5, value: 520 },
-              { t: 5.88, value: 520 },
-              { t: 6.18, value: 318, easing: "easeOutExpo" },
-              { t: 9.2, value: 318 }
-            ],
-            height: 12,
-            radius: 2,
-            fill: "#D92648"
-          }
-        ]
-      },
-      {
-        id: "act2-banner",
-        type: "text",
-        fixed: true,
-        from: 5.2,
-        to: 8.8,
-        x: 640,
-        y: 108,
-        text: "FORGE YOUR BLADE \xB7 DEFY THE WARDENS",
-        fontSize: 17,
-        fontFamily: "pixel",
-        letterSpacing: 1,
-        color: "#FFF6E0",
-        align: "center",
-        baseline: "middle",
-        opacity: [
-          { t: 5.2, value: 0 },
-          { t: 5.55, value: 0.96, easing: "easeOutCubic" },
-          { t: 8.4, value: 0.96 },
-          { t: 8.8, value: 0 }
-        ]
-      },
-      // ACT III STEAM TITLE LOCKUP (2.5D tilted hero lockup with HDR ACES glow + focal-plane DoF)
-      {
-        id: "steam-lockup",
-        type: "group",
-        from: 10,
-        to: 14,
-        x: 640,
-        y: 344,
-        z: [
-          { t: 10, value: 180 },
-          { t: 10.85, value: 90, easing: "easeOutCubic" }
-        ],
-        rotateX: [
-          { t: 10, value: 7 },
-          { t: 10.85, value: 0, easing: "easeOutCubic" }
-        ],
-        rotateY: [
-          { t: 10, value: -11 },
-          { t: 11.1, value: 2.5, easing: "easeOutCubic" },
-          { t: 14, value: -2.5, easing: "easeInOutCubic" }
-        ],
-        emissive: 0.65,
-        motionBlur: 0.5,
-        opacity: [
-          { t: 10, value: 0 },
-          { t: 10.65, value: 1, easing: "easeOutCubic" },
-          { t: 14, value: 1 }
-        ],
-        children: [
-          {
-            id: "game-title",
-            type: "text",
-            from: 10,
-            x: 0,
-            y: -26,
-            text: "ASHEN CROWN",
-            fontSize: 54,
-            fontFamily: "pixel",
-            letterSpacing: 3,
-            color: "#FFF8E8",
-            align: "center",
-            baseline: "middle",
-            blur: [
-              { t: 10, value: 14 },
-              { t: 10.75, value: 0, easing: "easeOutCubic" }
-            ]
-          },
-          {
-            id: "title-rule",
-            type: "rect",
-            x: -190,
-            y: 24,
-            width: 380,
-            height: 3,
-            fill: "#FFD23F",
-            scaleX: [
-              { t: 10.35, value: 0 },
-              { t: 11.1, value: 1, easing: "easeOutExpo" }
-            ]
-          },
-          {
-            id: "steam-pill-bg",
-            type: "card",
-            x: -220,
-            y: 44,
-            width: 440,
-            height: 48,
-            radius: 10,
-            fill: "rgba(14, 13, 24, 0.90)",
-            stroke: "#FFD23F",
-            strokeWidth: 2,
-            opacity: [
-              { t: 10.7, value: 0 },
-              { t: 11.15, value: 1, easing: "springSnappy" }
-            ]
-          },
-          {
-            id: "steam-pill-txt",
-            type: "text",
-            x: 0,
-            y: 68,
-            text: "WISHLIST NOW ON STEAM",
-            fontSize: 14,
-            fontFamily: "pixel",
-            letterSpacing: 0.8,
-            color: "#FFD23F",
-            align: "center",
-            baseline: "middle",
-            opacity: [
-              { t: 10.7, value: 0 },
-              { t: 11.15, value: 1, easing: "springSnappy" }
-            ]
-          },
-          {
-            id: "steam-sub",
-            type: "text",
-            x: 0,
-            y: 118,
-            text: "COMING 2026 \xB7 PLAYABLE DEMO AVAILABLE",
-            fontSize: 11.5,
-            fontFamily: "pixel",
-            letterSpacing: 0.6,
-            color: "#CBD5E1",
-            align: "center",
-            baseline: "middle",
-            opacity: [
-              { t: 11, value: 0 },
-              { t: 11.5, value: 0.92, easing: "easeOutCubic" }
-            ]
-          }
-        ]
-      },
-      // IMPACT WHITE-GOLD FLASH ON CUTS (t = 4.62s and t = 9.40s)
-      {
-        id: "cut-flash-1",
-        type: "rect",
-        fixed: true,
-        from: 4.5,
-        to: 4.88,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#FFF4D6",
-        opacity: [
-          { t: 4.5, value: 0 },
-          { t: 4.63, value: 0.85, easing: "easeOutExpo" },
-          { t: 4.88, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      {
-        id: "cut-flash-2",
-        type: "rect",
-        fixed: true,
-        from: 9.25,
-        to: 9.7,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#E0F2FE",
-        opacity: [
-          { t: 9.25, value: 0 },
-          { t: 9.42, value: 0.65, easing: "easeOutExpo" },
-          { t: 9.7, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      // CINEMATIC 2.39:1 LETTERBOX BARS (fixed screen frame)
-      {
-        id: "letterbox-top",
-        type: "rect",
-        fixed: true,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 58,
-        fill: "#050508"
-      },
-      {
-        id: "letterbox-bottom",
-        type: "rect",
-        fixed: true,
-        x: 0,
-        y: 662,
-        width: 1280,
-        height: 58,
-        fill: "#050508"
-      }
-    ]
-  };
-}
-
-// dist/demos/flagshipReel.js
-var DEFAULT_FLAGSHIP_REEL_ASSETS = {
-  ...DEFAULT_GAME_TRAILER_ASSETS
-};
-function shaderTagPill(id, from, to, kicker, spec, accent) {
-  return {
-    id,
-    type: "group",
-    fixed: true,
-    from,
-    to,
-    x: 44,
-    y: 68,
-    opacity: [
-      { t: from, value: 0 },
-      { t: Math.min(to, from + 0.2), value: 1, easing: "easeOutCubic" },
-      { t: Math.max(from, to - 0.18), value: 1 },
-      { t: to, value: 0 }
-    ],
-    children: [
-      {
-        id: `${id}-bg`,
-        type: "card",
-        x: 0,
-        y: 0,
-        width: 500,
-        height: 42,
-        radius: 10,
-        fill: "rgba(10, 10, 16, 0.90)",
-        stroke: accent,
-        strokeWidth: 1.5
-      },
-      {
-        id: `${id}-dot`,
-        type: "circle",
-        x: 20,
-        y: 21,
-        radius: 5,
-        fill: accent
-      },
-      {
-        id: `${id}-kicker`,
-        type: "text",
-        x: 34,
-        y: 21,
-        text: kicker,
-        fontSize: 12.5,
-        fontWeight: 800,
-        fontFamily: "mono",
-        letterSpacing: 1.5,
-        color: accent,
-        align: "left",
-        baseline: "middle"
-      },
-      {
-        id: `${id}-spec`,
-        type: "text",
-        x: 144,
-        y: 21,
-        text: spec,
-        fontSize: 14,
-        fontWeight: 700,
-        fontFamily: "mono",
-        color: "#FFFFFF",
-        align: "left",
-        baseline: "middle"
-      }
-    ]
-  };
-}
-function createFlagshipReelScene(assetOverrides) {
-  const assets = { ...DEFAULT_FLAGSHIP_REEL_ASSETS, ...assetOverrides };
-  const htmlPreviewMarkup = `
-    <div class="card">
-      <div class="top">
-        <div class="brand">
-          <span class="dot"></span>
-          <span>Live HTML / CSS Layer</span>
-        </div>
-        <span class="pill">4K HiDPI Texture</span>
-      </div>
-      <div class="title">Ship interactive product UI right from TOML.</div>
-      <div class="sub">Real Flexbox, CSS Grid, crisp typography &amp; inline SVG \u2014 rasterized once onto WebGPU with zero React bundler.</div>
-      <div class="grid">
-        <div class="stat">
-          <div class="k">LAYOUT ENGINE</div>
-          <div class="v">CSS Grid</div>
-          <div class="d">Flexbox + border-radius</div>
-        </div>
-        <div class="stat dark">
-          <div class="k">SHADER PASS</div>
-          <div class="v gold">3D Cinema</div>
-          <div class="d">Hex bokeh + shadows</div>
-        </div>
-      </div>
-      <div class="rows">
-        <div class="r"><span>src/scene.toml</span><span class="ok">Parsed \xB7 0.4 ms</span></div>
-        <div class="r"><span>Inline HTML &amp; CSS</span><span class="ok">Cached \xB7 4K Retina</span></div>
-        <div class="r"><span>WebGPU Pipeline</span><span class="accent">Clean 120 Hz VSync</span></div>
-      </div>
-      <div class="foot">
-        <span class="meta">Zero video files \xB7 Deterministic</span>
-        <span class="cta">Export 4K MP4</span>
-      </div>
-    </div>
-  `;
-  const htmlPreviewCss = `
-    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif; }
-    body { margin: 0; background: transparent; }
-    .card {
-      width: 560px; height: 468px; background: #FFFFFF; border: 1px solid #E4E4E7;
-      border-radius: 20px; padding: 24px 26px; display: flex; flex-direction: column; gap: 15px;
-      color: #18181B;
-    }
-    .top { display: flex; align-items: center; justify-content: space-between; }
-    .brand { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; color: #52525B; }
-    .dot { width: 9px; height: 9px; border-radius: 99px; background: #17754A; display: inline-block; }
-    .pill {
-      font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; font-weight: 700;
-      padding: 4px 10px; border-radius: 99px; background: #F5F5F7; color: #18181B; border: 1px solid #E4E4E7;
-    }
-    .title { font-size: 23px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.18; color: #18181B; }
-    .sub { font-size: 13.5px; line-height: 1.45; color: #71717A; margin-top: -6px; }
-    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-    .stat {
-      background: #F5F5F7; border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 3px;
-    }
-    .stat.dark { background: #1D1D1F; color: #FFFFFF; }
-    .k { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; font-weight: 700; letter-spacing: 0.08em; color: #71717A; }
-    .stat.dark .k { color: #A1A1AA; }
-    .v { font-size: 22px; font-weight: 800; letter-spacing: -0.03em; }
-    .v.gold { color: #FFD23F; }
-    .d { font-size: 12px; color: #71717A; }
-    .stat.dark .d { color: #D4D4D8; }
-    .rows { display: flex; flex-direction: column; border: 1px solid #E4E4E7; border-radius: 12px; overflow: hidden; }
-    .r {
-      display: flex; justify-content: space-between; align-items: center; padding: 9px 13px;
-      font-size: 12.5px; font-weight: 600; border-bottom: 1px solid #E4E4E7; background: #FFFFFF;
-    }
-    .r:last-child { border-bottom: 0; }
-    .ok { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11.5px; color: #17754A; font-weight: 700; }
-    .accent { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11.5px; color: #C42C61; font-weight: 700; }
-    .foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; }
-    .meta { font-size: 12px; color: #71717A; font-weight: 500; }
-    .cta {
-      background: #FFD23F; color: #2B1A10; font-size: 12.5px; font-weight: 800;
-      padding: 8px 16px; border-radius: 10px;
-    }
-  `;
-  const prDiffMarkup = `
-    <div class="pr">
-      <div class="pr-bar">
-        <div class="pr-left">
-          <span class="dots"><i></i><i></i><i></i></span>
-          <span class="pr-id">PR #42</span>
-          <span class="pr-title">feat(webgpu): native 4K HUD + combinable shader stack</span>
-        </div>
-        <span class="pr-stats"><b class="add">+148</b> <b class="del">\u221224</b></span>
-      </div>
-      <div class="file-hdr">
-        <span>src/webgpu.ts \u2014 WGSL fragment shader</span>
-        <span class="chip">Single-pass 4K</span>
-      </div>
-      <div class="diff">
-        <div class="ln"><span>758</span><code>@group(0) @binding(1) var srcTex: texture_2d&lt;f32&gt;;</code></div>
-        <div class="ln add"><span>759</span><code>+ @group(0) @binding(3) var hudTex: texture_2d&lt;f32&gt;;</code></div>
-        <div class="ln"><span>1420</span><code>  outColor = clamp(outColor + vec3&lt;f32&gt;(filmNoise), 0.0, 1.0);</code></div>
-        <div class="ln del"><span>1421</span><code>- return vec4&lt;f32&gt;(outColor, 1.0); // HUD blurred by shader</code></div>
-        <div class="ln add"><span>1422</span><code>+ let hud = textureSampleLevel(hudTex, samp, in.uv, 0.0);</code></div>
-        <div class="ln add"><span>1423</span><code>+ outColor = outColor * (1.0 - hud.a) + hud.rgb;</code></div>
-        <div class="ln add"><span>1424</span><code>+ return vec4&lt;f32&gt;(outColor, 1.0); // Razor-sharp 4K HUD</code></div>
-      </div>
-      <div class="agent-box">
-        <div class="agent-top">
-          <span class="agent-badge">AI REVIEW \xB7 APPROVED</span>
-          <span class="agent-ms">Inspected 9-tile contact sheet in 214 ms</span>
-        </div>
-        <div class="agent-msg">
-          Premultiplied alpha compositing eliminates text haloing and keeps 4K HUD text tack-sharp over HD-2D &amp; CRT worlds.
-        </div>
-      </div>
-    </div>
-  `;
-  const prDiffCss = `
-    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif; }
-    body { margin: 0; background: transparent; }
-    .pr {
-      width: 744px; height: 472px; background: #FFFFFF; border: 1px solid #E4E4E7;
-      border-radius: 18px; overflow: hidden; display: flex; flex-direction: column; color: #18181B;
-    }
-    .pr-bar {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 13px 18px; background: #F5F5F7; border-bottom: 1px solid #E4E4E7;
-    }
-    .pr-left { display: flex; align-items: center; gap: 10px; }
-    .dots { display: inline-flex; gap: 5px; }
-    .dots i { width: 9px; height: 9px; border-radius: 99px; background: #D4D4D8; display: inline-block; }
-    .pr-id {
-      font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11.5px; font-weight: 800;
-      background: #18181B; color: #FFD23F; padding: 3px 8px; border-radius: 6px;
-    }
-    .pr-title { font-size: 14px; font-weight: 700; color: #18181B; }
-    .pr-stats { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; display: flex; gap: 8px; }
-    .add { color: #17754A; }
-    .del { color: #B8263D; }
-    .file-hdr {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 9px 18px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px;
-      color: #52525B; border-bottom: 1px solid #E4E4E7; background: #FAFAFA;
-    }
-    .chip { background: #F5F5F7; border: 1px solid #E4E4E7; border-radius: 99px; padding: 2px 9px; font-weight: 700; color: #18181B; font-size: 11px; }
-    .diff { display: flex; flex-direction: column; padding: 10px 0; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; line-height: 1.75; }
-    .ln { display: flex; gap: 14px; padding: 1px 18px; color: #3F3F46; }
-    .ln span { width: 34px; text-align: right; color: #A1A1AA; user-select: none; }
-    .ln.add { background: rgba(23, 117, 74, 0.09); color: #14532D; font-weight: 600; }
-    .ln.del { background: rgba(184, 38, 61, 0.08); color: #881337; }
-    .agent-box {
-      margin: auto 18px 16px; padding: 14px 16px; border-radius: 12px;
-      background: #1D1D1F; color: #FFFFFF; display: flex; flex-direction: column; gap: 6px;
-    }
-    .agent-top { display: flex; align-items: center; justify-content: space-between; }
-    .agent-badge {
-      font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; font-weight: 800;
-      letter-spacing: 0.06em; color: #FFD23F;
-    }
-    .agent-ms { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: #5CCB93; font-weight: 700; }
-    .agent-msg { font-size: 13px; line-height: 1.45; color: #E4E4E7; }
-  `;
-  const audioStemMarkup = `
-    <div class="board">
-      <div class="top">
-        <div class="brand">
-          <span class="dot"></span>
-          <span>GPU WGSL Compute \xB7 20 ms</span>
-        </div>
-        <span class="pill">Zero Pre-Recorded Audio</span>
-      </div>
-      <div class="title">Export SFX separately to layer music later.</div>
-      <div class="tracks">
-        <div class="trk">
-          <div class="trk-h">
-            <span class="trk-name">TRACK 1 \xB7 video.mp4</span>
-            <span class="trk-meta">4K \xB7 60 fps \xB7 Silent or Muxed</span>
-          </div>
-          <div class="clips">
-            <span class="c c1">Code</span>
-            <span class="c c2">PR Diff</span>
-            <span class="c c3">HD-2D + CRT</span>
-            <span class="c c4">Bento</span>
-            <span class="c c5">Audio</span>
-          </div>
-        </div>
-        <div class="trk dark">
-          <div class="trk-h">
-            <span class="trk-name gold">TRACK 2 \xB7 sfx.wav (Procedural Stem)</span>
-            <span class="trk-meta light">48 kHz Stereo \xB7 GPU / WASM</span>
-          </div>
-          <div class="wave">
-            <i style="height:26%"></i><i style="height:68%"></i><i style="height:42%"></i><i style="height:88%"></i>
-            <i style="height:34%"></i><i style="height:56%"></i><i style="height:28%"></i><i style="height:76%"></i>
-            <i style="height:95%"></i><i style="height:52%"></i><i style="height:30%"></i><i style="height:64%"></i>
-            <i style="height:82%"></i><i style="height:44%"></i><i style="height:24%"></i><i style="height:70%"></i>
-            <i style="height:92%"></i><i style="height:60%"></i><i style="height:38%"></i><i style="height:84%"></i>
-            <i style="height:48%"></i><i style="height:66%"></i><i style="height:32%"></i><i style="height:54%"></i>
-          </div>
-          <div class="tags">
-            <span>MECH KEYS</span>
-            <span>CLICKS</span>
-            <span>SHADERS</span>
-            <span>PARTICLES</span>
-            <span>3D MOTION</span>
-          </div>
-        </div>
-        <div class="trk dashed">
-          <div class="trk-h">
-            <span class="trk-name muted">TRACK 3 \xB7 music.wav (Optional External)</span>
-            <span class="trk-meta">No music baked in</span>
-          </div>
-          <div class="slot">Drop your own score in FFmpeg or any DAW \u2014 clean -3 dBFS foley headroom</div>
-        </div>
-      </div>
-      <div class="modes">
-        <div class="m"><b>MP4 + SFX</b><code>--audio</code></div>
-        <div class="m"><b>Silent MP4</b><code>--no-audio</code></div>
-        <div class="m primary"><b>SFX Stem WAV</b><code>--audio-out sfx.wav</code></div>
-      </div>
-    </div>
-  `;
-  const audioStemCss = `
-    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif; }
-    body { margin: 0; background: transparent; }
-    .board {
-      width: 592px; height: 486px; background: #FFFFFF; border: 1px solid #E4E4E7;
-      border-radius: 20px; padding: 22px 24px; display: flex; flex-direction: column; gap: 14px;
-      color: #18181B;
-    }
-    .top { display: flex; align-items: center; justify-content: space-between; }
-    .brand { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 700; color: #52525B; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
-    .dot { width: 9px; height: 9px; border-radius: 99px; background: #17754A; display: inline-block; }
-    .pill {
-      font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; font-weight: 700;
-      padding: 4px 10px; border-radius: 99px; background: #F5F5F7; color: #18181B; border: 1px solid #E4E4E7;
-    }
-    .title { font-size: 22px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.18; color: #18181B; }
-    .tracks { display: flex; flex-direction: column; gap: 10px; }
-    .trk {
-      background: #F5F5F7; border: 1px solid #E4E4E7; border-radius: 14px; padding: 11px 14px;
-      display: flex; flex-direction: column; gap: 8px;
-    }
-    .trk.dark { background: #1D1D1F; border-color: #27272A; color: #FFFFFF; }
-    .trk.dashed { background: #FAFAFC; border: 1.5px dashed #D4D4D8; }
-    .trk-h { display: flex; align-items: center; justify-content: space-between; }
-    .trk-name { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; font-weight: 800; letter-spacing: 0.05em; color: #18181B; }
-    .trk-name.gold { color: #FFD23F; }
-    .trk-name.muted { color: #52525B; }
-    .trk-meta { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10.5px; font-weight: 600; color: #71717A; }
-    .trk-meta.light { color: #A1A1AA; }
-    .clips { display: grid; grid-template-columns: 1fr 1fr 1.4fr 1fr 1.1fr; gap: 6px; }
-    .c {
-      text-align: center; font-size: 11px; font-weight: 700; padding: 6px 4px; border-radius: 7px;
-      background: #FFFFFF; border: 1px solid #E4E4E7; color: #18181B;
-    }
-    .c5 { background: #FFD23F; border-color: #EAB308; color: #2B1A10; }
-    .wave { display: flex; align-items: center; gap: 5px; height: 34px; padding: 2px 0; }
-    .wave i { flex: 1; border-radius: 99px; background: #FF7EA7; display: block; }
-    .wave i:nth-child(3n) { background: #FFD23F; }
-    .wave i:nth-child(4n) { background: #5CCB93; }
-    .tags { display: flex; gap: 6px; flex-wrap: nowrap; }
-    .tags span {
-      font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 9.5px; font-weight: 800;
-      letter-spacing: 0.05em; padding: 3px 7px; border-radius: 6px; background: #2A2A30; color: #E4E4E7;
-    }
-    .slot { font-size: 12px; font-weight: 500; color: #71717A; }
-    .modes { margin-top: auto; display: grid; grid-template-columns: 0.9fr 0.9fr 1.35fr; gap: 8px; }
-    .m {
-      background: #F5F5F7; border: 1px solid #E4E4E7; border-radius: 11px; padding: 9px 11px;
-      display: flex; flex-direction: column; gap: 2px;
-    }
-    .m.primary { background: #FFD23F; border-color: #EAB308; color: #2B1A10; }
-    .m b { font-size: 12px; font-weight: 800; }
-    .m code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10.5px; color: #52525B; font-weight: 700; }
-    .m.primary code { color: #2B1A10; }
-  `;
-  const act4CathedralFx = [
-    {
-      id: "reel-a4-beam-1",
-      type: "light",
-      kind: "beam",
-      from: 29,
-      to: 36,
-      x: 690,
-      y: 88,
-      angle: 127,
-      sway: 10,
-      speed: 0.9,
-      radius: 340,
-      length: 760,
-      intensity: 0.46,
-      color: "#FFE6A0",
-      emissive: 0.95,
-      seed: 1
-    },
-    {
-      id: "reel-a4-beam-2",
-      type: "light",
-      kind: "beam",
-      from: 29,
-      to: 36,
-      x: 745,
-      y: 112,
-      angle: 118,
-      sway: 7,
-      speed: 0.65,
-      radius: 210,
-      length: 700,
-      intensity: 0.34,
-      color: "#FFD23F",
-      seed: 3
-    },
-    {
-      id: "reel-a4-shadow",
-      type: "light",
-      kind: "shadow",
-      from: 29,
-      to: 36,
-      x: 640,
-      y: 370,
-      radius: 440,
-      sway: 360,
-      speed: 0.85,
-      intensity: 0.42,
-      seed: 2
-    },
-    {
-      id: "reel-a4-torch-l",
-      type: "light",
-      kind: "torch",
-      from: 29,
-      to: 36,
-      x: 336,
-      y: 478,
-      radius: 215,
-      intensity: 0.6,
-      speed: 1.15,
-      seed: 1
-    },
-    {
-      id: "reel-a4-torch-r",
-      type: "light",
-      kind: "torch",
-      from: 29,
-      to: 36,
-      x: 1106,
-      y: 484,
-      radius: 215,
-      intensity: 0.6,
-      speed: 1.05,
-      seed: 4
-    },
-    {
-      id: "reel-a4-smoke-l",
-      type: "particles",
-      preset: "smoke",
-      from: 29,
-      to: 36,
-      x: 336,
-      y: 438,
-      spreadX: 30,
-      spreadY: 14,
-      count: 20,
-      speed: 62,
-      windX: 28,
-      size: 20,
-      color: "#2B222C",
-      seed: 11
-    },
-    {
-      id: "reel-a4-smoke-r",
-      type: "particles",
-      preset: "smoke",
-      from: 29,
-      to: 36,
-      x: 1106,
-      y: 444,
-      spreadX: 30,
-      spreadY: 14,
-      count: 20,
-      speed: 62,
-      windX: -18,
-      size: 20,
-      color: "#2B222C",
-      seed: 12
-    },
-    {
-      id: "reel-a4-fire-l",
-      type: "particles",
-      preset: "fire",
-      from: 29,
-      to: 36,
-      x: 336,
-      y: 474,
-      spreadX: 28,
-      spreadY: 10,
-      count: 34,
-      speed: 112,
-      windX: 10,
-      size: 11.5,
-      seed: 21
-    },
-    {
-      id: "reel-a4-fire-ml",
-      type: "particles",
-      preset: "fire",
-      from: 29,
-      to: 36,
-      x: 508,
-      y: 468,
-      spreadX: 18,
-      spreadY: 7,
-      count: 18,
-      speed: 82,
-      windX: 6,
-      size: 7.5,
-      seed: 23
-    },
-    {
-      id: "reel-a4-fire-mr",
-      type: "particles",
-      preset: "fire",
-      from: 29,
-      to: 36,
-      x: 992,
-      y: 472,
-      spreadX: 18,
-      spreadY: 7,
-      count: 18,
-      speed: 82,
-      windX: -6,
-      size: 7.5,
-      seed: 24
-    },
-    {
-      id: "reel-a4-fire-r",
-      type: "particles",
-      preset: "fire",
-      from: 29,
-      to: 36,
-      x: 1106,
-      y: 480,
-      spreadX: 28,
-      spreadY: 10,
-      count: 34,
-      speed: 112,
-      windX: -10,
-      size: 11.5,
-      seed: 22
-    },
-    {
-      id: "reel-a4-spores",
-      type: "particles",
-      preset: "spores",
-      from: 29,
-      to: 36,
-      x: 610,
-      y: 470,
-      spreadX: 980,
-      spreadY: 280,
-      count: 68,
-      speed: 44,
-      windX: 26,
-      size: 4.2,
-      color: "#FFF3C4",
-      colorEnd: "#FFD23F",
-      emissive: 1.25,
-      seed: 31
-    }
-  ];
-  const act5BossFx = [
-    {
-      id: "reel-a5-shadow",
-      type: "light",
-      kind: "shadow",
-      from: 36,
-      to: 43.5,
-      x: 640,
-      y: 260,
-      radius: 480,
-      sway: 340,
-      speed: 1.1,
-      intensity: 0.44,
-      seed: 5
-    },
-    {
-      id: "reel-a5-lava-glow",
-      type: "light",
-      kind: "torch",
-      from: 36,
-      to: 43.5,
-      x: 650,
-      y: 590,
-      radius: 440,
-      intensity: 0.56,
-      color: "#FF5A1F",
-      speed: 1.3,
-      seed: 6
-    },
-    {
-      id: "reel-a5-sword-glow",
-      type: "light",
-      kind: "torch",
-      from: 36,
-      to: 43.5,
-      x: 990,
-      y: 96,
-      radius: 260,
-      intensity: 0.58,
-      color: "#FF8C24",
-      emissive: 1.15,
-      speed: 1.45,
-      seed: 7
-    },
-    {
-      id: "reel-a5-smoke",
-      type: "particles",
-      preset: "smoke",
-      from: 36,
-      to: 43.5,
-      x: 640,
-      y: 590,
-      spreadX: 960,
-      spreadY: 80,
-      count: 34,
-      speed: 78,
-      windX: 38,
-      size: 30,
-      color: "#1F1418",
-      seed: 41
-    },
-    {
-      id: "reel-a5-fire-l",
-      type: "particles",
-      preset: "fire",
-      from: 36,
-      to: 43.5,
-      x: 68,
-      y: 215,
-      spreadX: 46,
-      spreadY: 16,
-      count: 34,
-      speed: 145,
-      windX: 16,
-      size: 16,
-      seed: 42
-    },
-    {
-      id: "reel-a5-fire-r",
-      type: "particles",
-      preset: "fire",
-      from: 36,
-      to: 43.5,
-      x: 1212,
-      y: 214,
-      spreadX: 46,
-      spreadY: 16,
-      count: 34,
-      speed: 145,
-      windX: -16,
-      size: 16,
-      seed: 43
-    },
-    {
-      id: "reel-a5-fire-sword",
-      type: "particles",
-      preset: "fire",
-      from: 36,
-      to: 43.5,
-      x: 1020,
-      y: 78,
-      spreadX: 180,
-      spreadY: 32,
-      count: 36,
-      speed: 130,
-      windX: -28,
-      size: 12,
-      seed: 44
-    },
-    {
-      id: "reel-a5-embers",
-      type: "particles",
-      preset: "embers",
-      from: 36,
-      to: 43.5,
-      x: 640,
-      y: 620,
-      spreadX: 1180,
-      spreadY: 160,
-      count: 105,
-      speed: 195,
-      windX: 64,
-      size: 4,
-      color: "#FFD23F",
-      colorEnd: "#FF4D29",
-      emissive: 1.45,
-      seed: 45
-    }
-  ];
-  return {
-    id: "motion-flagship-reel",
-    title: "Bebou Motion \u2014 73s 4K Flagship Reel",
-    description: "73s WPM-paced flagship showcase: HDR AgX & ACES Dual-Kawase bloom, Curl-FBM studio lighting, 2.5D rack-focus Code + live inline HTML/CSS, GitHub PR diff + AI code review, WebGPU compute particle shatter into HD-2D cathedral & live-stacked hd2d+crt16 boss fight, Apple-Bento 4K performance telemetry, Procedural Audio Shaders with separate 48 kHz SFX WAV stem export, and a 90k WebGPU particle assembly lockup.",
-    width: 1280,
-    height: 720,
-    fps: 60,
-    duration: 73,
-    background: "#09090D",
-    shutterAngle: 170,
-    shader: {
-      preset: "clean",
-      hdr: true,
-      toneMap: "agx",
-      bloomThreshold: 0.94,
-      bloomRadius: 1.15
-    },
-    shaderCues: [
-      {
-        start: 0,
-        preset: "clean",
-        hdr: true,
-        toneMap: "agx",
-        bloom: 0.22,
-        bloomThreshold: 0.92,
-        bloomRadius: 1.15,
-        background: "#09090D",
-        label: "Act 1 \xB7 Clean Cold Open (clean)"
-      },
-      {
-        start: 8,
-        preset: "clean",
-        hdr: true,
-        toneMap: "agx",
-        bloomThreshold: 0.96,
-        bloomRadius: 1.1,
-        clarity: 0.14,
-        background: "#F5F5F7",
-        label: "Act 2a \xB7 Flat Code Authoring (clean)"
-      },
-      {
-        start: 12,
-        fade: 0.65,
-        preset: "cinema",
-        hdr: true,
-        toneMap: "agx",
-        dof: 0.54,
-        bloom: 0.22,
-        bloomThreshold: 0.95,
-        bloomRadius: 1.15,
-        chromatic: 0.28,
-        grain: 0,
-        scanlines: 0,
-        specular: 0.95,
-        background: "#EAEAF0",
-        label: "Act 2b \xB7 3D Shadows & Hex Bokeh (cinema)"
-      },
-      {
-        start: 18.5,
-        preset: "tiltShift",
-        hdr: true,
-        toneMap: "agx",
-        dof: 0.78,
-        bloom: 0.14,
-        bloomThreshold: 0.96,
-        bloomRadius: 1.12,
-        grain: 0.04,
-        chromatic: 0.12,
-        scanlines: 0,
-        background: "#F5F5F7",
-        label: "Act 3a \xB7 Sweeping Focus Band (tiltShift)"
-      },
-      {
-        start: 24.8,
-        fade: 0.55,
-        preset: "editorial",
-        hdr: true,
-        toneMap: "agx",
-        dof: 0.24,
-        bloom: 0.24,
-        bloomThreshold: 0.95,
-        bloomRadius: 1.15,
-        grain: 0.36,
-        grade: "warm",
-        scanlines: 0,
-        background: "#F5F2EC",
-        label: "Act 3b \xB7 Warm 35mm Film Grade (editorial)"
-      },
-      {
-        start: 29,
-        preset: "hd2d",
-        hdr: true,
-        toneMap: "aces",
-        godRays: 0.78,
-        dof: 0.68,
-        bloom: 0.6,
-        bloomThreshold: 0.84,
-        bloomRadius: 1.24,
-        scanlines: 0,
-        background: "#08070C",
-        label: "Act 4 \xB7 Indie Game Diorama (hd2d)"
-      },
-      {
-        start: 36,
-        preset: "crt16",
-        hdr: true,
-        toneMap: "aces",
-        crtMask: 0.92,
-        scanlines: 0.92,
-        lensDistortion: 0.13,
-        bloom: 0.52,
-        bloomThreshold: 0.84,
-        bloomRadius: 1.24,
-        background: "#08070C",
-        label: "Act 5a \xB7 Curved 16-Bit PVM CRT (crt16)"
-      },
-      {
-        start: 39.5,
-        presets: ["hd2d", "crt16"],
-        hdr: true,
-        toneMap: "aces",
-        godRays: 0.78,
-        crtMask: 0.88,
-        scanlines: 0.86,
-        lensDistortion: 0.11,
-        bloom: 0.58,
-        bloomThreshold: 0.82,
-        bloomRadius: 1.28,
-        background: "#08070C",
-        label: "Act 5b \xB7 Live Combined (hd2d + crt16)"
-      },
-      {
-        start: 43.5,
-        preset: "anamorphic",
-        hdr: true,
-        toneMap: "agx",
-        dof: 0.44,
-        bloom: 0.34,
-        bloomThreshold: 0.95,
-        bloomRadius: 1.18,
-        chromatic: 0.38,
-        grain: 0.08,
-        lensDistortion: 0.045,
-        grade: "cool",
-        specular: 0.95,
-        scanlines: 0,
-        background: "#E9ECF2",
-        label: "Act 6 \xB7 2:1 Anamorphic Optics (anamorphic)"
-      },
-      {
-        start: 54,
-        preset: "clean",
-        hdr: true,
-        toneMap: "agx",
-        bloomThreshold: 0.96,
-        bloomRadius: 1.1,
-        clarity: 0.12,
-        background: "#F5F5F7",
-        label: "Act 7a \xB7 Procedural Audio Shaders (clean)"
-      },
-      {
-        start: 59.5,
-        fade: 0.55,
-        preset: "cinema",
-        hdr: true,
-        toneMap: "agx",
-        dof: 0.34,
-        bloom: 0.16,
-        bloomThreshold: 0.95,
-        bloomRadius: 1.15,
-        chromatic: 0.18,
-        grain: 0,
-        scanlines: 0,
-        specular: 0.88,
-        background: "#EAEAF0",
-        label: "Act 7b \xB7 Separate SFX WAV Stem (cinema)"
-      },
-      {
-        start: 67,
-        preset: "cinema",
-        hdr: true,
-        toneMap: "agx",
-        dof: 0.16,
-        bloom: 0.46,
-        bloomThreshold: 0.86,
-        bloomRadius: 1.24,
-        vignette: 0.16,
-        grain: 0,
-        scanlines: 0,
-        background: "#09090D",
-        label: "Act 8 \xB7 GPU Particles Lockup (cinema)"
-      }
-    ],
-    assets,
-    camera: [
-      // Act 1 (0.0–8.0s): Razor-clean cold open with calm reading hold
-      { t: 0, x: 640, y: 360, zoom: 1.06, focusBlur: 0.3, focusDistance: 0, aperture: 0 },
-      { t: 1.1, x: 640, y: 360, zoom: 1, focusBlur: 0, focusDistance: 0, aperture: 0, easing: "easeOutCubic" },
-      { t: 6.7, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0 },
-      { t: 7.96, x: 890, y: 350, zoom: 1.32, focusDistance: 55, aperture: 0.35, easing: "easeInOutCubic" },
-      // Act 2 (8.0–18.5s): Flat `clean` code typing -> bold 3D `cinema` lift with 2.5D rack-focus DoF onto HTML card
-      { t: 8.02, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.32, focusY: 0.5, focusDistance: 0, aperture: 0, easing: "linear" },
-      { t: 12, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.5, focusY: 0.5, focusDistance: 0, aperture: 0 },
-      { t: 13.3, x: 760, y: 365, zoom: 1.16, tiltY: -13.5, tiltX: 6.5, focusBlur: 0.48, focusX: 0.68, focusY: 0.52, focusDistance: 85, aperture: 0.52, easing: "spring" },
-      { t: 14.7, x: 840, y: 368, zoom: 1.24, tiltY: 11.5, tiltX: -4.2, focusBlur: 0, focusX: 0.66, focusY: 0.56, focusDistance: 85, aperture: 0.54, easing: "springGentle" },
-      { t: 17.1, x: 825, y: 374, zoom: 1.2, tiltY: 9.5, tiltX: -3.2, focusBlur: 0, focusX: 0.66, focusY: 0.6, focusDistance: 85, aperture: 0.45, easing: "easeInOutCubic" },
-      { t: 18.42, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, focusDistance: 0, aperture: 0, easing: "springGentle" },
-      // Act 3 (18.5–29.0s): Centered `tiltShift` sweeping focal plane down WGSL diff -> warm 35mm `editorial` push on Merge
-      { t: 18.52, x: 640, y: 360, zoom: 1.05, tiltY: 0, tiltX: 2.2, focusBlur: 0.32, focusX: 0.5, focusY: 0.24, focusDistance: 0, aperture: 0, easing: "linear" },
-      { t: 19.6, x: 640, y: 360, zoom: 1.03, tiltY: 0, tiltX: 2, focusBlur: 0, focusX: 0.5, focusY: 0.28, easing: "easeOutCubic" },
-      { t: 21.6, x: 640, y: 360, zoom: 1.04, tiltY: 0, tiltX: 1.5, focusBlur: 0, focusX: 0.5, focusY: 0.49, easing: "easeInOutCubic" },
-      { t: 23.6, x: 640, y: 360, zoom: 1.04, tiltY: 0, tiltX: 1.5, focusBlur: 0, focusX: 0.5, focusY: 0.74, easing: "easeInOutCubic" },
-      { t: 24.7, x: 640, y: 360, zoom: 1.04, tiltY: 0, tiltX: 1.5, focusBlur: 0, focusX: 0.5, focusY: 0.74 },
-      { t: 25.6, x: 840, y: 410, zoom: 1.18, tiltY: 6.5, tiltX: -2, focusBlur: 0, focusX: 0.66, focusY: 0.64, easing: "springGentle" },
-      { t: 27.9, x: 840, y: 410, zoom: 1.16, tiltY: 5.5, tiltX: -1.6, focusBlur: 0, focusX: 0.66, focusY: 0.64, easing: "easeInOutCubic" },
-      { t: 28.9, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, easing: "springGentle" },
-      // Act 4 (29.0–36.0s): HD-2D Cathedral rack-focus dolly (NO CRT)
-      { t: 29.02, x: 590, y: 376, zoom: 1.24, tiltY: 0, tiltX: 0, focusBlur: 0.62, focusX: 0.48, focusY: 0.62, easing: "linear" },
-      { t: 30.6, x: 635, y: 360, zoom: 1.06, focusBlur: 0, focusX: 0.52, focusY: 0.6, easing: "easeOutCubic" },
-      { t: 35.95, x: 662, y: 348, zoom: 1.18, focusBlur: 0, focusX: 0.56, focusY: 0.55, easing: "easeInOutCubic" },
-      // Act 5 (36.0–43.5s): Boss Arena (3.5s curved PVM CRT + scanlines -> impact jolt -> 4.0s HD-2D + CRT combined)
-      { t: 36.02, x: 650, y: 362, zoom: 1.18, easing: "linear" },
-      { t: 36.8, x: 640, y: 360, zoom: 1.05, easing: "springSnappy" },
-      { t: 39.42, x: 660, y: 356, zoom: 1.12, easing: "easeInOutCubic" },
-      { t: 39.56, x: 682, y: 346, zoom: 1.24, easing: "easeOutExpo" },
-      { t: 40.2, x: 648, y: 356, zoom: 1.08, easing: "springSnappy" },
-      { t: 43.45, x: 668, y: 348, zoom: 1.15, easing: "easeInOutCubic" },
-      // Act 6 (43.5–54.0s): 2:1 `anamorphic` Cinema Optics — whip-bank + oval bokeh + cool grade onto 4K toggle & pipeline
-      { t: 43.52, x: 640, y: 360, zoom: 1.12, tiltY: -12, tiltX: 5, focusBlur: 0.52, focusX: 0.28, focusY: 0.35, easing: "linear" },
-      { t: 44.9, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.42, focusY: 0.42, easing: "springGentle" },
-      { t: 47.4, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.5, focusY: 0.45 },
-      { t: 48.7, x: 830, y: 270, zoom: 1.24, tiltY: 10.5, tiltX: -3.8, focusBlur: 0, focusX: 0.72, focusY: 0.34, easing: "spring" },
-      { t: 51.6, x: 780, y: 330, zoom: 1.18, tiltY: 8, tiltX: -2.5, focusBlur: 0, focusX: 0.68, focusY: 0.58, easing: "easeInOutCubic" },
-      { t: 53.9, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, easing: "springGentle" },
-      // Act 7 (54.0–67.0s): Procedural Audio Shaders & Separate 48 kHz SFX WAV Stem (clean -> 2.5D cinema rack-focus)
-      { t: 54.02, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.32, focusY: 0.5, focusDistance: 0, aperture: 0, easing: "linear" },
-      { t: 59.4, x: 640, y: 360, zoom: 1, tiltY: 0, tiltX: 0, focusBlur: 0, focusX: 0.5, focusY: 0.5, focusDistance: 0, aperture: 0 },
-      { t: 60.8, x: 760, y: 368, zoom: 1.12, tiltY: 6.5, tiltX: -1.8, focusBlur: 0.28, focusX: 0.7, focusY: 0.55, focusDistance: 75, aperture: 0.48, easing: "springGentle" },
-      { t: 62, x: 760, y: 368, zoom: 1.12, tiltY: 6, tiltX: -1.6, focusBlur: 0, focusX: 0.72, focusY: 0.58, focusDistance: 75, aperture: 0.48, easing: "easeOutCubic" },
-      { t: 65.4, x: 745, y: 364, zoom: 1.09, tiltY: 4.8, tiltX: -1.2, focusBlur: 0, focusX: 0.7, focusY: 0.55, focusDistance: 75, aperture: 0.42, easing: "easeInOutCubic" },
-      { t: 66.9, x: 640, y: 360, zoom: 1.02, tiltY: 0, tiltX: 0, focusBlur: 0, focusDistance: 0, aperture: 0, easing: "springGentle" },
-      // Act 8 (67.0–73.0s): Clean cinematographic lockup with calm 4.7s readable hold
-      { t: 67.02, x: 640, y: 360, zoom: 1.08, tiltY: 0, tiltX: 0, focusBlur: 0.4, focusDistance: 0, aperture: 0, easing: "linear" },
-      { t: 68.3, x: 640, y: 360, zoom: 1, focusBlur: 0, focusDistance: 0, aperture: 0, easing: "easeOutCubic" },
-      { t: 73, x: 640, y: 360, zoom: 1, focusBlur: 0, focusDistance: 0, aperture: 0 }
-    ],
-    layers: [
-      // LEADING WEBGPU CURL-FBM + LIGHT-LEAK LIGHTING BACKDROPS FOR DARK ACTS (Act 1 & Act 8)
-      {
-        id: "act1-curl-bg",
-        type: "gradient",
-        kind: "shader",
-        from: 0,
-        to: 8.02,
-        width: 1280,
-        height: 720,
-        baseColor: "#09090D",
-        blobBlend: "screen",
-        auroraNoise: 0.24,
-        auroraStyle: "curl",
-        auroraScale: 0.9,
-        auroraSpeed: 0.3,
-        lightLeakStreak: 0.42,
-        blobs: [
-          {
-            x: 240,
-            y: 220,
-            radiusX: 520,
-            radiusY: 280,
-            angle: -16,
-            color: "#C42C61",
-            opacity: 0.2,
-            emissive: 0.35,
-            driftX: 24,
-            speed: 0.4
-          },
-          {
-            x: 1020,
-            y: 520,
-            radiusX: 540,
-            radiusY: 300,
-            angle: 14,
-            color: "#FFD23F",
-            opacity: 0.16,
-            emissive: 0.35,
-            driftX: -22,
-            speed: 0.35
-          }
-        ]
-      },
-      {
-        id: "act8-curl-bg",
-        type: "gradient",
-        kind: "shader",
-        from: 67,
-        to: 73,
-        width: 1280,
-        height: 720,
-        baseColor: "#09090D",
-        blobBlend: "screen",
-        auroraNoise: 0.28,
-        auroraStyle: "curl",
-        auroraScale: 1,
-        auroraSpeed: 0.38,
-        lightLeakStreak: 0.5,
-        blobs: [
-          {
-            x: 360,
-            y: 260,
-            radiusX: 540,
-            radiusY: 280,
-            angle: -18,
-            color: "#38BDF8",
-            opacity: 0.22,
-            emissive: 0.45,
-            driftX: 26,
-            speed: 0.45
-          },
-          {
-            x: 920,
-            y: 460,
-            radiusX: 540,
-            radiusY: 280,
-            angle: 16,
-            color: "#FF7EA7",
-            opacity: 0.22,
-            emissive: 0.45,
-            driftX: -24,
-            speed: 0.4
-          }
-        ]
-      },
-      // =========================================================================
-      // ACT 1 (0.0s – 8.0s): CLEAN COLD OPEN — ONE TOML FILE, CODE TO GAME GPU
-      // =========================================================================
-      {
-        id: "act1-grid",
-        type: "grid",
-        from: 0,
-        to: 8.02,
-        spacing: 48,
-        color: "#171722",
-        variant: "lines",
-        lineWidth: 1
-      },
-      {
-        id: "act1-badge",
-        type: "badge",
-        from: 0.2,
-        to: 8,
-        x: 74,
-        y: 132,
-        emissive: 0.45,
-        motionBlur: 0.4,
-        text: "BEBOU MOTION \xB7 4K WEBGPU ENGINE",
-        fill: "#FFD23F",
-        color: "#2B1A10",
-        dotColor: "#C42C61",
-        fontSize: 13,
-        fontWeight: 800,
-        opacity: springTo(0.2, 0, 1, { duration: 0.4 })
-      },
-      {
-        id: "act1-h1-a",
-        type: "text",
-        from: 0.45,
-        to: 8,
-        x: 74,
-        y: 204,
-        motionBlur: 0.45,
-        text: "ONE TOML FILE.",
-        fontSize: 54,
-        fontWeight: 900,
-        letterSpacing: -1.6,
-        color: "#FFFFFF",
-        stagger: "word",
-        staggerDelay: 0.09
-      },
-      {
-        id: "act1-h1-b",
-        type: "text",
-        from: 0.95,
-        to: 8,
-        x: 74,
-        y: 270,
-        emissive: 0.42,
-        motionBlur: 0.45,
-        text: "CLEAN CODE TO 4K GPU.",
-        fontSize: 49,
-        fontWeight: 900,
-        letterSpacing: -1.5,
-        color: "#FFD23F",
-        stagger: "word",
-        staggerDelay: 0.09
-      },
-      {
-        id: "act1-sub",
-        type: "text",
-        from: 1.5,
-        to: 8,
-        x: 74,
-        y: 356,
-        text: "Inline HTML/CSS product reels, live code diffs,",
-        fontSize: 20,
-        fontWeight: 600,
-        color: "#CBD5E1",
-        opacity: springTo(1.5, 0, 1, { duration: 0.4 })
-      },
-      {
-        id: "act1-sub2",
-        type: "text",
-        from: 1.8,
-        to: 8,
-        x: 74,
-        y: 386,
-        text: "Bento dashboards & game trailers \u2014 0 KB video files.",
-        fontSize: 20,
-        fontWeight: 600,
-        color: "#94A3B8",
-        opacity: springTo(1.8, 0, 1, { duration: 0.4 })
-      },
-      {
-        id: "act1-stat-1",
-        type: "badge",
-        from: 2.25,
-        to: 8,
-        x: 74,
-        y: 462,
-        text: "Inline HTML/CSS",
-        fill: "#181822",
-        color: "#F8FAFC",
-        stroke: "#2E2E3E",
-        dotColor: "#5CCB93",
-        fontSize: 14,
-        opacity: springTo(2.25, 0, 1, { duration: 0.38 })
-      },
-      {
-        id: "act1-stat-2",
-        type: "badge",
-        from: 2.5,
-        to: 8,
-        x: 248,
-        y: 462,
-        text: "Clean 3D Cinema",
-        fill: "#181822",
-        color: "#F8FAFC",
-        stroke: "#2E2E3E",
-        dotColor: "#FFD23F",
-        fontSize: 14,
-        opacity: springTo(2.5, 0, 1, { duration: 0.38 })
-      },
-      {
-        id: "act1-stat-3",
-        type: "badge",
-        from: 2.75,
-        to: 8,
-        x: 428,
-        y: 462,
-        text: "4K WebGPU",
-        fill: "#181822",
-        color: "#F8FAFC",
-        stroke: "#2E2E3E",
-        dotColor: "#FF7EA7",
-        fontSize: 14,
-        opacity: springTo(2.75, 0, 1, { duration: 0.38 })
-      },
-      {
-        id: "act1-code",
-        type: "code",
-        from: 0.6,
-        to: 8.02,
-        x: 654,
-        y: springTo(0.6, 194, 152, { easing: "springSnappy" }),
-        z: 55,
-        rotateY: [
-          { t: 0.6, value: -10 },
-          { t: 1.6, value: -3.5, easing: "springGentle" },
-          { t: 7.2, value: -2, easing: "easeInOutCubic" }
-        ],
-        motionBlur: 0.45,
-        width: 554,
-        height: 410,
-        radius: 16,
-        theme: "dark",
-        fontSize: 15,
-        title: "flagship.toml \u2014 8 acts, 4K GPU + Audio Shaders",
-        showDots: true,
-        shadow: { color: "rgba(0, 0, 0, 0.45)", blur: 36, offsetY: 16 },
-        lines: [
-          'id = "motion-flagship-reel"',
-          "duration = 73.0",
-          "",
-          "[[shaderCues]]",
-          "start = 12.0  # 3D shadows + hex bokeh",
-          'preset = "cinema"',
-          "",
-          "[[shaderCues]]",
-          "start = 39.5  # Stack HD-2D + CRT!",
-          'presets = ["hd2d", "crt16"]',
-          "",
-          "[audio]       # Optional procedural SFX",
-          "enabled = true",
-          'preset = "auto"'
-        ],
-        visibleChars: [
-          { t: 0.75, value: 0 },
-          { t: 4.6, value: 370, easing: "easeOutCubic" }
-        ],
-        highlightLine: [
-          { t: 1.6, value: 6 },
-          { t: 3.5, value: 10 },
-          { t: 5.2, value: 14 }
-        ]
-      },
-      // =========================================================================
-      // ACT 2 (8.0s – 18.5s): CLEAN CINEMATOGRAPHIC CODE + INLINE HTML/CSS
-      // =========================================================================
-      {
-        id: "act2-bg",
-        type: "rect",
-        from: 8,
-        to: 18.52,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#F5F5F7"
-      },
-      {
-        id: "act2-grid",
-        type: "grid",
-        from: 8,
-        to: 18.52,
-        spacing: 40,
-        color: "#E6E6EC",
-        variant: "lines",
-        lineWidth: 1
-      },
-      {
-        id: "act2-hdr",
-        type: "text",
-        from: 8.15,
-        to: 18.5,
-        x: 68,
-        y: 46,
-        motionBlur: 0.4,
-        text: "Code + Native HTML/CSS \u2014 Clean Cinematographic 3D",
-        fontSize: 30,
-        fontWeight: 800,
-        letterSpacing: -0.9,
-        color: "#18181B",
-        stagger: "word",
-        staggerDelay: 0.055
-      },
-      {
-        id: "act2-pill-a",
-        type: "badge",
-        fixed: true,
-        from: 8.35,
-        to: 12,
-        x: 948,
-        y: 16,
-        text: 'preset = "clean" \xB7 Flat 2D',
-        fill: "#18181B",
-        color: "#FFFFFF",
-        dotColor: "#5CCB93",
-        fontSize: 13
-      },
-      {
-        id: "act2-pill-b",
-        type: "badge",
-        fixed: true,
-        from: 12,
-        to: 18.5,
-        x: 874,
-        y: 16,
-        text: 'preset = "cinema" \xB7 3D Shadows + Hex',
-        fill: "#18181B",
-        color: "#FFFFFF",
-        dotColor: "#FFD23F",
-        fontSize: 13
-      },
-      {
-        id: "act2-code",
-        type: "code",
-        from: 8.25,
-        to: 18.5,
-        x: 68,
-        y: springTo(8.25, 160, 124, { easing: "springSnappy" }),
-        z: [
-          { t: 12, value: 0 },
-          { t: 13.3, value: -45, easing: "springGentle" },
-          { t: 17.4, value: -45 },
-          { t: 18.4, value: 0, easing: "springGentle" }
-        ],
-        rotateY: [
-          { t: 12, value: 0 },
-          { t: 13.3, value: 4.5, easing: "springGentle" },
-          { t: 17.4, value: 3.5 },
-          { t: 18.4, value: 0, easing: "springGentle" }
-        ],
-        motionBlur: 0.4,
-        width: 536,
-        height: 468,
-        radius: 18,
-        theme: "dark",
-        fontSize: 14.5,
-        title: "release-card.toml \u2014 inline HTML & CSS",
-        showDots: true,
-        shadow: { color: "rgba(15, 23, 42, 0.16)", blur: 32, offsetY: 14 },
-        lines: [
-          "[shader]",
-          'preset = "cinema"   # Clean 3D + hex bokeh',
-          "grain = 0",
-          "",
-          "[[layers]]",
-          'id = "release-ui"',
-          'type = "html"',
-          "width = 560",
-          "height = 468",
-          'html = """',
-          '  <div class="card">',
-          '    <div class="grid">CSS Grid + 3D</div>',
-          '    <span class="cta">Export 4K MP4</span>',
-          "  </div>",
-          '"""',
-          'css = ".grid { display: grid; gap: 12px }"'
-        ],
-        visibleChars: [
-          { t: 8.4, value: 0 },
-          { t: 12, value: 440, easing: "easeOutCubic" }
-        ],
-        highlightLine: [
-          { t: 8.9, value: 2 },
-          { t: 10.4, value: 7 },
-          { t: 12.1, value: 12 },
-          { t: 13.8, value: 16 }
-        ]
-      },
-      {
-        id: "act2-bridge",
-        type: "path",
-        from: 9.4,
-        to: 18.5,
-        points: [
-          [606, 358],
-          [650, 358]
-        ],
-        stroke: "#27272A",
-        strokeWidth: 2.5,
-        arrowEnd: true,
-        draw: [
-          { t: 9.4, value: 0 },
-          { t: 10.1, value: 1, easing: "easeOutCubic" }
-        ],
-        pulse: [
-          { t: 10.2, value: 0 },
-          { t: 12.4, value: 1, easing: "linear" },
-          { t: 12.41, value: 0 },
-          { t: 14.6, value: 1, easing: "linear" },
-          { t: 14.61, value: 0 },
-          { t: 17, value: 1, easing: "linear" }
-        ],
-        pulseColor: "#C42C61",
-        pulseRadius: 5,
-        emissive: 0.7
-      },
-      {
-        id: "act2-html-card",
-        type: "html",
-        from: 8.6,
-        to: 18.5,
-        x: 652,
-        y: springTo(8.6, 166, 124, { easing: "springSnappy" }),
-        z: [
-          { t: 12, value: 0 },
-          { t: 13.3, value: 85, easing: "springGentle" },
-          { t: 17.4, value: 85 },
-          { t: 18.4, value: 0, easing: "springGentle" }
-        ],
-        rotateY: [
-          { t: 12, value: 0 },
-          { t: 13.3, value: -5.5, easing: "springGentle" },
-          { t: 17.4, value: -3.5 },
-          { t: 18.4, value: 0, easing: "springGentle" }
-        ],
-        motionBlur: 0.45,
-        width: 560,
-        height: 468,
-        radius: 20,
-        dpr: 3,
-        shadow: { color: "rgba(15, 23, 42, 0.12)", blur: 32, offsetY: 14 },
-        html: htmlPreviewMarkup,
-        css: htmlPreviewCss
-      },
-      {
-        id: "act2-foot-note",
-        type: "text",
-        from: 9.5,
-        to: 18.5,
-        x: 68,
-        y: 638,
-        text: "No React scaffold \xB7 No headless DOM loop \xB7 Inline HTML/CSS updates live on WebGPU",
-        fontSize: 15,
-        fontWeight: 600,
-        color: "#52525B"
-      },
-      {
-        id: "act2-cursor",
-        type: "cursor",
-        from: 11.8,
-        to: 18.3,
-        size: 26,
-        fill: "#18181B",
-        stroke: "#FFFFFF",
-        rippleColor: "#C42C61",
-        waypoints: [
-          { t: 11.8, x: 420, y: 420 },
-          { t: 14, x: 960, y: 375, arc: -40 },
-          { t: 15.5, x: 1126, y: 552, click: true, arc: 24 },
-          { t: 18.1, x: 1126, y: 552 }
-        ]
-      },
-      // =========================================================================
-      // ACT 3 (18.5s – 29.0s): CLEAN LIVE CODE DIFF, AI REVIEW & CI MERGE
-      // =========================================================================
-      {
-        id: "act3-bg",
-        type: "rect",
-        from: 18.5,
-        to: 29.02,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#F5F5F7"
-      },
-      {
-        id: "act3-grid",
-        type: "grid",
-        from: 18.5,
-        to: 29.02,
-        spacing: 40,
-        color: "#E6E6EC",
-        variant: "lines",
-        lineWidth: 1
-      },
-      {
-        id: "act3-hdr",
-        type: "text",
-        from: 18.65,
-        to: 29,
-        x: 68,
-        y: 46,
-        motionBlur: 0.4,
-        text: "Changelog & PR Videos \u2014 HTML Diff + Live Canvas Rings",
-        fontSize: 30,
-        fontWeight: 800,
-        letterSpacing: -0.9,
-        color: "#18181B",
-        stagger: "word",
-        staggerDelay: 0.055
-      },
-      {
-        id: "act3-pill-a",
-        type: "badge",
-        fixed: true,
-        from: 18.85,
-        to: 24.8,
-        x: 874,
-        y: 16,
-        text: 'preset = "tiltShift" \xB7 Focus Sweep',
-        fill: "#18181B",
-        color: "#FFFFFF",
-        dotColor: "#FF7EA7",
-        fontSize: 13
-      },
-      {
-        id: "act3-pill-b",
-        type: "badge",
-        fixed: true,
-        from: 24.8,
-        to: 29,
-        x: 882,
-        y: 16,
-        text: 'preset = "editorial" \xB7 35mm Warm',
-        fill: "#18181B",
-        color: "#FFFFFF",
-        dotColor: "#FFD23F",
-        fontSize: 13
-      },
-      // Left: REAL inline HTML/CSS GitHub PR Diff & AI review card
-      {
-        id: "act3-pr-html",
-        type: "html",
-        from: 18.75,
-        to: 29,
-        x: 68,
-        y: springTo(18.75, 158, 122, { easing: "springSnappy" }),
-        width: 744,
-        height: 472,
-        radius: 18,
-        dpr: 3,
-        shadow: { color: "rgba(15, 23, 42, 0.12)", blur: 32, offsetY: 14 },
-        html: prDiffMarkup,
-        css: prDiffCss
-      },
-      // Right Top Card: Live CI Verification with animated ProgressRing
-      {
-        id: "act3-ci-card",
-        type: "card",
-        from: 19.05,
-        to: 29,
-        x: 832,
-        y: springTo(19.05, 160, 122, { easing: "springSnappy" }),
-        width: 380,
-        height: 226,
-        radius: 18,
-        fill: "#FFFFFF",
-        stroke: "#E4E4E7",
-        shadow: { color: "rgba(15, 23, 42, 0.06)", blur: 24, offsetY: 10 }
-      },
-      {
-        id: "act3-ci-k",
-        type: "text",
-        from: 19.25,
-        to: 29,
-        x: 860,
-        y: 152,
-        text: "AUTOMATED AGENT QA",
-        fontSize: 12,
-        fontWeight: 700,
-        fontFamily: "mono",
-        letterSpacing: 1.5,
-        color: "#71717A"
-      },
-      {
-        id: "act3-ci-ring",
-        type: "progressRing",
-        from: 19.4,
-        to: 29,
-        x: 922,
-        y: 254,
-        emissive: 0.45,
-        radius: 52,
-        thickness: 9,
-        color: "#17754A",
-        trackColor: "#EBEBF0",
-        label: "51/51",
-        labelColor: "#18181B",
-        progress: [
-          { t: 19.4, value: 0.12 },
-          { t: 21.8, value: 1, easing: "easeOutExpo" }
-        ]
-      },
-      {
-        id: "act3-ci-l1",
-        type: "text",
-        from: 19.7,
-        to: 29,
-        x: 998,
-        y: 218,
-        text: "TypeScript",
-        fontSize: 15,
-        fontWeight: 700,
-        color: "#18181B"
-      },
-      {
-        id: "act3-ci-l2",
-        type: "text",
-        from: 20,
-        to: 29,
-        x: 998,
-        y: 246,
-        text: "Vitest 51/51 pass",
-        fontSize: 14,
-        fontWeight: 600,
-        color: "#17754A"
-      },
-      {
-        id: "act3-ci-l3",
-        type: "text",
-        from: 20.3,
-        to: 29,
-        x: 998,
-        y: 274,
-        text: "4K WebGPU verified",
-        fontSize: 14,
-        fontWeight: 600,
-        color: "#52525B"
-      },
-      // Right Bottom Card: Dark anchor Merge Action card (cursor clicks Merge at t=26.0s!)
-      {
-        id: "act3-merge-card",
-        type: "card",
-        from: 19.25,
-        to: 29,
-        x: 832,
-        y: springTo(19.25, 396, 368, { easing: "springSnappy" }),
-        width: 380,
-        height: 226,
-        radius: 18,
-        fill: "#1D1D1F",
-        shadow: { color: "rgba(15, 23, 42, 0.16)", blur: 28, offsetY: 12 }
-      },
-      {
-        id: "act3-m-k",
-        type: "text",
-        from: 19.45,
-        to: 29,
-        x: 860,
-        y: 398,
-        text: "RELEASE PIPELINE",
-        fontSize: 12,
-        fontWeight: 700,
-        fontFamily: "mono",
-        letterSpacing: 1.5,
-        color: "#A1A1AA"
-      },
-      {
-        id: "act3-m-t",
-        type: "text",
-        from: 19.6,
-        to: 29,
-        x: 860,
-        y: 432,
-        text: "Ready to ship v1.0",
-        fontSize: 23,
-        fontWeight: 800,
-        color: "#FFFFFF",
-        letterSpacing: -0.5
-      },
-      {
-        id: "act3-m-sub",
-        type: "text",
-        from: 19.75,
-        to: 29,
-        x: 860,
-        y: 468,
-        text: "Zero console errors \xB7 4K static deploy",
-        fontSize: 13.5,
-        color: "#D4D4D8"
-      },
-      // Merge button (before click) -> Merged badge (after cursor click at t=26.0s)
-      {
-        id: "act3-btn-pre",
-        type: "card",
-        from: 19.8,
-        to: 26.02,
-        x: 860,
-        y: 514,
-        width: 324,
-        height: 50,
-        radius: 12,
-        fill: "#FFD23F",
-        emissive: 0.4
-      },
-      {
-        id: "act3-btn-pre-txt",
-        type: "text",
-        from: 19.8,
-        to: 26.02,
-        x: 1022,
-        y: 539,
-        text: "Squash and Merge PR #42",
-        fontSize: 15,
-        fontWeight: 800,
-        color: "#2B1A10",
-        align: "center",
-        baseline: "middle"
-      },
-      {
-        id: "act3-btn-post",
-        type: "card",
-        from: 26.02,
-        to: 29,
-        x: 860,
-        y: 514,
-        width: 324,
-        height: 50,
-        radius: 12,
-        fill: "#17754A",
-        emissive: 0.45
-      },
-      {
-        id: "act3-btn-post-txt",
-        type: "text",
-        from: 26.02,
-        to: 29,
-        x: 1022,
-        y: 539,
-        text: "Merged \xB7 Deployed to motion.bebou.app",
-        fontSize: 14.5,
-        fontWeight: 800,
-        color: "#FFFFFF",
-        align: "center",
-        baseline: "middle"
-      },
-      {
-        id: "act3-foot",
-        type: "text",
-        from: 19.8,
-        to: 29,
-        x: 68,
-        y: 638,
-        text: "Combine arbitrary HTML/CSS components with animated Canvas vectors, rings & cursors",
-        fontSize: 15,
-        fontWeight: 600,
-        color: "#52525B"
-      },
-      {
-        id: "act3-cursor",
-        type: "cursor",
-        from: 23.2,
-        to: 28.85,
-        size: 26,
-        fill: "#18181B",
-        stroke: "#FFFFFF",
-        rippleColor: "#C42C61",
-        waypoints: [
-          { t: 23.2, x: 520, y: 310 },
-          { t: 25.4, x: 1022, y: 539, arc: 48 },
-          { t: 26, x: 1022, y: 539, click: true },
-          { t: 28.6, x: 1022, y: 539 }
-        ]
-      },
-      // =========================================================================
-      // ACT 4 (29.0s – 36.0s): INDIE GAME TRAILER — HD-2D DIORAMA (NO CRT, 4K HUD)
-      // =========================================================================
-      {
-        id: "act4-cathedral",
-        type: "media",
-        from: 29,
-        to: 36.02,
-        assetId: "game-cathedral",
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fit: "cover",
-        radius: 0
-      },
-      ...act4CathedralFx,
-      {
-        id: "act4-caption",
-        type: "group",
-        fixed: true,
-        from: 29.6,
-        to: 35.6,
-        x: 640,
-        y: 238,
-        opacity: [
-          { t: 29.6, value: 0 },
-          { t: 30.2, value: 1, easing: "easeOutCubic" },
-          { t: 35.1, value: 1 },
-          { t: 35.6, value: 0, easing: "easeInOutCubic" }
-        ],
-        children: [
-          {
-            id: "act4-scrim",
-            type: "card",
-            x: -410,
-            y: -46,
-            width: 820,
-            height: 92,
-            radius: 10,
-            fill: "rgba(8, 7, 14, 0.76)"
-          },
-          {
-            id: "act4-kicker",
-            type: "text",
-            x: 0,
-            y: -20,
-            text: "INDIE GAME TRAILERS \xB7 LIVING PARTICLES & LIGHTS",
-            fontSize: 11.5,
-            fontFamily: "pixel",
-            letterSpacing: 0.6,
-            color: "#FFD23F",
-            align: "center",
-            baseline: "middle"
-          },
-          {
-            id: "act4-title",
-            type: "text",
-            x: 0,
-            y: 18,
-            text: "HD-2D DIORAMA & GOD RAYS",
-            fontSize: 25,
-            fontFamily: "pixel",
-            letterSpacing: 1,
-            color: "#FFF9EB",
-            align: "center",
-            baseline: "middle"
-          }
-        ]
-      },
-      shaderTagPill("tag-act4", 29.1, 35.9, "SHADER", 'preset = "hd2d"  (fire + sunbeams)', "#FFD23F"),
-      // =========================================================================
-      // ACT 5 (36.0s – 43.5s): 16-BIT CRT -> LIVE COMBINED `["hd2d", "crt16"]`
-      // =========================================================================
-      {
-        id: "act5-boss",
-        type: "media",
-        from: 36,
-        to: 43.52,
-        assetId: "game-boss",
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fit: "cover",
-        radius: 0
-      },
-      {
-        id: "act5-slash",
-        type: "path",
-        from: 39.25,
-        to: 40.05,
-        d: "M 490 248 Q 775 210 810 448 Q 720 512 555 496",
-        stroke: "#FFF6B8",
-        strokeWidth: 8,
-        emissive: 2.2,
-        motionBlur: 0.85,
-        draw: [
-          { t: 39.25, value: 0 },
-          { t: 39.56, value: 1, easing: "easeOutExpo" }
-        ],
-        opacity: [
-          { t: 39.25, value: 0 },
-          { t: 39.45, value: 1 },
-          { t: 40.05, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      ...act5BossFx,
-      {
-        id: "act5-banner-a",
-        type: "group",
-        fixed: true,
-        from: 36.15,
-        to: 39.48,
-        x: 976,
-        y: 89,
-        opacity: [
-          { t: 36.15, value: 0 },
-          { t: 36.4, value: 1, easing: "easeOutCubic" },
-          { t: 39.32, value: 1 },
-          { t: 39.48, value: 0 }
-        ],
-        children: [
-          {
-            id: "act5-a-bg",
-            type: "card",
-            x: -260,
-            y: -21,
-            width: 520,
-            height: 42,
-            radius: 10,
-            fill: "rgba(10, 10, 16, 0.90)",
-            stroke: "#FF7EA7",
-            strokeWidth: 1.5
-          },
-          {
-            id: "act5-a-txt",
-            type: "text",
-            x: 0,
-            y: 0,
-            text: "CALIBRATED 16-BIT SONY PVM CRT",
-            fontSize: 12,
-            fontFamily: "pixel",
-            letterSpacing: 0.6,
-            color: "#FFF6E0",
-            align: "center",
-            baseline: "middle"
-          }
-        ]
-      },
-      {
-        id: "act5-banner-b",
-        type: "group",
-        fixed: true,
-        from: 39.5,
-        to: 43.4,
-        x: 936,
-        y: 89,
-        opacity: [
-          { t: 39.5, value: 0 },
-          { t: 39.75, value: 1, easing: "springSnappy" },
-          { t: 43.1, value: 1 },
-          { t: 43.4, value: 0 }
-        ],
-        children: [
-          {
-            id: "act5-b-bg",
-            type: "card",
-            x: -300,
-            y: -21,
-            width: 600,
-            height: 42,
-            radius: 10,
-            fill: "rgba(10, 10, 16, 0.90)",
-            stroke: "#FFD23F",
-            strokeWidth: 1.5
-          },
-          {
-            id: "act5-b-txt",
-            type: "text",
-            x: 0,
-            y: 0,
-            text: "LIVE STACKED: HD-2D + 16-BIT CRT SCANLINES",
-            fontSize: 11.5,
-            fontFamily: "pixel",
-            letterSpacing: 0.5,
-            color: "#FFD23F",
-            align: "center",
-            baseline: "middle"
-          }
-        ]
-      },
-      {
-        id: "act5-hp",
-        type: "group",
-        fixed: true,
-        from: 36.15,
-        to: 43.4,
-        x: 640,
-        y: 626,
-        children: [
-          {
-            id: "act5-hp-name",
-            type: "text",
-            x: -290,
-            y: -22,
-            text: "SOLARIS, HOLLOW WARDEN",
-            fontSize: 13.5,
-            fontFamily: "pixel",
-            letterSpacing: 0.8,
-            color: "#FFF5DF",
-            align: "left",
-            baseline: "middle"
-          },
-          {
-            id: "act5-hp-bg",
-            type: "rect",
-            x: -290,
-            y: -4,
-            width: 580,
-            height: 14,
-            radius: 3,
-            fill: "rgba(12, 10, 18, 0.92)",
-            stroke: "#C8A45D",
-            strokeWidth: 1.5
-          },
-          {
-            id: "act5-hp-trail",
-            type: "rect",
-            x: -288,
-            y: -2,
-            width: [
-              { t: 36.15, value: 496 },
-              { t: 39.95, value: 496 },
-              { t: 41.2, value: 265, easing: "easeOutCubic" }
-            ],
-            height: 10,
-            radius: 2,
-            fill: "#FFD23F"
-          },
-          {
-            id: "act5-hp-fill",
-            type: "rect",
-            x: -288,
-            y: -2,
-            width: [
-              { t: 36.15, value: 496 },
-              { t: 39.52, value: 496 },
-              { t: 39.88, value: 265, easing: "easeOutExpo" }
-            ],
-            height: 10,
-            radius: 2,
-            fill: "#D92648"
-          }
-        ]
-      },
-      shaderTagPill("tag-act5a", 36.08, 39.48, "SHADER", 'preset = "crt16"  (PVM + 240p)', "#FF7EA7"),
-      shaderTagPill("tag-act5b", 39.5, 43.42, "COMBINED", 'presets = ["hd2d", "crt16"]', "#FFD23F"),
-      // Cinematic 2.39:1 letterbox bars strictly during Game Acts (29.0s..43.5s)
-      {
-        id: "reel-bar-top",
-        type: "rect",
-        fixed: true,
-        from: 29,
-        to: 43.5,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 54,
-        fill: "#050508"
-      },
-      {
-        id: "reel-bar-bottom",
-        type: "rect",
-        fixed: true,
-        from: 29,
-        to: 43.5,
-        x: 0,
-        y: 666,
-        width: 1280,
-        height: 54,
-        fill: "#050508"
-      },
-      // =========================================================================
-      // ACT 6 (43.5s – 54.0s): CLEAN CINEMATOGRAPHIC APPLE-BENTO UI & PERFORMANCE
-      // =========================================================================
-      {
-        id: "act6-bg",
-        type: "rect",
-        from: 43.5,
-        to: 54.02,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#F5F5F7"
-      },
-      {
-        id: "act6-grid",
-        type: "grid",
-        from: 43.5,
-        to: 54.02,
-        spacing: 40,
-        color: "#E6E6EC",
-        variant: "lines",
-        lineWidth: 1
-      },
-      {
-        id: "act6-hdr-title",
-        type: "text",
-        from: 43.65,
-        to: 54,
-        x: 68,
-        y: 44,
-        motionBlur: 0.4,
-        text: "Web Dev Bento UI & Real-Time GPU Performance",
-        fontSize: 30,
-        fontWeight: 800,
-        letterSpacing: -0.9,
-        color: "#18181B",
-        stagger: "word",
-        staggerDelay: 0.055
-      },
-      {
-        id: "act6-hdr-badge",
-        type: "badge",
-        fixed: true,
-        from: 43.8,
-        to: 54,
-        x: 868,
-        y: 16,
-        text: 'preset = "anamorphic" \xB7 2:1 Optics',
-        fill: "#18181B",
-        color: "#FFFFFF",
-        dotColor: "#38BDF8",
-        fontSize: 13
-      },
-      {
-        id: "bento-c1",
-        type: "card",
-        from: 43.75,
-        to: 54,
-        x: 68,
-        y: springTo(43.75, 144, 108, { easing: "springSnappy" }),
-        width: 370,
-        height: 206,
-        radius: 20,
-        fill: "#1D1D1F",
-        shadow: { color: "rgba(15, 23, 42, 0.14)", blur: 28, offsetY: 12 }
-      },
-      {
-        id: "bento-c1-k",
-        type: "text",
-        from: 43.95,
-        to: 54,
-        x: 96,
-        y: 136,
-        text: "HARDWARE H.264 EXPORT",
-        fontSize: 12,
-        fontWeight: 700,
-        fontFamily: "mono",
-        letterSpacing: 1.5,
-        color: "#A1A1AA"
-      },
-      {
-        id: "bento-c1-num",
-        type: "counter",
-        from: 44.1,
-        to: 54,
-        x: 96,
-        y: 170,
-        emissive: 0.48,
-        value: [
-          { t: 44.1, value: 0 },
-          { t: 46, value: 200, easing: "easeOutExpo" }
-        ],
-        suffix: " fps",
-        decimals: 0,
-        fontSize: 56,
-        fontWeight: 900,
-        color: "#FFD23F",
-        letterSpacing: -1.8
-      },
-      {
-        id: "bento-c1-sub",
-        type: "text",
-        from: 44.25,
-        to: 54,
-        x: 96,
-        y: 254,
-        text: "WebGPU + WebCodecs \xB7 4K 60 fps hardware",
-        fontSize: 14,
-        fontWeight: 500,
-        color: "#D4D4D8"
-      },
-      {
-        id: "bento-c1-tag",
-        type: "text",
-        from: 44.4,
-        to: 54,
-        x: 96,
-        y: 280,
-        text: "14\xD7 faster than headless browser renderers",
-        fontSize: 13,
-        fontWeight: 600,
-        color: "#5CCB93"
-      },
-      {
-        id: "bento-c2",
-        type: "card",
-        from: 43.9,
-        to: 54,
-        x: 454,
-        y: springTo(43.9, 144, 108, { easing: "springSnappy" }),
-        width: 370,
-        height: 206,
-        radius: 20,
-        fill: "#FFFFFF",
-        stroke: "#E4E4E7",
-        shadow: { color: "rgba(15, 23, 42, 0.05)", blur: 20, offsetY: 8 }
-      },
-      {
-        id: "bento-c2-k",
-        type: "text",
-        from: 44.1,
-        to: 54,
-        x: 482,
-        y: 136,
-        text: "LIVE GPU FRAME SUBMIT",
-        fontSize: 12,
-        fontWeight: 700,
-        fontFamily: "mono",
-        letterSpacing: 1.5,
-        color: "#71717A"
-      },
-      {
-        id: "bento-c2-num",
-        type: "text",
-        from: 44.2,
-        to: 54,
-        x: 482,
-        y: 168,
-        text: "0.3 ms",
-        fontSize: 48,
-        fontWeight: 900,
-        color: "#18181B",
-        letterSpacing: -1.5
-      },
-      {
-        id: "bento-c2-pill",
-        type: "badge",
-        from: 44.35,
-        to: 54,
-        x: 668,
-        y: 176,
-        text: "0 KB video",
-        fill: "#F5F5F7",
-        color: "#17754A",
-        dotColor: "#17754A",
-        fontSize: 13
-      },
-      {
-        id: "bento-c2-spark",
-        type: "sparkline",
-        from: 44.4,
-        to: 54,
-        x: 482,
-        y: 234,
-        width: 314,
-        height: 58,
-        values: [0.34, 0.31, 0.28, 0.33, 0.29, 0.3, 0.27, 0.32, 0.28, 0.29, 0.3, 0.28],
-        stroke: "#17754A",
-        strokeWidth: 2.5,
-        fillTop: "rgba(23, 117, 74, 0.16)",
-        fillBottom: "rgba(23, 117, 74, 0.0)",
-        showEndDot: true,
-        draw: [
-          { t: 44.4, value: 0 },
-          { t: 46.6, value: 1, easing: "easeOutCubic" }
-        ]
-      },
-      {
-        id: "bento-c3",
-        type: "card",
-        from: 44.05,
-        to: 54,
-        x: 840,
-        y: springTo(44.05, 144, 108, { easing: "springSnappy" }),
-        width: 372,
-        height: 206,
-        radius: 20,
-        fill: "#FFFFFF",
-        stroke: "#E4E4E7",
-        shadow: { color: "rgba(15, 23, 42, 0.05)", blur: 20, offsetY: 8 }
-      },
-      {
-        id: "bento-c3-k",
-        type: "text",
-        from: 44.2,
-        to: 54,
-        x: 868,
-        y: 136,
-        text: "LIVE QUALITY & VSYNC",
-        fontSize: 12,
-        fontWeight: 700,
-        fontFamily: "mono",
-        letterSpacing: 1.5,
-        color: "#71717A"
-      },
-      {
-        id: "bento-res-track",
-        type: "rect",
-        from: 44.3,
-        to: 54,
-        x: 868,
-        y: 168,
-        width: 316,
-        height: 44,
-        radius: 12,
-        fill: "#F5F5F7"
-      },
-      {
-        id: "bento-res-active",
-        type: "rect",
-        from: 44.3,
-        to: 54,
-        x: [
-          { t: 44.3, value: 974 },
-          { t: 48.98, value: 974 },
-          { t: 49.35, value: 1080, easing: "springSnappy" }
-        ],
-        y: 172,
-        width: 100,
-        height: 36,
-        radius: 9,
-        fill: "#FFD23F",
-        emissive: 0.5,
-        motionBlur: 0.5
-      },
-      {
-        id: "bento-res-720",
-        type: "text",
-        from: 44.3,
-        to: 54,
-        x: 922,
-        y: 190,
-        text: "720p",
-        fontSize: 15,
-        fontWeight: 700,
-        color: "#52525B",
-        align: "center",
-        baseline: "middle"
-      },
-      {
-        id: "bento-res-1080",
-        type: "text",
-        from: 44.3,
-        to: 54,
-        x: 1024,
-        y: 190,
-        text: "1080p",
-        fontSize: 15,
-        fontWeight: 800,
-        color: "#2B1A10",
-        align: "center",
-        baseline: "middle"
-      },
-      {
-        id: "bento-res-4k",
-        type: "text",
-        from: 44.3,
-        to: 54,
-        x: 1130,
-        y: 190,
-        text: "4K",
-        fontSize: 15,
-        fontWeight: 900,
-        color: "#18181B",
-        align: "center",
-        baseline: "middle"
-      },
-      {
-        id: "bento-c3-stat1",
-        type: "text",
-        from: 44.4,
-        to: 49.04,
-        x: 868,
-        y: 242,
-        text: "1920\xD71080 \xB7 120 fps VSync locked",
-        fontSize: 14,
-        fontWeight: 700,
-        fontFamily: "mono",
-        color: "#18181B"
-      },
-      {
-        id: "bento-c3-stat2",
-        type: "text",
-        from: 49.04,
-        to: 54,
-        x: 868,
-        y: 242,
-        text: "3840\xD72160 4K \xB7 120 fps VSync locked",
-        fontSize: 14,
-        fontWeight: 800,
-        fontFamily: "mono",
-        color: "#C42C61"
-      },
-      {
-        id: "bento-c3-sub",
-        type: "text",
-        from: 44.45,
-        to: 54,
-        x: 868,
-        y: 274,
-        text: "Auto-fits inline cards \xB7 native 4K fullscreen",
-        fontSize: 13,
-        fontWeight: 500,
-        color: "#71717A"
-      },
-      {
-        id: "bento-c4",
-        type: "card",
-        from: 44.2,
-        to: 54,
-        x: 68,
-        y: springTo(44.2, 366, 330, { easing: "springSnappy" }),
-        width: 636,
-        height: 322,
-        radius: 20,
-        fill: "#FFFFFF",
-        stroke: "#E4E4E7",
-        shadow: { color: "rgba(15, 23, 42, 0.05)", blur: 20, offsetY: 8 }
-      },
-      {
-        id: "bento-c4-k",
-        type: "text",
-        from: 44.4,
-        to: 54,
-        x: 96,
-        y: 360,
-        text: "RENDER THROUGHPUT \xB7 60 FPS H.264 MP4",
-        fontSize: 12,
-        fontWeight: 700,
-        fontFamily: "mono",
-        letterSpacing: 1.5,
-        color: "#71717A"
-      },
-      {
-        id: "bento-bars",
-        type: "barChart",
-        from: 44.6,
-        to: 54,
-        x: 96,
-        y: 400,
-        width: 580,
-        height: 220,
-        barHeight: 30,
-        gap: 28,
-        labelColor: "#18181B",
-        trackColor: "#F1F1F5",
-        stagger: 0.22,
-        progress: [
-          { t: 44.6, value: 0 },
-          { t: 47, value: 1, easing: "easeOutExpo" }
-        ],
-        bars: [
-          { label: "bebou-motion (WebGPU + WebCodecs)", value: 200, max: 210, color: "#C42C61", valueLabel: "200 fps" },
-          { label: "bebou-motion (4K WebGPU)", value: 96, max: 210, color: "#1D1D1F", valueLabel: "96 fps" },
-          { label: "Headless DOM + CPU FFmpeg", value: 14, max: 210, color: "#A1A1AA", valueLabel: "14 fps" }
-        ]
-      },
-      {
-        id: "bento-c5",
-        type: "card",
-        from: 44.35,
-        to: 54,
-        x: 720,
-        y: springTo(44.35, 366, 330, { easing: "springSnappy" }),
-        width: 492,
-        height: 322,
-        radius: 20,
-        fill: "#FFFFFF",
-        stroke: "#E4E4E7",
-        shadow: { color: "rgba(15, 23, 42, 0.05)", blur: 20, offsetY: 8 }
-      },
-      {
-        id: "bento-c5-k",
-        type: "text",
-        from: 44.55,
-        to: 54,
-        x: 748,
-        y: 360,
-        text: "SINGLE-PASS COMPOSABLE PIPELINE",
-        fontSize: 12,
-        fontWeight: 700,
-        fontFamily: "mono",
-        letterSpacing: 1.5,
-        color: "#71717A"
-      },
-      {
-        id: "pipe-n1",
-        type: "card",
-        from: 44.8,
-        to: 54,
-        x: 748,
-        y: 404,
-        width: 122,
-        height: 76,
-        radius: 12,
-        fill: "#F5F5F7",
-        stroke: "#D4D4D8"
-      },
-      {
-        id: "pipe-n1-t",
-        type: "text",
-        from: 44.8,
-        to: 54,
-        x: 809,
-        y: 434,
-        text: "TOML + HTML",
-        fontSize: 13.5,
-        fontWeight: 800,
-        color: "#18181B",
-        align: "center",
-        baseline: "middle"
-      },
-      {
-        id: "pipe-n1-s",
-        type: "text",
-        from: 44.8,
-        to: 54,
-        x: 809,
-        y: 456,
-        text: "Scenes & Cues",
-        fontSize: 11.5,
-        color: "#71717A",
-        align: "center",
-        baseline: "middle"
-      },
-      {
-        id: "pipe-e1",
-        type: "path",
-        from: 45.2,
-        to: 54,
-        points: [
-          [870, 442],
-          [904, 442]
-        ],
-        stroke: "#27272A",
-        strokeWidth: 2.2,
-        arrowEnd: true,
-        draw: [
-          { t: 45.2, value: 0 },
-          { t: 45.9, value: 1, easing: "easeOutCubic" }
-        ],
-        pulse: [
-          { t: 46, value: 0 },
-          { t: 48.2, value: 1, easing: "linear" },
-          { t: 48.21, value: 0 },
-          { t: 50.6, value: 1, easing: "linear" },
-          { t: 50.61, value: 0 },
-          { t: 53, value: 1, easing: "linear" }
-        ],
-        pulseColor: "#C42C61",
-        pulseRadius: 4.5,
-        emissive: 0.7
-      },
-      {
-        id: "pipe-n2",
-        type: "card",
-        from: 45,
-        to: 54,
-        x: 906,
-        y: 404,
-        width: 128,
-        height: 76,
-        radius: 12,
-        fill: "#1D1D1F"
-      },
-      {
-        id: "pipe-n2-t",
-        type: "text",
-        from: 45,
-        to: 54,
-        x: 970,
-        y: 434,
-        text: "WGSL",
-        fontSize: 15,
-        fontWeight: 800,
-        color: "#FFD23F",
-        align: "center",
-        baseline: "middle"
-      },
-      {
-        id: "pipe-n2-s",
-        type: "text",
-        from: 45,
-        to: 54,
-        x: 970,
-        y: 456,
-        text: "Shader + 4K HUD",
-        fontSize: 11,
-        color: "#D4D4D8",
-        align: "center",
-        baseline: "middle"
-      },
-      {
-        id: "pipe-e2",
-        type: "path",
-        from: 45.4,
-        to: 54,
-        points: [
-          [1034, 442],
-          [1066, 442]
-        ],
-        stroke: "#27272A",
-        strokeWidth: 2.2,
-        arrowEnd: true,
-        draw: [
-          { t: 45.4, value: 0 },
-          { t: 46.1, value: 1, easing: "easeOutCubic" }
-        ],
-        pulse: [
-          { t: 46.3, value: 0 },
-          { t: 48.6, value: 1, easing: "linear" },
-          { t: 48.61, value: 0 },
-          { t: 51, value: 1, easing: "linear" },
-          { t: 51.01, value: 0 },
-          { t: 53.4, value: 1, easing: "linear" }
-        ],
-        pulseColor: "#C42C61",
-        pulseRadius: 4.5,
-        emissive: 0.7
-      },
-      {
-        id: "pipe-n3",
-        type: "card",
-        from: 45.2,
-        to: 54,
-        x: 1068,
-        y: 404,
-        width: 116,
-        height: 76,
-        radius: 12,
-        fill: "#F5F5F7",
-        stroke: "#D4D4D8"
-      },
-      {
-        id: "pipe-n3-t",
-        type: "text",
-        from: 45.2,
-        to: 54,
-        x: 1126,
-        y: 434,
-        text: "GPU / MP4",
-        fontSize: 14,
-        fontWeight: 800,
-        color: "#18181B",
-        align: "center",
-        baseline: "middle"
-      },
-      {
-        id: "pipe-n3-s",
-        type: "text",
-        from: 45.2,
-        to: 54,
-        x: 1126,
-        y: 456,
-        text: "Live & 4K CLI",
-        fontSize: 11.5,
-        color: "#71717A",
-        align: "center",
-        baseline: "middle"
-      },
-      {
-        id: "pipe-combo-lbl",
-        type: "text",
-        from: 45.6,
-        to: 54,
-        x: 748,
-        y: 512,
-        text: "Clean cinema or stacked shaders:",
-        fontSize: 13.5,
-        fontWeight: 600,
-        color: "#52525B"
-      },
-      {
-        id: "pipe-combo-1",
-        type: "badge",
-        from: 45.8,
-        to: 54,
-        x: 748,
-        y: 544,
-        text: "clean / cinema 3D",
-        fill: "#F5F5F7",
-        color: "#18181B",
-        stroke: "#D4D4D8",
-        dotColor: "#17754A",
-        fontSize: 12,
-        paddingX: 11
-      },
-      {
-        id: "pipe-combo-2",
-        type: "badge",
-        from: 46.05,
-        to: 54,
-        x: 912,
-        y: 544,
-        text: "hd2d + crt16",
-        fill: "#F5F5F7",
-        color: "#18181B",
-        stroke: "#D4D4D8",
-        dotColor: "#FFD23F",
-        fontSize: 12,
-        paddingX: 11
-      },
-      {
-        id: "pipe-combo-3",
-        type: "badge",
-        from: 46.3,
-        to: 54,
-        x: 748,
-        y: 586,
-        text: "inline HTML/CSS",
-        fill: "#F5F5F7",
-        color: "#18181B",
-        stroke: "#D4D4D8",
-        dotColor: "#38BDF8",
-        fontSize: 12,
-        paddingX: 11
-      },
-      {
-        id: "pipe-combo-4",
-        type: "badge",
-        from: 46.55,
-        to: 54,
-        x: 912,
-        y: 586,
-        text: "4K VSync & MP4",
-        fill: "#F5F5F7",
-        color: "#18181B",
-        stroke: "#D4D4D8",
-        dotColor: "#C42C61",
-        fontSize: 12,
-        paddingX: 11
-      },
-      {
-        id: "act6-cursor",
-        type: "cursor",
-        from: 46.5,
-        to: 53.75,
-        size: 26,
-        fill: "#18181B",
-        stroke: "#FFFFFF",
-        rippleColor: "#C42C61",
-        waypoints: [
-          { t: 46.5, x: 640, y: 420 },
-          { t: 48.55, x: 1130, y: 192, arc: -45 },
-          { t: 49, x: 1130, y: 192, click: true },
-          { t: 51.2, x: 970, y: 442, arc: 30 },
-          { t: 53.5, x: 970, y: 442 }
-        ]
-      },
-      // =========================================================================
-      // ACT 7 (54.0s – 67.0s): PROCEDURAL AUDIO SHADERS & SEPARATE SFX WAV STEM
-      // =========================================================================
-      {
-        id: "act7-audio-bg",
-        type: "rect",
-        from: 54,
-        to: 67.02,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#F5F5F7"
-      },
-      {
-        id: "act7-audio-grid",
-        type: "grid",
-        from: 54,
-        to: 67.02,
-        spacing: 40,
-        color: "#E6E6EC",
-        variant: "lines",
-        lineWidth: 1
-      },
-      {
-        id: "act7-audio-hdr",
-        type: "text",
-        from: 54,
-        to: 67,
-        x: 68,
-        y: 46,
-        motionBlur: 0.4,
-        text: "Audio Shaders \u2014 Separate Procedural SFX Track",
-        fontSize: 30,
-        fontWeight: 800,
-        letterSpacing: -0.9,
-        color: "#18181B",
-        stagger: "word",
-        staggerDelay: 0.055
-      },
-      {
-        id: "act7-pill-a",
-        type: "badge",
-        fixed: true,
-        from: 54,
-        to: 59.5,
-        x: 916,
-        y: 16,
-        text: 'audio = "webgpu" \xB7 Zero samples',
-        fill: "#18181B",
-        color: "#FFFFFF",
-        dotColor: "#5CCB93",
-        fontSize: 13
-      },
-      {
-        id: "act7-pill-b",
-        type: "badge",
-        fixed: true,
-        from: 59.5,
-        to: 67,
-        x: 892,
-        y: 16,
-        text: 'stem = "sfx.wav" \xB7 Ready for music',
-        fill: "#18181B",
-        color: "#FFFFFF",
-        dotColor: "#FFD23F",
-        fontSize: 13
-      },
-      {
-        id: "act7-code",
-        type: "code",
-        from: 54.2,
-        to: 67,
-        x: 68,
-        y: springTo(54.2, 152, 112, { easing: "springSnappy" }),
-        z: [
-          { t: 59.5, value: 0 },
-          { t: 60.8, value: -45, easing: "springGentle" },
-          { t: 66, value: -45 },
-          { t: 66.9, value: 0, easing: "springGentle" }
-        ],
-        rotateY: [
-          { t: 59.5, value: 0 },
-          { t: 60.8, value: 4, easing: "springGentle" },
-          { t: 66, value: 3 },
-          { t: 66.9, value: 0, easing: "springGentle" }
-        ],
-        motionBlur: 0.4,
-        width: 510,
-        height: 414,
-        radius: 18,
-        theme: "dark",
-        fontSize: 13.5,
-        title: "audio-stem.toml \u2014 optional foley, zero music",
-        showDots: true,
-        shadow: { color: "rgba(15, 23, 42, 0.14)", blur: 30, offsetY: 12 },
-        lines: [
-          "[audio]",
-          "enabled = true     # Off by default",
-          'preset = "auto"    # Tracks [shader] cues',
-          "",
-          "# Export silent 4K MP4 + lossless WAV stem:",
-          "# $ bebou-motion render scene.toml \\",
-          "#     --no-audio --audio-out sfx.wav",
-          "",
-          "# Mix external music later with FFmpeg:",
-          "# $ ffmpeg -i video.mp4 -i sfx.wav \\",
-          "#     -i music.wav -filter_complex amix out.mp4"
-        ],
-        visibleChars: [
-          { t: 54.35, value: 0 },
-          { t: 58.6, value: 365, easing: "linear" }
-        ],
-        highlightLine: [
-          { t: 54.8, value: 2 },
-          { t: 56.4, value: 7 },
-          { t: 59.8, value: 11 }
-        ]
-      },
-      {
-        id: "act7-keycap-hint",
-        type: "text",
-        from: 55,
-        to: 67,
-        x: 68,
-        y: 562,
-        text: "Toggle live GPU foley in Studio:",
-        fontSize: 14.5,
-        fontWeight: 700,
-        color: "#52525B"
-      },
-      {
-        id: "act7-keycap-m",
-        type: "keycap",
-        from: 55,
-        to: 67,
-        x: 332,
-        y: 544,
-        keys: ["M", "Sound"],
-        theme: "light",
-        pressed: [
-          { t: 59.65, value: 0 },
-          { t: 59.72, value: 1 },
-          { t: 59.98, value: 1 },
-          { t: 60.05, value: 0 }
-        ]
-      },
-      {
-        id: "act7-bridge",
-        type: "path",
-        from: 58.2,
-        to: 67,
-        points: [
-          [574, 344],
-          [616, 344]
-        ],
-        stroke: "#27272A",
-        strokeWidth: 2.5,
-        arrowEnd: true,
-        draw: [
-          { t: 58.2, value: 0 },
-          { t: 58.85, value: 1, easing: "easeOutCubic" }
-        ],
-        pulse: [
-          { t: 59, value: 0 },
-          { t: 61.5, value: 1, easing: "linear" },
-          { t: 61.51, value: 0 },
-          { t: 64.2, value: 1, easing: "linear" }
-        ],
-        pulseColor: "#C42C61",
-        pulseRadius: 5,
-        emissive: 0.7
-      },
-      {
-        id: "act7-stem-html",
-        type: "html",
-        from: 54.45,
-        to: 67,
-        x: 620,
-        y: springTo(54.45, 152, 112, { easing: "springSnappy" }),
-        z: [
-          { t: 59.5, value: 0 },
-          { t: 60.8, value: 75, easing: "springGentle" },
-          { t: 66, value: 75 },
-          { t: 66.9, value: 0, easing: "springGentle" }
-        ],
-        rotateY: [
-          { t: 59.5, value: 0 },
-          { t: 60.8, value: -4.5, easing: "springGentle" },
-          { t: 66, value: -3.5 },
-          { t: 66.9, value: 0, easing: "springGentle" }
-        ],
-        motionBlur: 0.45,
-        width: 592,
-        height: 486,
-        radius: 20,
-        dpr: 3,
-        shadow: { color: "rgba(15, 23, 42, 0.12)", blur: 32, offsetY: 14 },
-        html: audioStemMarkup,
-        css: audioStemCss
-      },
-      {
-        id: "act7-foot-note",
-        type: "text",
-        from: 55,
-        to: 67,
-        x: 68,
-        y: 638,
-        text: "100% procedural WebGPU WGSL Compute + Rust WASM \xB7 Mechanical keys, clicks, shaders & particles \xB7 Zero music",
-        fontSize: 15,
-        fontWeight: 600,
-        color: "#52525B"
-      },
-      {
-        id: "act7-cursor",
-        type: "cursor",
-        from: 59.2,
-        to: 66.6,
-        size: 26,
-        fill: "#18181B",
-        stroke: "#FFFFFF",
-        rippleColor: "#C42C61",
-        waypoints: [
-          { t: 59.2, x: 420, y: 500 },
-          { t: 61.3, x: 1096, y: 546, arc: -36 },
-          { t: 61.85, x: 1096, y: 546, click: true },
-          { t: 63.9, x: 920, y: 365, arc: 24 },
-          { t: 66.3, x: 920, y: 365 }
-        ]
-      },
-      // =========================================================================
-      // ACT 8 (67.0s – 73.0s): WEBGPU PARTICLE TRANSITION + `motion.bebou.app` LOCKUP
-      // =========================================================================
-      {
-        id: "act7-grid",
-        type: "grid",
-        from: 67,
-        to: 73,
-        spacing: 48,
-        color: "#171722",
-        variant: "lines",
-        lineWidth: 1
-      },
-      {
-        id: "act8-gpu-particles",
-        type: "gpuParticles",
-        from: 66.85,
-        to: 73,
-        preset: "shards",
-        count: 9e4,
-        shape: "spark",
-        shardRatio: 0.014,
-        shardShapes: ["tri", "square", "diamond", "ring"],
-        size: 1.7,
-        shardSize: 7.4,
-        stretch: 2.4,
-        blend: "additive",
-        exposure: 1.15,
-        emissive: 1.25,
-        springStiffness: 56,
-        springDamping: 0.88,
-        palette: ["#FFD23F", "#FF7EA7", "#FF6B2B", "#FFF6D8"],
-        shardPalette: ["#38BDF8", "#34D399", "#FF7EA7", "#FFD23F"],
-        seed: 808,
-        opacity: [
-          { t: 66.85, value: 0 },
-          { t: 67.02, value: 1, easing: "easeOutCubic" },
-          { t: 68.7, value: 1 },
-          { t: 69.3, value: 0.72, easing: "easeInOutCubic" },
-          { t: 73, value: 0.72 }
-        ],
-        interactive: {
-          enabled: true,
-          mode: "vortex",
-          radius: 195,
-          strength: 2200,
-          dragBoost: 2.2
-        },
-        targets: [
-          {
-            at: 66.85,
-            kind: "vortex",
-            radius: 230,
-            innerRadius: 95,
-            palette: ["#FFD23F", "#FF7EA7", "#FF6B2B", "#FFF6D8"],
-            shardPalette: ["#38BDF8", "#34D399", "#FF7EA7", "#FFD23F"]
-          },
-          {
-            at: 67.15,
-            kind: "text",
-            text: "BEBOU MOTION",
-            fontSize: 80,
-            fontWeight: 900,
-            letterSpacing: 7,
-            offsetX: 640,
-            offsetY: 318,
-            edgeWeight: 2.3,
-            transition: "morph",
-            transitionDuration: 0.72,
-            hold: 0.82,
-            palette: ["#FFD23F", "#FF7EA7", "#FFFFFF"],
-            shardPalette: ["#38BDF8", "#FFD23F", "#FF7EA7"]
-          },
-          {
-            at: 68.7,
-            kind: "vortex",
-            radius: 405,
-            innerRadius: 295,
-            transition: "shatter",
-            burstImpulse: 560,
-            transitionDuration: 0.78,
-            palette: ["#38BDF8", "#818CF8", "#FF7EA7", "#FFD23F"],
-            shardPalette: ["#38BDF8", "#34D399", "#FF7EA7", "#FFD23F"]
-          }
-        ]
-      },
-      {
-        id: "act7-lockup",
-        type: "group",
-        fixed: true,
-        from: 68.3,
-        to: 73,
-        x: 640,
-        y: 344,
-        opacity: [
-          { t: 68.3, value: 0 },
-          { t: 68.7, value: 1, easing: "easeOutCubic" },
-          { t: 73, value: 1 }
-        ],
-        children: [
-          {
-            id: "a7-kicker",
-            type: "text",
-            x: 0,
-            y: -92,
-            text: "OPEN-SOURCE 4K WEBGPU MOTION, PARTICLES & AUDIO ENGINE",
-            fontSize: 14.5,
-            fontWeight: 800,
-            letterSpacing: 4.5,
-            color: "#FF7EA7",
-            align: "center",
-            baseline: "middle",
-            opacity: [
-              { t: 68.6, value: 0 },
-              { t: 69.05, value: 1, easing: "easeOutCubic" }
-            ]
-          },
-          {
-            id: "a7-title",
-            type: "text",
-            from: 68.3,
-            x: 0,
-            y: -26,
-            text: "BEBOU MOTION",
-            fontSize: 80,
-            fontWeight: 900,
-            letterSpacing: 7,
-            color: "#FFFFFF",
-            align: "center",
-            baseline: "middle",
-            opacity: [
-              { t: 68.3, value: 0 },
-              { t: 68.7, value: 1, easing: "easeOutCubic" }
-            ]
-          },
-          {
-            id: "a7-rule",
-            type: "rect",
-            x: -180,
-            y: 26,
-            width: 360,
-            height: 3,
-            fill: "#FFD23F",
-            scaleX: [
-              { t: 68.3, value: 0 },
-              { t: 69.05, value: 1, easing: "easeOutExpo" }
-            ]
-          },
-          {
-            id: "a7-pill-bg",
-            type: "card",
-            x: -175,
-            y: 50,
-            width: 350,
-            height: 48,
-            radius: 12,
-            fill: "#FFD23F",
-            opacity: [
-              { t: 68.45, value: 0 },
-              { t: 68.95, value: 1, easing: "springSnappy" }
-            ]
-          },
-          {
-            id: "a7-pill-txt",
-            type: "text",
-            x: 0,
-            y: 74,
-            text: "motion.bebou.app",
-            fontSize: 22,
-            fontWeight: 900,
-            fontFamily: "mono",
-            color: "#2B1A10",
-            align: "center",
-            baseline: "middle",
-            opacity: [
-              { t: 68.45, value: 0 },
-              { t: 68.95, value: 1, easing: "springSnappy" }
-            ]
-          },
-          {
-            id: "a7-sub",
-            type: "text",
-            x: 0,
-            y: 128,
-            text: "CODE + HTML/CSS  \xB7  GPU SHADERS  \xB7  100K PARTICLES  \xB7  SFX WAV STEM",
-            fontSize: 13.5,
-            fontWeight: 700,
-            letterSpacing: 1.9,
-            color: "#CBD5E1",
-            align: "center",
-            baseline: "middle",
-            opacity: [
-              { t: 68.8, value: 0 },
-              { t: 69.35, value: 1, easing: "easeOutCubic" }
-            ]
-          },
-          {
-            id: "a7-cli",
-            type: "text",
-            x: 0,
-            y: 162,
-            text: "npx github:PPACI/bebou-motion render --demo motion-flagship-reel --resolution 4k --audio",
-            fontSize: 13.5,
-            fontWeight: 600,
-            fontFamily: "mono",
-            color: "#94A3B8",
-            align: "center",
-            baseline: "middle",
-            opacity: [
-              { t: 69.1, value: 0 },
-              { t: 69.65, value: 1, easing: "easeOutCubic" }
-            ]
-          }
-        ]
-      },
-      // =========================================================================
-      // CRISP CUT FLASHES BETWEEN ACTS (kept short ~0.3s so pacing stays snappy)
-      // =========================================================================
-      {
-        id: "flash-1",
-        type: "rect",
-        fixed: true,
-        from: 7.92,
-        to: 8.22,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#FFFFFF",
-        opacity: [
-          { t: 7.92, value: 0 },
-          { t: 8.02, value: 0.85 },
-          { t: 8.22, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      {
-        id: "flash-2",
-        type: "rect",
-        fixed: true,
-        from: 18.42,
-        to: 18.72,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#FFFFFF",
-        opacity: [
-          { t: 18.42, value: 0 },
-          { t: 18.52, value: 0.82 },
-          { t: 18.72, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      // Physical WebGPU compute shards shatter bursting right on the Act 3 -> Act 4 (HD-2D Cathedral) cut
-      {
-        id: "trans-a3-a4-particles",
-        type: "gpuParticles",
-        from: 28.98,
-        to: 30.15,
-        preset: "shards",
-        count: 6e4,
-        shape: "spark",
-        shardRatio: 0.015,
-        shardShapes: ["tri", "square", "diamond", "ring"],
-        size: 1.8,
-        shardSize: 7.5,
-        stretch: 2.8,
-        blend: "additive",
-        exposure: 1.15,
-        emissive: 1.4,
-        palette: ["#FFD23F", "#FF7EA7", "#FF6B2B", "#FFF5D6"],
-        shardPalette: ["#38BDF8", "#FFD23F", "#FF7EA7"],
-        seed: 304,
-        opacity: [
-          { t: 28.98, value: 0 },
-          { t: 29.06, value: 0.96, easing: "easeOutCubic" },
-          { t: 29.35, value: 0.9 },
-          { t: 30.15, value: 0, easing: "easeOutCubic" }
-        ],
-        targets: [
-          {
-            at: 28.98,
-            kind: "vortex",
-            radius: 170,
-            innerRadius: 55
-          },
-          {
-            at: 29.04,
-            kind: "field",
-            transition: "shatter",
-            burstImpulse: 1050,
-            transitionDuration: 0.35
-          }
-        ]
-      },
-      {
-        id: "flash-4",
-        type: "rect",
-        fixed: true,
-        from: 35.92,
-        to: 36.22,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#FFE4E6",
-        opacity: [
-          { t: 35.92, value: 0 },
-          { t: 36.02, value: 0.78 },
-          { t: 36.22, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      {
-        id: "flash-5",
-        type: "rect",
-        fixed: true,
-        from: 39.42,
-        to: 39.76,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#FEF08A",
-        opacity: [
-          { t: 39.42, value: 0 },
-          { t: 39.52, value: 0.88 },
-          { t: 39.76, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      {
-        id: "flash-6",
-        type: "rect",
-        fixed: true,
-        from: 43.42,
-        to: 43.72,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#FFFFFF",
-        opacity: [
-          { t: 43.42, value: 0 },
-          { t: 43.52, value: 0.9 },
-          { t: 43.72, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      {
-        id: "flash-7",
-        type: "rect",
-        fixed: true,
-        from: 53.92,
-        to: 54.22,
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
-        fill: "#FFFFFF",
-        opacity: [
-          { t: 53.92, value: 0 },
-          { t: 54.02, value: 0.8 },
-          { t: 54.22, value: 0, easing: "easeOutCubic" }
-        ]
-      }
-    ]
-  };
-}
-
-// dist/demos/gpuParticlesShowcase.js
-function createGpuParticlesShowcaseScene(trailerAssets) {
-  return {
-    id: "gpu-particles",
-    title: "WebGPU Compute Particles \u2014 Shards & Morph",
-    description: "100,000 WebGPU compute particles: curl-noise shards vortex, kinetic particle typography, figure-8 shatter fusion, and live cursor physics.",
-    width: 1280,
-    height: 720,
-    fps: 60,
-    duration: 9.5,
-    background: "#05060A",
-    shutterAngle: 180,
-    shader: {
-      preset: "studio",
-      hdr: true,
-      toneMap: "agx",
-      bloom: 0.48,
-      bloomThreshold: 0.86,
-      bloomRadius: 1.2,
-      vignette: 0.22,
-      clarity: 0.22
-    },
-    shaderCues: [
-      {
-        start: 0,
-        preset: "studio",
-        hdr: true,
-        toneMap: "agx",
-        bloom: 0.48,
-        bloomThreshold: 0.86,
-        bloomRadius: 1.2,
-        vignette: 0.22,
-        clarity: 0.22,
-        label: "Shards Vortex"
-      },
-      {
-        start: 3,
-        fade: 0.35,
-        preset: "anamorphic",
-        hdr: true,
-        toneMap: "agx",
-        bloom: 0.5,
-        bloomThreshold: 0.88,
-        bloomRadius: 1.22,
-        dof: 0.14,
-        chromatic: 0.22,
-        vignette: 0.18,
-        label: "Kinetic Typography"
-      },
-      {
-        start: 6.2,
-        fade: 0.35,
-        preset: "manhwa",
-        hdr: true,
-        toneMap: "aces",
-        animeInk: 0.28,
-        animeBands: 0,
-        animeHalation: 0.72,
-        bloom: 0.54,
-        bloomThreshold: 0.84,
-        bloomRadius: 1.26,
-        chromatic: 0.32,
-        vignette: 0.2,
-        label: "Shader Fusion"
-      }
-    ],
-    assets: trailerAssets ? { ...trailerAssets } : void 0,
-    camera: [
-      { t: 0, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusDistance: 0, aperture: 0 },
-      { t: 2.9, x: 640, y: 360, zoom: 1.03, tiltX: 0, tiltY: 0, focusDistance: 0, aperture: 0, easing: "easeInOutCubic" },
-      { t: 3.6, x: 640, y: 360, zoom: 1, tiltX: 1.5, tiltY: -2.5, focusDistance: 0, aperture: 0.3, easing: "springGentle" },
-      { t: 6.1, x: 640, y: 360, zoom: 1, tiltX: 1.5, tiltY: 2.5, focusDistance: 0, aperture: 0.3, easing: "easeInOutCubic" },
-      { t: 7.4, x: 640, y: 360, zoom: 1.06, tiltX: -3.5, tiltY: 5.5, focusDistance: 0, aperture: 0.38, easing: "springGentle" },
-      { t: 9.5, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusDistance: 0, aperture: 0, easing: "easeInOutCubic" }
-    ],
-    layers: [
-      {
-        id: "particles-curl-bg",
-        type: "gradient",
-        kind: "shader",
-        width: 1280,
-        height: 720,
-        baseColor: "#05060A",
-        blobBlend: "screen",
-        auroraNoise: 0.24,
-        auroraStyle: "curl",
-        auroraScale: 0.95,
-        auroraSpeed: 0.36,
-        lightLeakStreak: 0.42,
-        blobs: [
-          {
-            from: 0,
-            to: 3.3,
-            x: 340,
-            y: 360,
-            radiusX: 520,
-            radiusY: 320,
-            angle: -16,
-            color: "#FF5A1F",
-            opacity: [
-              { t: 0, value: 0.22 },
-              { t: 2.8, value: 0.26 },
-              { t: 3.3, value: 0 }
-            ],
-            emissive: 0.35,
-            driftX: 28,
-            driftY: -16,
-            speed: 0.5
-          },
-          {
-            from: 0,
-            to: 6.5,
-            x: 940,
-            y: 380,
-            radiusX: 540,
-            radiusY: 340,
-            angle: 14,
-            color: "#2563EB",
-            opacity: [
-              { t: 0, value: 0.16 },
-              { t: 3.3, value: 0.28 },
-              { t: 6.5, value: 0 }
-            ],
-            emissive: 0.4,
-            driftX: -24,
-            driftY: 18,
-            speed: 0.45
-          },
-          {
-            from: 6,
-            to: 9.5,
-            x: 640,
-            y: 360,
-            radiusX: 640,
-            radiusY: 300,
-            angle: -10,
-            color: "#06B6D4",
-            opacity: [
-              { t: 6, value: 0 },
-              { t: 6.5, value: 0.28 },
-              { t: 9.5, value: 0.2 }
-            ],
-            emissive: 0.5,
-            driftX: 32,
-            speed: 0.6
-          }
-        ]
-      },
-      {
-        id: "shards-sim",
-        type: "gpuParticles",
-        preset: "shards",
-        count: 1e5,
-        shape: "spark",
-        shardRatio: 0.012,
-        shardShapes: ["tri", "square", "diamond", "ring"],
-        size: 1.65,
-        shardSize: 8.2,
-        stretch: 2.8,
-        shardStroke: 0.14,
-        colorMode: "palette",
-        blend: "additive",
-        exposure: 1.2,
-        emissive: [
-          { t: 0, value: 0.9 },
-          { t: 3, value: 1.1, easing: "easeInOutCubic" },
-          { t: 6.2, value: 1.45, easing: "easeOutExpo" },
-          { t: 7.4, value: 1.15, easing: "easeOutCubic" }
-        ],
-        springStiffness: 40,
-        springDamping: 0.84,
-        seed: 1337,
-        interactive: {
-          enabled: true,
-          mode: "vortex",
-          radius: 190,
-          strength: 2200,
-          dragBoost: 2.2
-        },
-        targets: [
-          {
-            at: 0,
-            kind: "vortex",
-            radius: 220,
-            innerRadius: 105,
-            palette: ["#FF7A18", "#FF2E63", "#FFD166", "#FFF4D2"],
-            shardPalette: ["#38BDF8", "#34D399", "#F472B6", "#FACC15"]
-          },
-          {
-            at: 3,
-            kind: "text",
-            text: "BEBOU MOTION",
-            fontSize: 116,
-            fontWeight: 800,
-            letterSpacing: 6,
-            edgeWeight: 2.2,
-            transition: "morph",
-            transitionDuration: 0.95,
-            hold: 2.1,
-            palette: ["#38BDF8", "#818CF8", "#F8FAFC"],
-            shardPalette: ["#FFD23F", "#F472B6"]
-          },
-          {
-            at: 6.2,
-            kind: "figure8",
-            radius: 190,
-            lobeSpread: 1.45,
-            transition: "shatter",
-            burstImpulse: 740,
-            transitionDuration: 1,
-            palette: ["#10B981", "#06B6D4", "#EC4899", "#FEF08A"],
-            shardPalette: ["#FACC15", "#38BDF8", "#F472B6"]
-          }
-        ]
-      },
-      {
-        id: "particles-act1-chip",
-        type: "badge",
-        from: 0.15,
-        to: 2.9,
-        x: 34,
-        y: 34,
-        z: 45,
-        rotateY: [
-          { t: 0.15, value: -10 },
-          { t: 0.7, value: 0, easing: "easeOutCubic" }
-        ],
-        emissive: 0.45,
-        motionBlur: 0.4,
-        text: "01 \xB7 CURL-NOISE VORTEX \xB7 HDR AGX",
-        fill: "rgba(12, 14, 22, 0.86)",
-        color: "#F8FAFC",
-        stroke: "#272A3A",
-        dotColor: "#FF7A18",
-        fontSize: 12,
-        opacity: [
-          { t: 0.15, value: 0 },
-          { t: 0.45, value: 1, easing: "easeOutCubic" },
-          { t: 2.6, value: 1 },
-          { t: 2.9, value: 0 }
-        ]
-      },
-      {
-        id: "particles-act2-chip",
-        type: "badge",
-        from: 3.05,
-        to: 6.1,
-        x: 34,
-        y: 34,
-        z: 45,
-        rotateY: [
-          { t: 3.05, value: -10 },
-          { t: 3.6, value: 0, easing: "easeOutCubic" }
-        ],
-        emissive: 0.5,
-        motionBlur: 0.4,
-        text: "02 \xB7 SPRING PARTICLE MORPH",
-        fill: "rgba(12, 14, 22, 0.86)",
-        color: "#F8FAFC",
-        stroke: "#272A3A",
-        dotColor: "#38BDF8",
-        fontSize: 12,
-        opacity: [
-          { t: 3.05, value: 0 },
-          { t: 3.35, value: 1, easing: "easeOutCubic" },
-          { t: 5.8, value: 1 },
-          { t: 6.1, value: 0 }
-        ]
-      },
-      {
-        id: "particles-act3-chip",
-        type: "badge",
-        from: 6.25,
-        to: 9.4,
-        x: 34,
-        y: 34,
-        z: 45,
-        rotateY: [
-          { t: 6.25, value: -10 },
-          { t: 6.8, value: 0, easing: "easeOutCubic" }
-        ],
-        emissive: 0.55,
-        motionBlur: 0.4,
-        text: "03 \xB7 SHATTER FUSION \xB7 ACES BLOOM",
-        fill: "rgba(12, 14, 22, 0.86)",
-        color: "#F8FAFC",
-        stroke: "#272A3A",
-        dotColor: "#10B981",
-        fontSize: 12,
-        opacity: [
-          { t: 6.25, value: 0 },
-          { t: 6.55, value: 1, easing: "easeOutCubic" },
-          { t: 9.1, value: 1 },
-          { t: 9.4, value: 0 }
-        ]
-      },
-      {
-        id: "particles-hud",
-        type: "text",
-        fixed: true,
-        x: 32,
-        y: 682,
-        text: "100,000 WEBGPU COMPUTE PARTICLES \xB7 HDR DUAL-KAWASE BLOOM \xB7 MOVE CURSOR TO DISTURB",
-        fontSize: 12,
-        fontWeight: 600,
-        fontFamily: "mono",
-        letterSpacing: 1.5,
-        color: "rgba(248, 250, 252, 0.68)",
-        align: "left",
-        baseline: "middle"
-      }
-    ]
-  };
-}
-
-// dist/demos/launchReel.js
-function createLaunchReelScene() {
-  return {
-    id: "launch-reel",
-    title: "Bebou Motion \u2014 Launch Reel",
-    description: "Code-driven launch reel with HDR AgX bloom, Curl-FBM light-leak transitions, 2.5D tilted Bento cards with rack-focus DoF, blurMask reveals, and GPU motion blur.",
-    width: 1280,
-    height: 720,
-    fps: 60,
-    duration: 11,
-    background: "#F5F5F7",
-    shutterAngle: 180,
-    shader: {
-      preset: "studio",
-      hdr: true,
-      toneMap: "agx",
-      bloom: 0.18,
-      bloomThreshold: 0.96,
-      bloomRadius: 1.15
-    },
-    shaderCues: [
-      {
-        start: 0,
-        preset: "studio",
-        hdr: true,
-        toneMap: "agx",
-        bloom: 0.18,
-        bloomThreshold: 0.96,
-        bloomRadius: 1.15,
-        background: "#F5F5F7",
-        label: "Kinetic Hook & Apple Bento"
-      },
-      {
-        start: 9.15,
-        fade: 0.28,
-        preset: "cinema",
-        hdr: true,
-        toneMap: "agx",
-        bloom: 0.36,
-        bloomThreshold: 0.88,
-        bloomRadius: 1.22,
-        background: "#0B0B10",
-        label: "HDR Curl-FBM Outro Payoff"
-      }
-    ],
-    camera: [
-      { t: 0, x: 640, y: 360, zoom: 1.14, focusDistance: 0, aperture: 0 },
-      { t: 1.15, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" },
-      { t: 3.9, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0 },
-      // Smooth Screen-Studio zoom + 2.5D rack-focus onto Encode Speed Bento card (z=65)
-      { t: 4.55, x: 875, y: 270, zoom: 1.46, focusDistance: 65, aperture: 0.54, easing: "springGentle" },
-      { t: 5.55, x: 875, y: 270, zoom: 1.46, focusDistance: 65, aperture: 0.54 },
-      // Pan across to the dark 120fps anchor card (z=65) with directional blur + rack-focus
-      { t: 6.25, x: 350, y: 280, zoom: 1.42, focusDistance: 65, aperture: 0.54, easing: "spring" },
-      { t: 7.15, x: 350, y: 280, zoom: 1.42, focusDistance: 65, aperture: 0.54 },
-      // Pull back to full Bento grid for cursor click & payoff
-      { t: 7.85, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" },
-      { t: 9.15, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0 },
-      { t: 9.65, x: 640, y: 360, zoom: 1, focusDistance: 60, aperture: 0.35, easing: "springGentle" },
-      { t: 11, x: 640, y: 360, zoom: 1, focusDistance: 60, aperture: 0.35 }
-    ],
-    layers: [
-      // Leading WebGPU Curl-FBM + lightLeakStreak lighting backdrop active for Beat 3 dark outro payoff
-      {
-        id: "launch-curl-outro-bg",
-        type: "gradient",
-        kind: "shader",
-        from: 9.15,
-        to: 11,
-        width: 1280,
-        height: 720,
-        baseColor: "#0B0B10",
-        blobBlend: "screen",
-        auroraNoise: 0.28,
-        auroraStyle: "curl",
-        auroraScale: 1,
-        auroraSpeed: 0.42,
-        lightLeakStreak: 0.52,
-        blobs: [
-          {
-            x: 340,
-            y: 260,
-            radiusX: 540,
-            radiusY: 260,
-            angle: -18,
-            color: "#D3336A",
-            opacity: 0.32,
-            emissive: 0.65,
-            driftX: 28,
-            speed: 0.5
-          },
-          {
-            x: 960,
-            y: 470,
-            radiusX: 540,
-            radiusY: 260,
-            angle: 16,
-            color: "#FFD23F",
-            opacity: 0.24,
-            emissive: 0.55,
-            driftX: -24,
-            speed: 0.45
-          }
-        ]
-      },
-      {
-        id: "bg-dots",
-        type: "grid",
-        to: 9.18,
-        z: -90,
-        spacing: 32,
-        color: "#E2E2E8",
-        variant: "dots",
-        dotRadius: 1.2,
-        blurMask: { left: 64, right: 64, top: 44, bottom: 44, blur: 8 }
-      },
-      // === BEAT 1 (0.0s - 2.65s): Kinetic Hook + Strikethrough Replace ===
-      {
-        id: "hook-badge",
-        type: "badge",
-        from: 0.05,
-        to: 2.6,
-        x: 562,
-        y: 196,
-        motionBlur: 0.4,
-        text: "bebou-motion v1.0",
-        fill: "#FFFFFF",
-        color: "#2B1A10",
-        stroke: "#E4E4E7",
-        dotColor: "#D3336A",
-        opacity: [
-          { t: 0.05, value: 0 },
-          { t: 0.35, value: 1, easing: "easeOutCubic" },
-          { t: 2.35, value: 1 },
-          { t: 2.6, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      {
-        id: "hook-old",
-        type: "text",
-        from: 0.12,
-        to: 2.55,
-        x: 640,
-        y: [
-          { t: 0.12, value: 268 },
-          { t: 1.1, value: 242, easing: "spring" }
-        ],
-        motionBlur: 0.55,
-        text: "Screen recording",
-        fontSize: 68,
-        fontWeight: 800,
-        color: "#71717A",
-        align: "center",
-        letterSpacing: -2.2,
-        stagger: "word",
-        staggerDelay: 0.08,
-        strikethrough: [
-          { t: 0.72, value: 0 },
-          { t: 1.12, value: 1, easing: "easeOutExpo" }
-        ],
-        strikethroughColor: "#D3336A",
-        opacity: [
-          { t: 0.12, value: 1 },
-          { t: 1.15, value: 0.45, easing: "easeOutCubic" },
-          { t: 2.3, value: 0.45 },
-          { t: 2.55, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      {
-        id: "hook-new",
-        type: "text",
-        from: 1.05,
-        to: 2.65,
-        x: 640,
-        y: 334,
-        motionBlur: 0.5,
-        text: "Motion from code.",
-        fontSize: 78,
-        fontWeight: 800,
-        color: "#18181B",
-        align: "center",
-        letterSpacing: -2.8,
-        stagger: "word",
-        staggerDelay: 0.075,
-        blur: [
-          { t: 1.05, value: 10 },
-          { t: 1.48, value: 0, easing: "easeOutCubic" }
-        ],
-        opacity: [
-          { t: 1.05, value: 0 },
-          { t: 1.32, value: 1, easing: "easeOutCubic" },
-          { t: 2.35, value: 1 },
-          { t: 2.65, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      {
-        id: "hook-sub",
-        type: "text",
-        from: 1.45,
-        to: 2.6,
-        x: 640,
-        y: 432,
-        blurMask: { left: 32, right: 32, blur: 5 },
-        text: "HDR AgX \xB7 2.5D Optics \xB7 WebCodecs MP4",
-        fontSize: 20,
-        fontWeight: 500,
-        color: "#52525B",
-        align: "center",
-        letterSpacing: -0.2,
-        opacity: [
-          { t: 1.45, value: 0 },
-          { t: 1.78, value: 1, easing: "easeOutCubic" },
-          { t: 2.35, value: 1 },
-          { t: 2.6, value: 0, easing: "easeOutCubic" }
-        ]
-      },
-      // Subtle Curl-FBM + lightLeakStreak optical transition sweep between Beat 1 and Beat 2
-      {
-        id: "beat1-to-2-leak",
-        type: "gradient",
-        kind: "shader",
-        from: 2.35,
-        to: 3.1,
-        width: 1280,
-        height: 720,
-        baseColor: "#000000",
-        blendMode: "screen",
-        auroraNoise: 0.34,
-        auroraStyle: "curl",
-        auroraScale: 1.1,
-        auroraSpeed: 0.65,
-        lightLeakStreak: 0.6,
-        emissive: 0.65,
-        opacity: [
-          { t: 2.35, value: 0 },
-          { t: 2.68, value: 0.24, easing: "easeOutCubic" },
-          { t: 3.1, value: 0, easing: "easeOutCubic" }
-        ],
-        blobs: [
-          {
-            x: [
-              { t: 2.35, value: 220 },
-              { t: 3.1, value: 1080, easing: "easeInOutCubic" }
-            ],
-            y: 360,
-            radiusX: 460,
-            radiusY: 220,
-            angle: -18,
-            color: "#FFD23F",
-            opacity: 0.6,
-            emissive: 0.7
-          },
-          {
-            x: [
-              { t: 2.35, value: 420 },
-              { t: 3.1, value: 1200, easing: "easeInOutCubic" }
-            ],
-            y: 340,
-            radiusX: 380,
-            radiusY: 200,
-            angle: -14,
-            color: "#D3336A",
-            opacity: 0.5,
-            emissive: 0.6
-          }
-        ]
-      },
-      // === BEAT 2 (2.65s - 9.2s): 2.5D Apple Bento Grid with Live Rack-Focus ===
-      {
-        id: "bento-title",
-        type: "text",
-        from: 2.65,
-        to: 9.2,
-        x: 72,
-        y: 48,
-        motionBlur: 0.4,
-        text: "Engineered for 120 fps motion",
-        fontSize: 28,
-        fontWeight: 700,
-        color: "#18181B",
-        letterSpacing: -0.8,
-        stagger: "word",
-        staggerDelay: 0.05,
-        opacity: [
-          { t: 2.65, value: 0 },
-          { t: 2.95, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
-        ]
-      },
-      {
-        id: "bento-pill",
-        type: "badge",
-        from: 2.8,
-        to: 9.2,
-        x: 988,
-        y: 48,
-        text: "WebGPU + WebCodecs",
-        fill: "#FFFFFF",
-        color: "#18181B",
-        stroke: "#E4E4E7",
-        dotColor: "#17754A",
-        opacity: [
-          { t: 2.8, value: 0 },
-          { t: 3.1, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
-        ]
-      },
-      // Card 1 (Top-left): 2.5D Dark Anchor Card — 120 fps & Ring
-      {
-        id: "card-fps-group",
-        type: "group",
-        from: 2.75,
-        to: 9.2,
-        x: 72,
-        y: springTo(2.75, 146, 106, { easing: "springSnappy" }),
-        z: [
-          { t: 5.6, value: 0 },
-          { t: 6.25, value: 65, easing: "spring" },
-          { t: 7.15, value: 65 },
-          { t: 7.85, value: 0, easing: "springGentle" }
-        ],
-        rotateX: [
-          { t: 5.6, value: 0 },
-          { t: 6.25, value: 2.5, easing: "spring" },
-          { t: 7.15, value: 2.5 },
-          { t: 7.85, value: 0, easing: "springGentle" }
-        ],
-        motionBlur: 0.48,
-        opacity: [
-          { t: 2.75, value: 0 },
-          { t: 3, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
-        ],
-        children: [
-          {
-            id: "card-fps",
-            type: "card",
-            x: 0,
-            y: 0,
-            width: 520,
-            height: 276,
-            radius: 22,
-            fill: "#18181B",
-            shadow: { color: "rgba(15, 23, 42, 0.16)", blur: 36, offsetY: 16 }
-          },
-          {
-            id: "card-fps-label",
-            type: "text",
-            from: 2.9,
-            x: 34,
-            y: 32,
-            text: "DETERMINISTIC FRAME CLOCK",
-            fontSize: 12,
-            fontWeight: 700,
-            fontFamily: "mono",
-            color: "#A1A1AA",
-            letterSpacing: 1.1,
-            opacity: [
-              { t: 2.9, value: 0 },
-              { t: 3.15, value: 1 }
-            ]
-          },
-          {
-            id: "card-fps-num",
-            type: "counter",
-            from: 2.9,
-            x: 32,
-            y: 62,
-            value: [
-              { t: 2.95, value: 0 },
-              { t: 3.85, value: 120, easing: "easeOutExpo" }
-            ],
-            suffix: " fps",
-            fontSize: 82,
-            fontWeight: 800,
-            color: "#FFFFFF",
-            letterSpacing: -3.2,
-            opacity: [
-              { t: 2.9, value: 0 },
-              { t: 3.1, value: 1 }
-            ]
-          },
-          {
-            id: "card-fps-sub",
-            type: "text",
-            from: 3.05,
-            x: 34,
-            y: 168,
-            text: "Hardware H.264 encode in browser.\nZero dropped frames. Zero FFmpeg heat.",
-            fontSize: 16,
-            fontWeight: 500,
-            color: "#A1A1AA",
-            lineHeight: 1.45,
-            opacity: [
-              { t: 3.05, value: 0 },
-              { t: 3.3, value: 1 }
-            ]
-          }
-        ]
-      },
-      // HDR Emissive GPU progress ring synced in 2.5D to Card 1
-      {
-        id: "card-fps-ring",
-        type: "progressRing",
-        from: 3.1,
-        to: 9.2,
-        x: 512,
-        y: 214,
-        z: [
-          { t: 5.6, value: 0 },
-          { t: 6.25, value: 65, easing: "spring" },
-          { t: 7.15, value: 65 },
-          { t: 7.85, value: 0, easing: "springGentle" }
-        ],
-        emissive: 0.75,
-        radius: 44,
-        thickness: 9,
-        color: "#FFD23F",
-        trackColor: "#27272A",
-        label: "GPU",
-        labelColor: "#FFFFFF",
-        progress: [
-          { t: 3.15, value: 0 },
-          { t: 4.1, value: 1, easing: "springGentle" }
-        ],
-        opacity: [
-          { t: 3.1, value: 0 },
-          { t: 3.3, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
-        ]
-      },
-      // Card 2 (Top-right): 2.5D White Card — Export Time Comparison
-      {
-        id: "card-bench-group",
-        type: "group",
-        from: 2.83,
-        to: 9.2,
-        x: 612,
-        y: springTo(2.83, 146, 106, { easing: "springSnappy" }),
-        z: [
-          { t: 3.9, value: 0 },
-          { t: 4.55, value: 65, easing: "springGentle" },
-          { t: 5.55, value: 65 },
-          { t: 6.25, value: 0, easing: "spring" }
-        ],
-        rotateY: [
-          { t: 3.9, value: 0 },
-          { t: 4.55, value: -4, easing: "springGentle" },
-          { t: 5.55, value: -4 },
-          { t: 6.25, value: 0, easing: "spring" }
-        ],
-        motionBlur: 0.48,
-        opacity: [
-          { t: 2.83, value: 0 },
-          { t: 3.08, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
-        ],
-        children: [
-          {
-            id: "card-bench",
-            type: "card",
-            x: 0,
-            y: 0,
-            width: 596,
-            height: 276,
-            radius: 22,
-            fill: "#FFFFFF",
-            stroke: "#E4E4E7",
-            shadow: { color: "rgba(15, 23, 42, 0.06)", blur: 24, offsetY: 10 }
-          },
-          {
-            id: "card-bench-title",
-            type: "text",
-            from: 2.95,
-            x: 32,
-            y: 28,
-            text: "10s 1080p @ 60fps render time (lower is faster)",
-            fontSize: 16,
-            fontWeight: 700,
-            color: "#18181B",
-            opacity: [
-              { t: 2.95, value: 0 },
-              { t: 3.2, value: 1 }
-            ]
-          },
-          {
-            id: "card-bench-bars",
-            type: "barChart",
-            from: 3.2,
-            x: 32,
-            y: 70,
-            width: 530,
-            height: 180,
-            barHeight: 16,
-            gap: 24,
-            stagger: 0.14,
-            labelColor: "#27272A",
-            trackColor: "#F1F1F4",
-            bars: [
-              { label: "Headless DOM + FFmpeg CPU", value: 24, max: 25, color: "#D4D4D8", valueLabel: "24.0s" },
-              { label: "Realtime Tab Capture + x264", value: 16.5, max: 25, color: "#A1A1AA", valueLabel: "16.5s" },
-              { label: "bebou-motion (WebGPU + WebCodecs)", value: 1.6, max: 25, color: "#D3336A", valueLabel: "1.6s \xB7 15\xD7" }
-            ],
-            opacity: [
-              { t: 3.2, value: 0 },
-              { t: 3.4, value: 1 }
-            ]
-          }
-        ]
-      },
-      // Card 3 (Bottom-left): White Card — Analytical Spring Curve
-      {
-        id: "card-spring-group",
-        type: "group",
-        from: 2.91,
-        to: 9.2,
-        x: 72,
-        y: springTo(2.91, 442, 402, { easing: "springSnappy" }),
-        motionBlur: 0.45,
-        opacity: [
-          { t: 2.91, value: 0 },
-          { t: 3.16, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
-        ],
-        children: [
-          {
-            id: "card-spring",
-            type: "card",
-            x: 0,
-            y: 0,
-            width: 680,
-            height: 256,
-            radius: 22,
-            fill: "#FFFFFF",
-            stroke: "#E4E4E7",
-            shadow: { color: "rgba(15, 23, 42, 0.06)", blur: 24, offsetY: 10 }
-          },
-          {
-            id: "card-spring-title",
-            type: "text",
-            from: 3.05,
-            x: 32,
-            y: 28,
-            text: "Analytical spring physics & shutter motion blur",
-            fontSize: 16,
-            fontWeight: 700,
-            color: "#18181B",
-            opacity: [
-              { t: 3.05, value: 0 },
-              { t: 3.3, value: 1 }
-            ]
-          },
-          {
-            id: "card-spring-curve",
-            type: "sparkline",
-            from: 3.2,
-            x: 32,
-            y: 70,
-            width: 616,
-            height: 152,
-            values: [
-              0,
-              0.08,
-              0.28,
-              0.56,
-              0.84,
-              1.06,
-              1.16,
-              1.14,
-              1.07,
-              1,
-              0.96,
-              0.97,
-              0.99,
-              1.01,
-              1.01,
-              1,
-              1,
-              1,
-              1,
-              1
-            ],
-            stroke: "#D3336A",
-            strokeWidth: 3.5,
-            fillTop: "rgba(211, 51, 106, 0.16)",
-            fillBottom: "rgba(211, 51, 106, 0)",
-            gridLines: 3,
-            gridColor: "#EBEBF0",
-            draw: [
-              { t: 3.25, value: 0 },
-              { t: 4.5, value: 1, easing: "easeOutCubic" }
-            ],
-            opacity: [
-              { t: 3.2, value: 0 },
-              { t: 3.4, value: 1 }
-            ]
-          }
-        ]
-      },
-      // Card 4 (Bottom-right): Export CTA clicked by cursor
-      {
-        id: "card-cta-group",
-        type: "group",
-        from: 2.99,
-        to: 9.2,
-        x: 772,
-        y: springTo(2.99, 442, 402, { easing: "springSnappy" }),
-        motionBlur: 0.45,
-        opacity: [
-          { t: 2.99, value: 0 },
-          { t: 3.24, value: 1 },
-          { t: 8.85, value: 1 },
-          { t: 9.2, value: 0 }
-        ],
-        children: [
-          {
-            id: "card-cta",
-            type: "card",
-            x: 0,
-            y: 0,
-            width: 436,
-            height: 256,
-            radius: 22,
-            fill: "#FFFFFF",
-            stroke: "#E4E4E7",
-            shadow: { color: "rgba(15, 23, 42, 0.06)", blur: 24, offsetY: 10 }
-          },
-          {
-            id: "card-cta-title",
-            type: "text",
-            from: 3.15,
-            x: 32,
-            y: 30,
-            text: "One click or one CLI call",
-            fontSize: 18,
-            fontWeight: 700,
-            color: "#18181B",
-            opacity: [
-              { t: 3.15, value: 0 },
-              { t: 3.4, value: 1 }
-            ]
-          },
-          {
-            id: "card-cta-cmd",
-            type: "badge",
-            from: 3.25,
-            x: 32,
-            y: 70,
-            text: "bebou-motion render scene.toml",
-            fill: "#F5F5F7",
-            color: "#27272A",
-            stroke: "#E4E4E7",
-            fontSize: 13,
-            fontWeight: 600,
-            radius: 10,
-            opacity: [
-              { t: 3.25, value: 0 },
-              { t: 3.5, value: 1 }
-            ]
-          },
-          // Sun-yellow Export button (Bebou primary action)
-          {
-            id: "export-btn",
-            type: "card",
-            from: 3.3,
-            x: 32,
-            y: 132,
-            width: 220,
-            height: 52,
-            radius: 14,
-            fill: "#FFD23F",
-            shadow: { color: "rgba(247, 162, 27, 0.25)", blur: 16, offsetY: 6 },
-            scale: [
-              { t: 8.18, value: 1 },
-              { t: 8.26, value: 0.95, easing: "easeOutCubic" },
-              { t: 8.42, value: 1, easing: "springSnappy" }
-            ],
-            opacity: [
-              { t: 3.3, value: 0 },
-              { t: 3.55, value: 1 }
-            ]
-          },
-          {
-            id: "export-btn-txt",
-            type: "text",
-            from: 3.3,
-            x: 142,
-            y: 149,
-            text: "Export MP4",
-            fontSize: 16,
-            fontWeight: 700,
-            color: "#2B1A10",
-            align: "center",
-            opacity: [
-              { t: 3.3, value: 0 },
-              { t: 3.55, value: 1 }
-            ]
-          },
-          {
-            id: "exported-pill",
-            type: "badge",
-            from: 8.3,
-            x: 268,
-            y: 142,
-            text: "1.4s \xB7 2.1 MB",
-            fill: "#ECFDF5",
-            color: "#17754A",
-            stroke: "#A7F3D0",
-            dotColor: "#17754A",
-            opacity: [
-              { t: 8.3, value: 0 },
-              { t: 8.5, value: 1, easing: "springSnappy" }
-            ]
-          },
-          {
-            id: "cta-keycap",
-            type: "keycap",
-            from: 3.4,
-            x: 32,
-            y: 202,
-            keys: ["\u2318", "E"],
-            pressed: [
-              { t: 8.15, value: 0 },
-              { t: 8.24, value: 1, easing: "easeOutCubic" },
-              { t: 8.42, value: 0, easing: "springSnappy" }
-            ],
-            opacity: [
-              { t: 3.4, value: 0 },
-              { t: 3.65, value: 1 }
-            ]
-          }
-        ]
-      },
-      // Synthetic cursor glides in to click Export MP4
-      {
-        id: "hero-cursor",
-        type: "cursor",
-        from: 7.45,
-        to: 9.15,
-        size: 28,
-        fill: "#FFFFFF",
-        stroke: "#18181B",
-        rippleColor: "#D3336A",
-        waypoints: [
-          { t: 7.45, x: 1180, y: 660 },
-          { t: 8.18, x: 924, y: 560, click: true, arc: 0.11 },
-          { t: 9.15, x: 960, y: 530 }
-        ],
-        opacity: [
-          { t: 7.45, value: 0 },
-          { t: 7.65, value: 1 },
-          { t: 8.9, value: 1 },
-          { t: 9.15, value: 0 }
-        ]
-      },
-      // === BEAT 3 (9.2s - 11.0s): 2.5D HDR Outro Payoff over Curl-FBM Aurora ===
-      {
-        id: "outro-group",
-        type: "group",
-        from: 9.2,
-        to: 11,
-        x: 240,
-        y: springTo(9.2, 236, 200, { easing: "springSnappy" }),
-        z: [
-          { t: 9.2, value: 140 },
-          { t: 9.75, value: 60, easing: "springGentle" }
-        ],
-        rotateX: [
-          { t: 9.2, value: 7 },
-          { t: 9.8, value: 0, easing: "springGentle" }
-        ],
-        rotateY: [
-          { t: 9.2, value: -8 },
-          { t: 9.9, value: 0, easing: "springGentle" }
-        ],
-        motionBlur: 0.5,
-        opacity: [
-          { t: 9.2, value: 0 },
-          { t: 9.48, value: 1 }
-        ],
-        children: [
-          {
-            id: "outro-card",
-            type: "card",
-            x: 0,
-            y: 0,
-            width: 800,
-            height: 320,
-            radius: 28,
-            fill: "#18181B",
-            stroke: "#2E2E36",
-            strokeWidth: 1.5,
-            shadow: { color: "rgba(0, 0, 0, 0.45)", blur: 48, offsetY: 20 }
-          },
-          {
-            id: "outro-title",
-            type: "text",
-            from: 9.3,
-            x: 400,
-            y: 82,
-            text: "motion.bebou.app",
-            fontSize: 64,
-            fontWeight: 800,
-            color: "#FFFFFF",
-            align: "center",
-            letterSpacing: -2.2,
-            stagger: "char",
-            staggerDelay: 0.022
-          }
-        ]
-      },
-      {
-        id: "outro-sub",
-        type: "text",
-        from: 9.65,
-        to: 11,
-        x: 640,
-        y: 374,
-        z: 60,
-        emissive: 0.65,
-        text: "Open-source v1.0 HDR engine \xB7 github.com/PPACI/bebou-motion",
-        fontSize: 19,
-        fontWeight: 500,
-        fontFamily: "mono",
-        color: "#FFD23F",
-        align: "center",
-        opacity: [
-          { t: 9.65, value: 0 },
-          { t: 9.95, value: 1 }
-        ]
-      }
-    ]
-  };
-}
-
-// dist/demos/saasCommandCenter.js
-var SHARED_CSS = `
-.app-shell {
-  width: 100%; height: 100%;
-  background: #FFFFFF;
-  border: 1px solid #E4E4E7;
-  border-radius: 18px;
-  display: grid;
-  grid-template-columns: 204px 1fr 292px;
-  grid-template-rows: 46px 1fr;
-  overflow: hidden;
-  font-size: 13px;
-}
-.topbar {
-  grid-column: 1 / -1;
-  background: #FAFAFB;
-  border-bottom: 1px solid #E4E4E7;
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 0 16px;
-}
-.dots { display: flex; gap: 6px; align-items: center; }
-.dot { width: 10px; height: 10px; border-radius: 50%; }
-.crumb { display: flex; align-items: center; gap: 8px; font-weight: 600; color: #18181B; font-size: 12.5px; }
-.crumb span { color: #71717A; font-weight: 500; }
-.pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 99px; font-size: 11px; font-weight: 600; }
-.pill-ok { background: #ECFDF5; color: #17754A; border: 1px solid #A7F3D0; }
-.pill-warn { background: #FFFBEB; color: #B45309; border: 1px solid #FDE68A; }
-.pill-dark { background: #18181B; color: #FFFFFF; }
-.pill-muted { background: #F4F4F5; color: #52525B; border: 1px solid #E4E4E7; }
-.sdot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
-
-.sidebar {
-  background: #FAFAFB;
-  border-right: 1px solid #E4E4E7;
-  padding: 14px 10px;
-  display: flex; flex-direction: column; gap: 4px;
-}
-.nav-sec { font-size: 10.5px; font-weight: 700; color: #A1A1AA; letter-spacing: 0.06em; padding: 10px 10px 4px; text-transform: uppercase; }
-.nav-item {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 7px 10px; border-radius: 8px; color: #52525B; font-weight: 500; font-size: 12.5px;
-}
-.nav-item.active { background: #FFFFFF; color: #18181B; font-weight: 600; border: 1px solid #E4E4E7; }
-.nav-cnt { font-size: 11px; color: #71717A; font-family: ui-monospace, monospace; }
-
-.main-pane {
-  padding: 18px 20px;
-  display: flex; flex-direction: column; gap: 14px;
-  background: #FFFFFF;
-}
-.pane-hdr { display: flex; justify-content: space-between; align-items: flex-end; }
-.pane-hdr h1 { margin: 0; font-size: 19px; font-weight: 800; letter-spacing: -0.02em; }
-.pane-hdr p { margin: 2px 0 0; font-size: 12px; color: #71717A; }
-
-.kpi-strip {
-  display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
-}
-.kpi-box {
-  background: #F5F5F7; border: 1px solid #E8E8ED; border-radius: 12px; padding: 10px 12px;
-}
-.kpi-box.dark { background: #18181B; border-color: #18181B; color: #FFFFFF; }
-.kpi-lbl { font-size: 10.5px; font-weight: 600; color: #71717A; text-transform: uppercase; letter-spacing: 0.04em; }
-.kpi-box.dark .kpi-lbl { color: #A1A1AA; }
-.kpi-val { font-size: 22px; font-weight: 800; letter-spacing: -0.03em; margin-top: 2px; }
-.kpi-delta { font-size: 11px; font-weight: 600; color: #17754A; margin-top: 2px; }
-.kpi-box.dark .kpi-delta { color: #FFD23F; }
-
-.tbl {
-  width: 100%; border-collapse: separate; border-spacing: 0;
-  border: 1px solid #E4E4E7; border-radius: 12px; overflow: hidden; font-size: 12px;
-}
-.tbl th {
-  text-align: left; font-size: 10.5px; font-weight: 700; color: #71717A;
-  text-transform: uppercase; letter-spacing: 0.05em;
-  background: #FAFAFB; padding: 8px 12px; border-bottom: 1px solid #E4E4E7;
-}
-.tbl td {
-  padding: 10px 12px; border-bottom: 1px solid #F1F1F4; vertical-align: middle;
-}
-.tbl tr:last-child td { border-bottom: none; }
-.tbl tr.hl { background: #FFFBEB; }
-.mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11.5px; color: #3F3F46; }
-.btn-promote {
-  display: inline-block; background: #FFD23F; color: #2B1A10;
-  font-weight: 700; font-size: 11.5px; padding: 4px 10px; border-radius: 7px;
-}
-
-.inspector {
-  background: #FAFAFB;
-  border-left: 1px solid #E4E4E7;
-  padding: 16px;
-  display: flex; flex-direction: column; gap: 12px;
-}
-.ins-card {
-  background: #FFFFFF; border: 1px solid #E4E4E7; border-radius: 12px; padding: 12px;
-}
-.ins-card.dark { background: #18181B; border-color: #18181B; color: #FFFFFF; height: 224px; }
-.ins-title { font-size: 11px; font-weight: 700; color: #71717A; text-transform: uppercase; letter-spacing: 0.05em; }
-.ins-card.dark .ins-title { color: #A1A1AA; }
-.region-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
-.reg { background: #F5F5F7; border-radius: 8px; padding: 8px; }
-.reg-name { font-size: 11px; font-weight: 700; color: #18181B; font-family: ui-monospace, monospace; }
-.reg-ms { font-size: 12px; font-weight: 600; color: #17754A; margin-top: 2px; }
-`;
-function buildWorkspaceHtml(promoted) {
-  const euBadge = promoted ? `<span class="pill pill-ok"><span class="sdot" style="background:#17754A"></span>100% Live</span>` : `<span class="pill pill-warn"><span class="sdot" style="background:#D97706"></span>Canary 25%</span>`;
-  const euAction = promoted ? `<span class="mono" style="color:#17754A;font-weight:700">Synced</span>` : `<span class="btn-promote">Promote</span>`;
-  const rowClass = promoted ? "" : "hl";
-  const topPill = promoted ? `<span class="pill pill-ok"><span class="sdot" style="background:#17754A"></span>All 14 PoPs Healthy</span>` : `<span class="pill pill-warn"><span class="sdot" style="background:#D97706"></span>Canary Rollout Active</span>`;
-  return `
-<div class="app-shell">
-  <div class="topbar">
-    <div class="dots">
-      <span class="dot" style="background:#FF5F56"></span>
-      <span class="dot" style="background:#FFBD2E"></span>
-      <span class="dot" style="background:#27C93F"></span>
-      <div class="crumb" style="margin-left:10px">bebou-edge <span>/</span> production <span>/</span> deployments</div>
-    </div>
-    <div style="display:flex;gap:8px;align-items:center">
-      ${topPill}
-      <span class="pill pill-muted">\u2318K</span>
-    </div>
-  </div>
-
-  <div class="sidebar">
-    <div class="nav-sec">Workspace</div>
-    <div class="nav-item active"><span>Deployments</span><span class="nav-cnt">14</span></div>
-    <div class="nav-item"><span>Edge Workers</span><span class="nav-cnt">6</span></div>
-    <div class="nav-item"><span>Telemetry</span><span class="nav-cnt">120Hz</span></div>
-    <div class="nav-item"><span>Routing Rules</span><span class="nav-cnt">28</span></div>
-    <div class="nav-sec">Apps</div>
-    <div class="nav-item"><span>diagrams.bebou.app</span><span class="sdot" style="background:#17754A"></span></div>
-    <div class="nav-item"><span>motion.bebou.app</span><span class="sdot" style="background:#17754A"></span></div>
-    <div class="nav-item"><span>shipping.bebou.app</span><span class="sdot" style="background:#17754A"></span></div>
-    <div class="nav-item"><span>piggy.bebou.app</span><span class="sdot" style="background:#17754A"></span></div>
-  </div>
-
-  <div class="main-pane">
-    <div class="pane-hdr">
-      <div>
-        <h1>Global Edge Rollouts</h1>
-        <p>Zero-downtime traffic shifting \xB7 signed WASM &amp; WebGPU bundles</p>
-      </div>
-      <span class="pill pill-dark">v2.4.1 \xB7 #9f6f45f</span>
-    </div>
-
-    <div class="kpi-strip">
-      <div class="kpi-box dark">
-        <div class="kpi-lbl">Throughput</div>
-        <div class="kpi-val">184.2k/s</div>
-        <div class="kpi-delta">+18.4% vs prev</div>
-      </div>
-      <div class="kpi-box">
-        <div class="kpi-lbl">Global p99</div>
-        <div class="kpi-val">14.2 ms</div>
-        <div class="kpi-delta">-3.1 ms improved</div>
-      </div>
-      <div class="kpi-box">
-        <div class="kpi-lbl">Error Budget</div>
-        <div class="kpi-val">99.98%</div>
-        <div class="kpi-delta">0 failed checks</div>
-      </div>
-    </div>
-
-    <table class="tbl">
-      <thead>
-        <tr>
-          <th>Region</th><th>Release</th><th>Status</th><th>p99</th><th>Action</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td style="font-weight:700">us-east-1</td>
-          <td class="mono">v2.4.1</td>
-          <td><span class="pill pill-ok"><span class="sdot" style="background:#17754A"></span>100% Live</span></td>
-          <td class="mono">11.8 ms</td>
-          <td class="mono" style="color:#71717A">Synced</td>
-        </tr>
-        <tr class="${rowClass}">
-          <td style="font-weight:700">eu-west-3</td>
-          <td class="mono">v2.4.1</td>
-          <td>${euBadge}</td>
-          <td class="mono">12.4 ms</td>
-          <td>${euAction}</td>
-        </tr>
-        <tr>
-          <td style="font-weight:700">eu-central-1</td>
-          <td class="mono">v2.4.1</td>
-          <td><span class="pill pill-ok"><span class="sdot" style="background:#17754A"></span>100% Live</span></td>
-          <td class="mono">13.1 ms</td>
-          <td class="mono" style="color:#71717A">Synced</td>
-        </tr>
-        <tr>
-          <td style="font-weight:700">ap-northeast-1</td>
-          <td class="mono">v2.4.1</td>
-          <td><span class="pill pill-ok"><span class="sdot" style="background:#17754A"></span>100% Live</span></td>
-          <td class="mono">16.9 ms</td>
-          <td class="mono" style="color:#71717A">Synced</td>
-        </tr>
-      </tbody>
-    </table>
-  </div>
-
-  <div class="inspector">
-    <div class="ins-card dark">
-      <div class="ins-title">Live Edge Latency</div>
-      <div style="font-size:11.5px;color:#71717A;margin-top:4px">Streaming WebGPU telemetry</div>
-    </div>
-    <div class="ins-card">
-      <div class="ins-title">Regional Health</div>
-      <div class="region-grid">
-        <div class="reg"><div class="reg-name">CDG \xB7 Paris</div><div class="reg-ms">9.4 ms</div></div>
-        <div class="reg"><div class="reg-name">FRA \xB7 Frankf.</div><div class="reg-ms">12.1 ms</div></div>
-        <div class="reg"><div class="reg-name">IAD \xB7 Ashburn</div><div class="reg-ms">11.8 ms</div></div>
-        <div class="reg"><div class="reg-name">NRT \xB7 Tokyo</div><div class="reg-ms">16.9 ms</div></div>
-      </div>
-    </div>
-    <div class="ins-card" style="background:#F5F5F7">
-      <div class="ins-title">Build Artifact</div>
-      <div class="mono" style="margin-top:6px;font-size:11px">sha256:8c4a\u2026e91b \xB7 214 KB</div>
-    </div>
-  </div>
-</div>`;
-}
-var CMD_PALETTE_CSS = `
-.cmd {
-  width: 100%; height: 100%;
-  background: #18181B;
-  border: 1px solid #3F3F46;
-  border-radius: 16px;
-  color: #FFFFFF;
-  overflow: hidden;
-  display: flex; flex-direction: column;
-}
-.cmd-input {
-  padding: 14px 16px;
-  border-bottom: 1px solid #27272A;
-  display: flex; justify-content: space-between; align-items: center;
-  font-size: 14px; font-weight: 500;
-}
-.cmd-list { padding: 8px; display: flex; flex-direction: column; gap: 4px; }
-.cmd-row {
-  display: flex; justify-content: space-between; align-items: center;
-  padding: 10px 12px; border-radius: 10px; font-size: 13px; color: #D4D4D8;
-}
-.cmd-row.selected { background: #27272A; color: #FFFFFF; font-weight: 600; border-left: 3px solid #FFD23F; }
-.kbd { font-family: ui-monospace, monospace; font-size: 11px; background: #09090B; color: #A1A1AA; padding: 2px 6px; border-radius: 5px; border: 1px solid #3F3F46; }
-`;
-var CMD_PALETTE_HTML = `
-<div class="cmd">
-  <div class="cmd-input">
-    <span>Promote <strong style="color:#FFD23F">eu-west-3</strong> canary\u2026</span>
-    <span class="kbd">ESC</span>
-  </div>
-  <div class="cmd-list">
-    <div class="cmd-row selected">
-      <span>Promote eu-west-3 \u2192 100% traffic (zero-downtime)</span>
-      <span class="kbd">\u21B5</span>
-    </div>
-    <div class="cmd-row">
-      <span>Inspect regional tail latency (p99)</span>
-      <span class="kbd">G L</span>
-    </div>
-    <div class="cmd-row">
-      <span>Rollback canary to v2.4.0</span>
-      <span class="kbd">\u2318 R</span>
-    </div>
-  </div>
-</div>`;
-var TOAST_CSS = `
-.toast {
-  width: 100%; height: 100%;
-  background: #18181B; color: #FFFFFF;
-  border: 1px solid #27272A; border-radius: 14px;
-  padding: 12px 16px;
-  display: flex; align-items: center; gap: 12px;
-}
-.check {
-  width: 28px; height: 28px; border-radius: 50%;
-  background: #17754A; display: flex; align-items: center; justify-content: center;
-  font-weight: 800; font-size: 14px; flex: none;
-}
-`;
-var TOAST_HTML = `
-<div class="toast">
-  <div class="check">\u2713</div>
-  <div>
-    <div style="font-weight:700;font-size:13px">eu-west-3 promoted to 100%</div>
-    <div style="font-size:11.5px;color:#A1A1AA;margin-top:1px">0 dropped requests \xB7 synced in 180 ms</div>
-  </div>
-</div>`;
-function createCommandCenterScene() {
-  return {
-    id: "command-center",
-    title: "SaaS Command Center (HTML/CSS)",
-    description: "Multi-pane HTML/CSS Grid app UI in 2.5D depth space with Curl-FBM studio backdrop, HDR emissive telemetry, animated rack-focus DoF, and GPU velocity transitions.",
-    width: 1280,
-    height: 720,
-    fps: 60,
-    duration: 12,
-    background: "#0D0E14",
-    shutterAngle: 190,
-    shader: {
-      preset: "studio",
-      hdr: true,
-      toneMap: "agx",
-      bloom: 0.24,
-      bloomThreshold: 0.94,
-      bloomRadius: 1.15
-    },
-    camera: [
-      { t: 0, x: 640, y: 360, zoom: 1.04, tiltX: 4, tiltY: -6, focusBlur: 0.25, focusDistance: 0, aperture: 0 },
-      { t: 1.2, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, focusDistance: 0, aperture: 0, easing: "springGentle" },
-      { t: 2.15, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusDistance: 0, aperture: 0 },
-      // Zoom into the eu-west-3 table row & Promote button
-      { t: 2.85, x: 660, y: 420, zoom: 1.44, focusDistance: 0, aperture: 0.25, easing: "springGentle" },
-      // Rack-focus cleanly onto the 2.5D floating Command Palette (z=155) while workspace recedes (z=-45)
-      { t: 3.7, x: 640, y: 350, zoom: 1.24, focusDistance: 155, aperture: 0.72, easing: "springGentle" },
-      { t: 5.2, x: 640, y: 350, zoom: 1.24, focusDistance: 155, aperture: 0.72 },
-      { t: 5.55, x: 640, y: 350, zoom: 1.24, focusDistance: 0, aperture: 0.25, easing: "easeOutCubic" },
-      // Pan across to the right-side dark HDR live telemetry inspector
-      { t: 6.3, x: 1030, y: 280, zoom: 1.48, focusDistance: 0, aperture: 0.35, easing: "spring" },
-      { t: 8.75, x: 1030, y: 280, zoom: 1.48, focusDistance: 0, aperture: 0.35 },
-      // Pull back to full settled multi-pane app
-      { t: 9.55, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0, easing: "springGentle" },
-      { t: 12, x: 640, y: 360, zoom: 1, focusDistance: 0, aperture: 0 }
-    ],
-    layers: [
-      // Subtle dark studio Curl-FBM + light-leak backdrop behind the 2.5D SaaS shell
-      {
-        id: "cmd-curl-backdrop",
-        type: "gradient",
-        kind: "shader",
-        width: 1280,
-        height: 720,
-        baseColor: "#0D0E14",
-        blobBlend: "screen",
-        auroraNoise: 0.22,
-        auroraStyle: "curl",
-        auroraScale: 0.9,
-        auroraSpeed: 0.28,
-        lightLeakStreak: 0.36,
-        blobs: [
-          {
-            x: 240,
-            y: 180,
-            radiusX: 540,
-            radiusY: 300,
-            angle: -16,
-            color: "#2563EB",
-            opacity: 0.22,
-            emissive: 0.35,
-            driftX: 24,
-            speed: 0.35
-          },
-          {
-            x: 1040,
-            y: 540,
-            radiusX: 540,
-            radiusY: 280,
-            angle: 14,
-            color: "#FFD23F",
-            opacity: 0.16,
-            emissive: 0.3,
-            driftX: -20,
-            speed: 0.3
-          },
-          {
-            x: 980,
-            y: 180,
-            radiusX: 440,
-            radiusY: 240,
-            angle: -10,
-            color: "#17754A",
-            opacity: 0.18,
-            emissive: 0.35,
-            driftY: 16,
-            speed: 0.32
-          }
-        ]
-      },
-      {
-        id: "bg-grid",
-        type: "grid",
-        z: -120,
-        spacing: 28,
-        color: "#1D1F2B",
-        variant: "dots",
-        dotRadius: 1.15
-      },
-      // Workspace group: 2.5D HTML/CSS multi-pane UI receding smoothly during Command Palette focus
-      {
-        id: "workspace-group",
-        type: "group",
-        x: 56,
-        y: springTo(0.05, 76, 46, { easing: "springGentle" }),
-        z: [
-          { t: 0, value: -30 },
-          { t: 1.15, value: 0, easing: "springGentle" },
-          { t: 3.5, value: 0 },
-          { t: 3.85, value: -45, easing: "springGentle" },
-          { t: 5.15, value: -45 },
-          { t: 5.55, value: 0, easing: "springGentle" }
-        ],
-        rotateX: [
-          { t: 0, value: 4.5 },
-          { t: 1.15, value: 0, easing: "springGentle" }
-        ],
-        rotateY: [
-          { t: 0, value: -6.5 },
-          { t: 1.15, value: 0, easing: "springGentle" }
-        ],
-        motionBlur: 0.45,
-        opacity: springTo(0.05, 0, 1, { duration: 0.4 }),
-        children: [
-          // Before promotion (0.0s - 5.2s)
-          {
-            id: "app-ui-canary",
-            type: "html",
-            from: 0,
-            to: 5.25,
-            width: 1168,
-            height: 628,
-            radius: 18,
-            css: SHARED_CSS,
-            html: buildWorkspaceHtml(false),
-            shadow: { color: "rgba(0, 0, 0, 0.42)", blur: 48, offsetY: 20 }
-          },
-          // After promotion (5.2s - 12.0s): eu-west-3 flips to 100% Live!
-          {
-            id: "app-ui-live",
-            type: "html",
-            from: 5.2,
-            to: 12,
-            width: 1168,
-            height: 628,
-            radius: 18,
-            css: SHARED_CSS,
-            html: buildWorkspaceHtml(true),
-            shadow: { color: "rgba(0, 0, 0, 0.42)", blur: 48, offsetY: 20 }
-          },
-          // Live high-FPS rolling counter overlaid seamlessly inside the dark Inspector card
-          {
-            id: "ins-counter",
-            type: "counter",
-            from: 0.4,
-            x: 906,
-            y: 112,
-            value: [
-              { t: 0.5, value: 18.9 },
-              { t: 3, value: 14.2, easing: "easeOutCubic" },
-              { t: 5.4, value: 14.2 },
-              { t: 7.2, value: 10.8, easing: "easeOutExpo" }
-            ],
-            suffix: " ms",
-            decimals: 1,
-            fontSize: 36,
-            fontWeight: 800,
-            color: "#FFFFFF",
-            letterSpacing: -1.4
-          }
-        ]
-      },
-      // HDR Emissive Live Edge Latency sparkline & status pulse synced in 2.5D to the dark Inspector card
-      {
-        id: "ins-telemetry-hdr",
-        type: "group",
-        from: 0.5,
-        x: 56,
-        y: 46,
-        z: [
-          { t: 0.5, value: 0 },
-          { t: 3.5, value: 0 },
-          { t: 3.85, value: -45, easing: "springGentle" },
-          { t: 5.15, value: -45 },
-          { t: 5.55, value: 0, easing: "springGentle" }
-        ],
-        emissive: 1.05,
-        children: [
-          {
-            id: "ins-live-pulse",
-            type: "circle",
-            x: 1126,
-            y: 80,
-            radius: [
-              { t: 0.5, value: 4.2 },
-              { t: 2, value: 5.4, easing: "easeInOutSine" },
-              { t: 3.5, value: 4.2, easing: "easeInOutSine" },
-              { t: 5.3, value: 6.2, easing: "springSnappy" },
-              { t: 7.5, value: 4.8, easing: "easeInOutSine" },
-              { t: 9.5, value: 5.6, easing: "easeInOutSine" },
-              { t: 12, value: 4.5, easing: "easeInOutSine" }
-            ],
-            fill: "#22C55E",
-            glow: 10,
-            glowColor: "#22C55E"
-          },
-          {
-            id: "ins-sparkline",
-            type: "sparkline",
-            x: 906,
-            y: 164,
-            width: 230,
-            height: 98,
-            values: [22, 20, 19.5, 18.8, 17.6, 16.4, 15.1, 14.6, 14.2, 12.8, 11.4, 10.8],
-            stroke: "#FFD23F",
-            strokeWidth: 3,
-            fillTop: "rgba(255, 210, 63, 0.25)",
-            fillBottom: "rgba(255, 210, 63, 0)",
-            gridLines: 2,
-            gridColor: "#27272A",
-            draw: [
-              { t: 0.6, value: 0 },
-              { t: 2.2, value: 0.72, easing: "easeOutCubic" },
-              { t: 5.5, value: 0.72 },
-              { t: 7.4, value: 1, easing: "easeOutCubic" }
-            ]
-          }
-        ]
-      },
-      // Command Palette modal (HTML/CSS) floating in true 2.5D foreground depth (z=155)
-      {
-        id: "cmd-modal",
-        type: "html",
-        from: 3.55,
-        to: 5.35,
-        x: 380,
-        y: springTo(3.55, 224, 240, { easing: "springSnappy" }),
-        z: [
-          { t: 3.55, value: 90 },
-          { t: 3.85, value: 155, easing: "springSnappy" },
-          { t: 5.15, value: 155 },
-          { t: 5.35, value: 110, easing: "easeOutCubic" }
-        ],
-        rotateX: [
-          { t: 3.55, value: 8 },
-          { t: 3.9, value: 0, easing: "springSnappy" }
-        ],
-        emissive: 0.14,
-        motionBlur: 0.55,
-        width: 520,
-        height: 196,
-        radius: 16,
-        css: CMD_PALETTE_CSS,
-        html: CMD_PALETTE_HTML,
-        shadow: { color: "rgba(0, 0, 0, 0.45)", blur: 48, offsetY: 22 },
-        scale: [
-          { t: 3.55, value: 0.93 },
-          { t: 3.85, value: 1, easing: "springSnappy" },
-          { t: 5.15, value: 1 },
-          { t: 5.35, value: 0.96, easing: "easeOutCubic" }
-        ],
-        opacity: [
-          { t: 3.55, value: 0 },
-          { t: 3.72, value: 1 },
-          { t: 5.15, value: 1 },
-          { t: 5.35, value: 0 }
-        ]
-      },
-      // Tactile ⌘K keycaps when triggering Command Palette
-      {
-        id: "cmd-keys",
-        type: "keycap",
-        from: 3.15,
-        to: 4.35,
-        x: 92,
-        y: 620,
-        keys: ["\u2318", "K"],
-        pressed: [
-          { t: 3.45, value: 0 },
-          { t: 3.54, value: 1 },
-          { t: 3.72, value: 0, easing: "springSnappy" }
-        ],
-        fixed: true,
-        opacity: [
-          { t: 3.15, value: 0 },
-          { t: 3.35, value: 1 },
-          { t: 4.1, value: 1 },
-          { t: 4.35, value: 0 }
-        ]
-      },
-      // Rollout Complete toast notification (HTML/CSS)
-      {
-        id: "toast-done",
-        type: "html",
-        from: 5.45,
-        to: 11.4,
-        x: 874,
-        y: springTo(5.45, 650, 608, { easing: "springSnappy" }),
-        width: 324,
-        height: 62,
-        radius: 14,
-        css: TOAST_CSS,
-        html: TOAST_HTML,
-        shadow: { color: "rgba(15, 23, 42, 0.26)", blur: 28, offsetY: 12 },
-        fixed: true,
-        opacity: [
-          { t: 5.45, value: 0 },
-          { t: 5.7, value: 1 },
-          { t: 10.9, value: 1 },
-          { t: 11.4, value: 0 }
-        ]
-      },
-      // Organic macOS cursor interacting with Promote & Command Palette
-      {
-        id: "cmd-cursor",
-        type: "cursor",
-        from: 2.35,
-        to: 6.4,
-        size: 28,
-        fill: "#FFFFFF",
-        stroke: "#111113",
-        rippleColor: "#D3336A",
-        waypoints: [
-          { t: 2.35, x: 480, y: 580 },
-          { t: 3.25, x: 838, y: 398, click: true, arc: 0.18 },
-          { t: 4.75, x: 612, y: 314, click: true, arc: 0.2 },
-          { t: 6, x: 1015, y: 265, arc: 0.16 }
-        ],
-        opacity: [
-          { t: 2.35, value: 0 },
-          { t: 2.55, value: 1 },
-          { t: 6.1, value: 1 },
-          { t: 6.4, value: 0 }
-        ]
-      }
-    ]
-  };
-}
-
-// dist/demos/webgpuCinema.js
-var STUDIO_CSS = `
-.wrap {
-  width: 100%; height: 100%;
-  background: #FFFFFF;
-  border: 1px solid #E4E4E7;
-  border-radius: 22px;
-  display: grid;
-  grid-template-columns: 1.15fr 1fr;
-  grid-template-rows: 54px 1fr 188px;
-  gap: 14px;
-  padding: 16px 20px 20px;
-}
-.hdr {
-  grid-column: 1 / -1;
-  display: flex; align-items: center; justify-content: space-between;
-  border-bottom: 1px solid #EBEBF0;
-  padding-bottom: 10px;
-}
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 16px; letter-spacing: -0.02em; }
-.dot-badge { width: 10px; height: 10px; border-radius: 50%; background: #D3336A; }
-.chips { display: flex; gap: 8px; }
-.chip { padding: 5px 11px; border-radius: 99px; font-size: 11.5px; font-weight: 700; background: #F5F5F7; color: #52525B; border: 1px solid #E4E4E7; }
-.chip.active { background: #18181B; color: #FFFFFF; border-color: #18181B; }
-.chip.sun { background: #FFD23F; color: #2B1A10; border-color: #EAB308; }
-
-.dark-hero {
-  background: #18181B; color: #FFFFFF;
-  border-radius: 18px; padding: 22px 24px;
-  display: flex; flex-direction: column; justify-content: space-between;
-}
-.kicker { font-family: ui-monospace, monospace; font-size: 11px; font-weight: 700; color: #FFD23F; letter-spacing: 0.08em; text-transform: uppercase; }
-.hero-h { margin: 8px 0 0; font-size: 36px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.06; }
-.hero-p { margin: 10px 0 0; font-size: 13.5px; color: #A1A1AA; line-height: 1.45; }
-.stat-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
-.stat-box { background: #222226; border: 1px solid #2E2E34; border-radius: 12px; padding: 11px 13px; height: 74px; }
-.stat-k { font-size: 10.5px; color: #A1A1AA; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
-
-.optical-panel {
-  background: #F5F5F7; border: 1px solid #E4E4E7;
-  border-radius: 18px; padding: 20px 22px;
-  display: flex; flex-direction: column; justify-content: space-between;
-}
-.op-title { font-size: 14px; font-weight: 800; color: #18181B; }
-.op-list { display: flex; flex-direction: column; gap: 9px; margin-top: 12px; }
-.op-item {
-  background: #FFFFFF; border: 1px solid #E4E4E7; border-radius: 11px;
-  padding: 10px 13px; display: flex; justify-content: space-between; align-items: center;
-}
-.op-name { font-size: 13px; font-weight: 700; color: #18181B; }
-.op-desc { font-size: 11px; color: #71717A; margin-top: 1px; }
-.op-val { font-family: ui-monospace, monospace; font-size: 11.5px; font-weight: 700; color: #17754A; background: #ECFDF5; padding: 3px 8px; border-radius: 7px; }
-.op-val.pink { color: #C42C61; background: #FFF1F5; }
-
-.bottom-wide {
-  grid-column: 1 / -1;
-  background: #FAFAFB; border: 1px solid #E4E4E7; border-radius: 16px;
-  padding: 14px 20px; display: grid; grid-template-columns: 290px 1fr 220px; gap: 18px; align-items: center;
-}
-.btn-cta {
-  background: #FFD23F; color: #2B1A10; font-weight: 800; font-size: 14px;
-  padding: 13px 16px; border-radius: 12px; text-align: center;
-}
-.btn-cta.on { background: #18181B; color: #FFD23F; }
-`;
-function buildStudioHtml(cinemaActive) {
-  return `
-<div class="wrap">
-  <div class="hdr">
-    <div class="brand"><span class="dot-badge"></span><span>WebGPU Optical Pipeline \xB7 v1.0</span></div>
-    <div class="chips">
-      <span class="chip ${cinemaActive ? "" : "active"}">HDR \xB7 AgX</span>
-      <span class="chip ${cinemaActive ? "sun" : ""}">Cinema \xB7 2.5D</span>
-      <span class="chip">Dual-Kawase</span>
-    </div>
-  </div>
-
-  <div class="dark-hero">
-    <div>
-      <div class="kicker">Linear rgba16float HDR Pipeline</div>
-      <div class="hero-h">2.5D Depth. HDR.<br/>150+ fps Export.</div>
-      <div class="hero-p">Dual-Kawase bloom, AgX highlight rolloff, Curl-FBM studio lighting, and focal-plane DoF.</div>
-    </div>
-    <div class="stat-row">
-      <div class="stat-box"><div class="stat-k">GPU Frame Time</div></div>
-      <div class="stat-box"><div class="stat-k">Effective Encode</div></div>
-    </div>
-  </div>
-
-  <div class="optical-panel">
-    <div>
-      <div class="op-title">Active WGSL Stages</div>
-      <div class="op-list">
-        <div class="op-item">
-          <div><div class="op-name">Dual-Kawase Bloom + AgX</div><div class="op-desc">5-level linear HDR highlight rolloff</div></div>
-          <span class="op-val">rgba16f</span>
-        </div>
-        <div class="op-item">
-          <div><div class="op-name">2.5D Quads &amp; Focal-Plane DoF</div><div class="op-desc">Per-pixel Z bokeh &amp; velocity blur</div></div>
-          <span class="op-val pink">${cinemaActive ? "Rack Focus" : "32-tap"}</span>
-        </div>
-        <div class="op-item">
-          <div><div class="op-name">Curl-FBM Studio Lighting</div><div class="op-desc">Divergence-free light-leak streaks</div></div>
-          <span class="op-val">3-octave</span>
-        </div>
-        <div class="op-item">
-          <div><div class="op-name">Shutter Motion Blur + Clarity</div><div class="op-desc">25-tap IGN jitter + blurMask edges</div></div>
-          <span class="op-val">Active</span>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <div class="bottom-wide">
-    <div>
-      <div style="font-size:11px;font-weight:700;color:#71717A;text-transform:uppercase;letter-spacing:0.06em">Camera Velocity Envelope</div>
-      <div style="font-size:15px;font-weight:800;color:#18181B;margin-top:3px">Analytical Shutter + Inertial Bank</div>
-      <div style="font-size:12px;color:#71717A;margin-top:4px">Zero stepped ghosting on fast pans.</div>
-    </div>
-    <div style="height:108px"></div>
-    <div style="display:flex;flex-direction:column;gap:8px">
-      <div class="btn-cta ${cinemaActive ? "on" : ""}">${cinemaActive ? "\u2726 Cinema 3D Active" : "Enable Cinema 3D"}</div>
-      <div style="font-size:11.5px;color:#71717A;text-align:center;font-family:ui-monospace,monospace">bebou-motion inspect</div>
-    </div>
-  </div>
-</div>`;
-}
-function createWebgpuCinemaScene() {
-  return {
-    id: "webgpu-cinema",
-    title: "WebGPU Cinema Optics (v1.0)",
-    description: "HDR Dual-Kawase bloom + AgX, Curl-FBM studio lighting, 2.5D Z-depth cards with live rack-focus DoF, blurMask, and GPU velocity motion blur.",
-    width: 1280,
-    height: 720,
-    fps: 60,
-    duration: 11.5,
-    background: "#EFEFF3",
-    shutterAngle: 200,
-    shader: {
-      preset: "cinema",
-      hdr: true,
-      toneMap: "agx",
-      bloom: 0.24,
-      bloomThreshold: 0.96,
-      bloomRadius: 1.15,
-      chromatic: 0.36,
-      dof: 0.38,
-      vignette: 0.1,
-      clarity: 0.24,
-      inertialTilt: 1.75,
-      specular: 0.95
-    },
-    camera: [
-      // Beat 1: Opens angled in 3D with soft rack-focus defocus, snapping cleanly into tack-sharp focus!
-      { t: 0, x: 640, y: 360, zoom: 1, tiltX: 6.5, tiltY: -10.5, focusBlur: 0.85, dof: 0.1, focusDistance: 0, aperture: 0 },
-      { t: 1.45, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, dof: 0, focusDistance: 0, aperture: 0, easing: "springGentle" },
-      { t: 2.6, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, dof: 0, focusDistance: 0, aperture: 0 },
-      // Beat 2: Tight zoom onto the Dark Hero GPU stats card with live focal-plane DoF
-      { t: 3.3, x: 380, y: 290, zoom: 1.5, tiltX: 1.5, tiltY: -3.5, focusBlur: 0, dof: 0.45, focusDistance: 0, aperture: 0.55, easing: "spring" },
-      { t: 4.55, x: 380, y: 290, zoom: 1.5, tiltX: 1.5, tiltY: -3.5, focusBlur: 0, dof: 0.45, focusDistance: 0, aperture: 0.55 },
-      // Aggressive whip-pan right -> triggers 25-tap IGN streak + velocity chromatic micro-fringe + inertial bank!
-      { t: 5.2, x: 920, y: 295, zoom: 1.46, tiltX: 1, tiltY: 3.5, focusBlur: 0, dof: 0.42, focusDistance: 0, aperture: 0.52, easing: "springSnappy" },
-      { t: 6.45, x: 920, y: 295, zoom: 1.46, tiltX: 1, tiltY: 3.5, focusBlur: 0, dof: 0.42, focusDistance: 0, aperture: 0.52 },
-      // Beat 3: Pull back cleanly for cursor click on Enable Cinema 3D button
-      { t: 7.1, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, dof: 0, focusDistance: 0, aperture: 0, easing: "springGentle" },
-      { t: 8.2, x: 640, y: 360, zoom: 1, tiltX: 0, tiltY: 0, focusBlur: 0, dof: 0, focusDistance: 0, aperture: 0 },
-      // Beat 4: Live rack-focus onto elevated 2.5D callout (z=120) + 3D hero finish
-      { t: 8.85, x: 640, y: 360, zoom: 1, tiltX: 2.5, tiltY: 4, focusBlur: 0, dof: 0.04, focusDistance: 120, aperture: 0.68, easing: "springGentle" },
-      { t: 10.1, x: 640, y: 360, zoom: 1, tiltX: 5.5, tiltY: 9.5, focusBlur: 0, dof: 0.08, focusDistance: 40, aperture: 0.42, easing: "springGentle" },
-      { t: 11.5, x: 640, y: 360, zoom: 1, tiltX: 5.5, tiltY: 9.5, focusBlur: 0, dof: 0.08, focusDistance: 0, aperture: 0.25, easing: "easeOutCubic" }
-    ],
-    layers: [
-      {
-        id: "cinema-curl-studio-light",
-        type: "gradient",
-        kind: "shader",
-        width: 1280,
-        height: 720,
-        baseColor: "#EFEFF3",
-        blobBlend: "screen",
-        auroraNoise: 0.18,
-        auroraStyle: "curl",
-        auroraScale: 0.85,
-        auroraSpeed: 0.26,
-        lightLeakStreak: 0.34,
-        blobs: [
-          {
-            x: 240,
-            y: 160,
-            radiusX: 540,
-            radiusY: 280,
-            angle: -18,
-            color: "#FFFFFF",
-            opacity: 0.42,
-            driftX: 22,
-            driftY: 12,
-            speed: 0.35
-          },
-          {
-            x: 1060,
-            y: 560,
-            radiusX: 520,
-            radiusY: 260,
-            angle: 16,
-            color: "#E5E7F5",
-            opacity: 0.35,
-            driftX: -20,
-            driftY: -10,
-            speed: 0.3
-          }
-        ]
-      },
-      {
-        id: "cinema-grid",
-        type: "grid",
-        z: -110,
-        spacing: 28,
-        color: "#DCDCE4",
-        variant: "dots",
-        dotRadius: 1.15,
-        blurMask: { left: 72, right: 72, top: 52, bottom: 52, blur: 8 }
-      },
-      {
-        id: "studio-group",
-        type: "group",
-        x: 64,
-        y: 44,
-        z: [
-          { t: 0, value: -30 },
-          { t: 1.45, value: 0, easing: "springGentle" },
-          { t: 8.2, value: 0 },
-          { t: 8.85, value: -35, easing: "springGentle" },
-          { t: 10.6, value: 0, easing: "springGentle" }
-        ],
-        rotateY: [
-          { t: 0, value: -4.5 },
-          { t: 1.45, value: 0, easing: "springGentle" },
-          { t: 9.6, value: 0 },
-          { t: 11.5, value: 3.5, easing: "easeOutCubic" }
-        ],
-        motionBlur: 0.4,
-        children: [
-          {
-            id: "studio-html-off",
-            type: "html",
-            from: 0,
-            to: 8.15,
-            width: 1152,
-            height: 632,
-            radius: 22,
-            css: STUDIO_CSS,
-            html: buildStudioHtml(false),
-            shadow: { color: "rgba(15, 23, 42, 0.14)", blur: 40, offsetY: 18 }
-          },
-          {
-            id: "studio-html-on",
-            type: "html",
-            from: 8.1,
-            to: 11.5,
-            width: 1152,
-            height: 632,
-            radius: 22,
-            css: STUDIO_CSS,
-            html: buildStudioHtml(true),
-            shadow: { color: "rgba(15, 23, 42, 0.16)", blur: 44, offsetY: 20 }
-          },
-          // Live GPU frame time counter inside Dark Hero left stat box
-          {
-            id: "gpu-ms-counter",
-            type: "counter",
-            from: 0.3,
-            x: 56,
-            y: 355,
-            value: [
-              { t: 0.4, value: 4.8 },
-              { t: 2.2, value: 0.42, easing: "easeOutExpo" }
-            ],
-            suffix: " ms",
-            decimals: 2,
-            fontSize: 28,
-            fontWeight: 800,
-            color: "#FFD23F",
-            letterSpacing: -1
-          },
-          // Live effective encode fps counter inside Dark Hero right stat box
-          {
-            id: "gpu-fps-counter",
-            type: "counter",
-            from: 0.4,
-            x: 336,
-            y: 355,
-            value: [
-              { t: 0.5, value: 0 },
-              { t: 2.3, value: 162, easing: "easeOutExpo" }
-            ],
-            suffix: " fps",
-            fontSize: 28,
-            fontWeight: 800,
-            color: "#FFFFFF",
-            letterSpacing: -1
-          },
-          // Live velocity envelope sparkline inside the bottom-wide panel
-          {
-            id: "vel-spark",
-            type: "sparkline",
-            from: 0.5,
-            x: 344,
-            y: 472,
-            width: 510,
-            height: 106,
-            values: [0.05, 0.12, 0.35, 0.88, 0.42, 0.14, 0.08, 0.24, 0.96, 0.62, 0.22, 0.1, 0.48, 0.26, 0.1],
-            stroke: "#D3336A",
-            strokeWidth: 3.2,
-            fillTop: "rgba(211, 51, 106, 0.20)",
-            fillBottom: "rgba(211, 51, 106, 0)",
-            gridLines: 2,
-            gridColor: "#E4E4E7",
-            draw: [
-              { t: 0.6, value: 0 },
-              { t: 2.8, value: 0.55, easing: "easeOutCubic" },
-              { t: 4.6, value: 0.82, easing: "easeOutCubic" },
-              { t: 7.4, value: 1, easing: "easeOutCubic" }
-            ]
-          }
-        ]
-      },
-      // Luminous HDR accent badge floating in 2.5D foreground depth
-      {
-        id: "cinema-hdr-pill",
-        type: "badge",
-        from: 1.3,
-        to: 8,
-        x: 926,
-        y: 44,
-        z: 70,
-        rotateY: [
-          { t: 1.3, value: -12 },
-          { t: 2.1, value: -4, easing: "springGentle" },
-          { t: 7.6, value: 0, easing: "easeOutCubic" }
-        ],
-        emissive: 0.55,
-        motionBlur: 0.48,
-        text: "HDR AgX \xB7 2.5D Rack Focus",
-        fill: "#18181B",
-        color: "#FFFFFF",
-        dotColor: "#FFD23F",
-        fontSize: 12,
-        opacity: [
-          { t: 1.3, value: 0 },
-          { t: 1.65, value: 1, easing: "springSnappy" },
-          { t: 7.65, value: 1 },
-          { t: 8, value: 0 }
-        ]
-      },
-      // Tactile macOS cursor sweeping to click Enable Cinema 3D
-      {
-        id: "cinema-cursor",
-        type: "cursor",
-        from: 7.05,
-        to: 9.8,
-        size: 28,
-        fill: "#FFFFFF",
-        stroke: "#111113",
-        rippleColor: "#D3336A",
-        waypoints: [
-          { t: 7.05, x: 540, y: 290 },
-          { t: 8.1, x: 1062, y: 560, click: true, arc: 0.2 },
-          { t: 9.4, x: 1120, y: 500, arc: 0.12 }
-        ],
-        opacity: [
-          { t: 7.05, value: 0 },
-          { t: 7.25, value: 1 },
-          { t: 9.4, value: 1 },
-          { t: 9.8, value: 0 }
-        ]
-      },
-      // Elevated 2.5D callout celebrating Cinema mode activation with live rack-focus DoF
-      {
-        id: "cinema-callout",
-        type: "callout",
-        from: 8.2,
-        to: 11.2,
-        x: 866,
-        y: springTo(8.2, 466, 444, { easing: "springSnappy" }),
-        z: [
-          { t: 8.2, value: 60 },
-          { t: 8.65, value: 120, easing: "springSnappy" }
-        ],
-        rotateY: [
-          { t: 8.2, value: -10 },
-          { t: 8.75, value: -3.5, easing: "springGentle" }
-        ],
-        rotateX: 2.5,
-        emissive: 0.45,
-        motionBlur: 0.55,
-        text: "2.5D Rack Focus + HDR AgX",
-        subtext: "Dual-Kawase bloom \xB7 pure WGSL",
-        fill: "#18181B",
-        color: "#FFFFFF",
-        subColor: "#A1A1AA",
-        accent: "#FFD23F",
-        pointer: "bottom",
-        opacity: [
-          { t: 8.2, value: 0 },
-          { t: 8.45, value: 1 },
-          { t: 10.8, value: 1 },
-          { t: 11.2, value: 0 }
-        ]
-      }
-    ]
-  };
-}
-
-// dist/demos/index.js
-function getBuiltInDemos(diagramsAssets, trailerAssets) {
-  return [
-    createFlagshipReelScene(trailerAssets),
-    createGpuParticlesShowcaseScene(trailerAssets),
-    createIndieGameTrailerScene(trailerAssets),
-    createAnimePvTrailerScene(trailerAssets),
-    createWebgpuCinemaScene(),
-    createCommandCenterScene(),
-    createAiPrReviewScene(),
-    createLaunchReelScene(),
-    createBentoMetricsScene(),
-    createCodeToMotionScene(),
-    createDiagramsShowcaseScene(diagramsAssets)
-  ];
-}
 export {
-  ALL_AUDIO_SHADER_PRESETS,
   ALL_SHADER_PRESETS,
-  AUDIO_BED_FLOATS,
-  AUDIO_BED_KIND,
-  AUDIO_BIN_SECONDS,
-  AUDIO_CONTROL_RATE_HZ,
-  AUDIO_CTRL_FLOATS,
-  AUDIO_EVENT_FLOATS,
-  AUDIO_EVENT_KIND,
-  AUDIO_HALO_SECONDS,
-  AUDIO_HEADER_FLOATS,
   BOKEH_SHAPE_INDEX,
   COLOR_GRADE_INDEX,
+  CameraProxy,
   FALLBACK_2D_MAX_PARTICLES,
   GPU_PARTICLE_COLOR_MODE_INDEX,
   GPU_PARTICLE_FIXED_DT,
@@ -59761,14 +48547,20 @@ export {
   GpuLayerEngine,
   GpuLightingEngine,
   GpuParticlesEngine,
+  Group3D,
   HALATION_TINT_INDEX,
   MAX_GPU_LIGHT_LOBES,
-  MotionAudioPlayer,
   MotionCompositor,
+  Node3D,
   PIXEL_PALETTE_INDEX,
+  Prop,
   SPRING_PRESETS,
+  Soundtrack,
+  Stage,
   TONE_MAP_INDEX,
   WebGPUPostProcessor,
+  alignTo,
+  analyzeAudioBands,
   applyEasing,
   applyEdgeFadeMask,
   applyMidtonePreservingToneMap,
@@ -59776,121 +48568,78 @@ export {
   clamp,
   clearGpuParticleSamplerCache,
   clearGpuParticlesFallback2DCache,
-  compileAudioTimeline,
+  compileAct,
   computeHtmlPeakDpr,
   countLeadingGpuLightingLayers,
-  createAiPrReviewScene,
-  createAnimePvTrailerScene,
-  createBentoMetricsScene,
-  createCodeToMotionScene,
-  createCommandCenterScene,
-  createDiagramsShowcaseScene,
-  createFlagshipReelScene,
-  createGpuParticlesShowcaseScene,
-  createIndieGameTrailerScene,
-  createLaunchReelScene,
-  createWebgpuCinemaScene,
+  createAllAction,
+  createDeferredAction,
+  createSoundtrackFromPcm,
+  createSoundtrackHandle,
+  decodeSoundtrack,
   decodeVideoClip,
   drawEdgeFade,
   drawField,
   drawGradient,
   drawRichText,
   encodeCanvasSequence,
-  encodeWavPcm16,
+  estimateSpringDuration,
   evalAnimatable,
   evalCamera,
   evalCursor,
   evaluateGpuParticleTargetsAtStep,
-  exportSceneAudioToWav,
   exportSceneToMp4,
   fnv1aHash,
-  getBuiltInDemos,
   getSharedWebGPUDevice,
   gpuParticleHtmlCacheKey,
   hasVisibleFixedLayers,
   hash01,
   hashU32,
   htmlLayerCacheKey,
+  inferPropKind,
   interpolate,
   isAnalyticalGpuLightingLayer,
   isGpuFieldLayer,
-  isSceneAudioEnabled,
   lerp,
+  lerpColorOKLab,
   linearChannelToSrgb,
+  loadSoundtrack,
+  mat4FromTRS,
+  mat4Identity,
+  mat4Multiply,
   measureLayerLocalBounds,
-  mergeAudioConfig,
   mulberry32,
   needsGpuLayerPass,
-  parseAudioShaderPresetSpec,
   parseHexRgb01,
-  parseSceneSource,
   parseShaderPresetSpec,
   perceptualLinearAlpha,
   prepareSceneFonts,
   prepareSceneHtmlAssets,
   quadraticArcPoint,
   rasterizeHtmlLayer,
-  renderAudioWasm,
-  renderAudioWebGPU,
   renderContactSheetPng,
   renderGpuParticlesFallback2D,
   renderLayerLocalToCanvas,
   renderScene2D,
-  renderSceneAudio,
+  resolveEaseDuration,
   resolveGpuParticlesConfig,
-  resolveSceneAudioAtTime,
   resolveSceneShaderAtTime,
   resolveSceneTimeRange,
   resolveShaderPreset,
+  row,
   sampleGeometricTarget,
   sampleGpuParticleTarget,
   sampleImageDataImportance,
   samplePolyline,
+  sliceSoundtrackPcm,
   solveCubicBezier,
   solveSpring,
+  spring,
   springTo,
   srgbChannelToLinear,
-  stringifySceneToml,
+  stack,
   targetSpringStrengthScale
 };
 /*! Bundled license information:
-
-smol-toml/dist/error.js:
-smol-toml/dist/primitive.js:
-smol-toml/dist/date.js:
-smol-toml/dist/extract.js:
-smol-toml/dist/util.js:
-smol-toml/dist/struct.js:
-smol-toml/dist/parse.js:
-smol-toml/dist/stringify.js:
-smol-toml/dist/index.js:
-  (*!
-   * Copyright (c) Squirrel Chat et al., All rights reserved.
-   * SPDX-License-Identifier: BSD-3-Clause
-   *
-   * Redistribution and use in source and binary forms, with or without
-   * modification, are permitted provided that the following conditions are met:
-   *
-   * 1. Redistributions of source code must retain the above copyright notice, this
-   *    list of conditions and the following disclaimer.
-   * 2. Redistributions in binary form must reproduce the above copyright notice,
-   *    this list of conditions and the following disclaimer in the
-   *    documentation and/or other materials provided with the distribution.
-   * 3. Neither the name of the copyright holder nor the names of its contributors
-   *    may be used to endorse or promote products derived from this software without
-   *    specific prior written permission.
-   *
-   * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
-   * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-   * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-   * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-   * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-   * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-   * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-   * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-   * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-   * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-   *)
 
 mediabunny/dist/modules/src/misc.js:
 mediabunny/dist/modules/src/logging.js:

@@ -1,14 +1,14 @@
-import type { AudioEnginePreference, AudioShaderConfig, ExportMetrics, MotionScene, RenderAssets, ShaderConfig } from './types.js';
+import { Soundtrack } from './soundtrack.js';
+import type { ExportMetrics, MotionScene, RenderAssets, ShaderConfig, SoundtrackConfig } from './types.js';
+export type SoundtrackInput = Soundtrack | SoundtrackConfig | string | Blob | ArrayBuffer;
 export interface ExportOptions {
     fps?: number;
     from?: number;
     to?: number;
     shutterAngle?: number;
     shader?: ShaderConfig;
-    audio?: boolean | AudioShaderConfig;
-    audioShader?: AudioShaderConfig;
-    audioEngine?: AudioEnginePreference;
-    separateAudioWav?: boolean;
+    /** External .mp3/.wav soundtrack to decode, slice to [from, to], and mux as AAC */
+    soundtrack?: SoundtrackInput | false;
     pixelScale?: number;
     quality?: 'high' | 'very-high';
     bitrate?: number;
@@ -21,43 +21,7 @@ export interface ExportResult {
     buffer: ArrayBuffer;
     blob: Blob;
     metrics: ExportMetrics;
-    audioWav?: {
-        buffer: ArrayBuffer;
-        blob: Blob;
-        bytes: number;
-        sampleRate: number;
-    };
 }
-export interface AudioExportOptions {
-    audio?: boolean | AudioShaderConfig;
-    shader?: ShaderConfig;
-    audioEngine?: AudioEnginePreference;
-    from?: number;
-    to?: number;
-}
-export interface AudioExportResult {
-    buffer: ArrayBuffer;
-    blob: Blob;
-    metrics: {
-        sampleRate: number;
-        channels: 2;
-        durationSec: number;
-        frames: number;
-        bytes: number;
-        backend: 'webgpu' | 'wasm';
-        renderMs: number;
-        eventCount: number;
-        bedCount: number;
-        peak: number;
-        rms: number;
-        enabled: boolean;
-    };
-}
-/**
- * Synthesizes a standalone lossless 48 kHz 16-bit stereo WAV SFX track for a MotionScene
- * using the WebGPU Compute or Rust WASM Audio Shader Engine (zero pre-recorded assets).
- */
-export declare function exportSceneAudioToWav(scene: MotionScene, options?: AudioExportOptions): Promise<AudioExportResult>;
 /**
  * Exports a MotionScene to a faststart H.264 MP4 directly in the browser using
  * WebGPU motion blur + WebCodecs hardware encoding + Mediabunny MP4 muxing.

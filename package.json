@@ -1,7 +1,7 @@
 {
   "name": "bebou-motion",
-  "version": "1.0.0",
-  "description": "80/20 agent-first programmatic video & procedural audio shader engine: TOML/JSON + inline HTML/CSS + WebGPU 3D/optical shaders + GPU/WASM foley + WebCodecs MP4 export.",
+  "version": "2.0.0-alpha.1",
+  "description": "Shader-native 3D TypeScript motion-graphics engine: reactive Stage/Prop<T>/act() scene graph, Linear HDR WebGPU pipeline, 150k GPU compute particles, and WebCodecs MP4 export.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -10,10 +10,6 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    },
-    "./demos": {
-      "types": "./dist/demos/index.d.ts",
-      "import": "./dist/demos/index.js"
     }
   },
   "bin": {
@@ -30,14 +26,12 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/bundle-cli.mjs",
-    "build:wasm": "node scripts/build-audio-wasm.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "ci": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
-    "mediabunny": "^1.25.0",
-    "smol-toml": "^1.9.1"
+    "mediabunny": "^1.25.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
