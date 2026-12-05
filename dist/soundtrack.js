@@ -320,17 +320,24 @@ export async function loadSoundtrack(source, opts = {}) {
 export const decodeSoundtrack = loadSoundtrack;
 /** Creates a synchronous handle for `stage.soundtrack(...)` that resolves asynchronously if needed. */
 export function createSoundtrackHandle(source, options = {}) {
-    let track = isPcmInput(source)
-        ? new Soundtrack(source, options)
-        : isAudioBufferLike(source)
-            ? new Soundtrack({
-                left: new Float32Array(source.getChannelData(0)),
-                right: source.numberOfChannels > 1
-                    ? new Float32Array(source.getChannelData(1))
-                    : undefined,
-                sampleRate: source.sampleRate,
-            }, options)
-            : null;
+    const hasOptionOverrides = options.volume !== undefined ||
+        options.trimFrom !== undefined ||
+        options.analysisRate !== undefined ||
+        options.analysisFps !== undefined ||
+        options.fftSize !== undefined;
+    let track = source instanceof Soundtrack && !hasOptionOverrides
+        ? source
+        : isPcmInput(source)
+            ? new Soundtrack(source, options)
+            : isAudioBufferLike(source)
+                ? new Soundtrack({
+                    left: new Float32Array(source.getChannelData(0)),
+                    right: source.numberOfChannels > 1
+                        ? new Float32Array(source.getChannelData(1))
+                        : undefined,
+                    sampleRate: source.sampleRate,
+                }, options)
+                : null;
     const ready = track
         ? Promise.resolve(track)
         : loadSoundtrack(source, options).then((t) => {

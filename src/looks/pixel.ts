@@ -28,6 +28,7 @@ export const PIXEL_PALETTE_PRESET_INDEX: Record<PixelPalettePreset, number> = {
 };
 
 export interface PixelCrtOptions {
+  enabled?: boolean;
   scanlines?: number;
   mask?: number;
   curvature?: number;
@@ -57,6 +58,9 @@ function resolveCrtOptions(crt?: boolean | PixelCrtOptions): ResolvedPixelCrt {
   }
   if (crt === true) {
     return { enabled: true, scanlines: 0.42, mask: 0.35, curvature: 0.12, bloom: 0.28 };
+  }
+  if (crt.enabled === false) {
+    return { enabled: false, scanlines: 0, mask: 0, curvature: 0, bloom: 0 };
   }
   return {
     enabled: true,

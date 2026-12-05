@@ -820,7 +820,8 @@ async function loadSoundtrack(source, opts = {}) {
 }
 var decodeSoundtrack = loadSoundtrack;
 function createSoundtrackHandle(source, options = {}) {
-  let track = isPcmInput(source) ? new Soundtrack(source, options) : isAudioBufferLike(source) ? new Soundtrack({
+  const hasOptionOverrides = options.volume !== void 0 || options.trimFrom !== void 0 || options.analysisRate !== void 0 || options.analysisFps !== void 0 || options.fftSize !== void 0;
+  let track = source instanceof Soundtrack && !hasOptionOverrides ? source : isPcmInput(source) ? new Soundtrack(source, options) : isAudioBufferLike(source) ? new Soundtrack({
     left: new Float32Array(source.getChannelData(0)),
     right: source.numberOfChannels > 1 ? new Float32Array(source.getChannelData(1)) : void 0,
     sampleRate: source.sampleRate
@@ -2105,6 +2106,8 @@ var Node3D = class {
   castShadow;
   dpr;
   parent = null;
+  /** @internal Back-reference set on `Stage.root` so nested nodes can discover stage resources (e.g. soundtrack). */
+  _stage = null;
   _children = [];
   constructor(opts = {}) {
     this.id = opts.id ?? `node-${nodeSeq++}`;
@@ -2208,6 +2211,16 @@ var Node3D = class {
     const local = this.getLocalMatrix(t);
     return this.parent ? mat4Multiply(this.parent.getWorldMatrix(t), local) : local;
   }
+  /** Walks ancestor chain to find the owning `Stage`, if attached. */
+  findStage() {
+    let cur = this;
+    while (cur) {
+      if (cur._stage)
+        return cur._stage;
+      cur = cur.parent;
+    }
+    return null;
+  }
   /** Returns world-space `[x, y, z]` origin of this node. */
   getWorldPosition(t) {
     const m = this.getWorldMatrix(t);
@@ -2242,6 +2255,7 @@ var Stage = class {
     this.background = new Prop(opts.background ?? "#09090b", "color");
     this.look = opts.look;
     this.root = new Group3D({ id: "stage-root" });
+    this.root._stage = this;
     this.camera = new Camera3D();
     this.pointer = {
       x: new Prop(0.5, "number"),
@@ -2266,6 +2280,19 @@ var Stage = class {
   }
   soundtrack(source, options) {
     this.soundtrackHandle = createSoundtrackHandle(source, options);
+    return this.soundtrackHandle;
+  }
+  /** Attaches an already-decoded `Soundtrack` or `SoundtrackHandle` without re-running FFT, or `null` to clear. */
+  useSoundtrack(track) {
+    if (track === null) {
+      this.soundtrackHandle = null;
+      return null;
+    }
+    if (track instanceof Soundtrack) {
+      this.soundtrackHandle = createSoundtrackHandle(track);
+      return this.soundtrackHandle;
+    }
+    this.soundtrackHandle = track;
     return this.soundtrackHandle;
   }
   getSoundtrack() {
@@ -5475,6 +5502,9 @@ function resolveCrtOptions(crt) {
   if (crt === true) {
     return { enabled: true, scanlines: 0.42, mask: 0.35, curvature: 0.12, bloom: 0.28 };
   }
+  if (crt.enabled === false) {
+    return { enabled: false, scanlines: 0, mask: 0, curvature: 0, bloom: 0 };
+  }
   return {
     enabled: true,
     scanlines: clamp(crt.scanlines ?? 0.42, 0, 1),
@@ -7080,20 +7110,20 @@ function sortTargetSamplesCoherently(raw, count, cx, cy) {
   }
   return out;
 }
-function sampleImageDataImportance(rgba, width, height, count, options) {
+function sampleImageDataImportance(rgba2, width, height, count, options) {
   const w = Math.max(1, Math.floor(width));
   const h = Math.max(1, Math.floor(height));
   const nPixels = w * h;
-  if (rgba.length < nPixels * 4 || count <= 0)
+  if (rgba2.length < nPixels * 4 || count <= 0)
     return null;
   const luma = new Float32Array(nPixels);
   const alphaF = new Float32Array(nPixels);
   for (let p = 0; p < nPixels; p++) {
     const o = p * 4;
-    const r = rgba[o];
-    const g = rgba[o + 1];
-    const b = rgba[o + 2];
-    const a = rgba[o + 3];
+    const r = rgba2[o];
+    const g = rgba2[o + 1];
+    const b = rgba2[o + 2];
+    const a = rgba2[o + 3];
     luma[p] = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
     alphaF[p] = a / 255;
   }
@@ -7108,11 +7138,11 @@ function sampleImageDataImportance(rgba, width, height, count, options) {
     let sumG = 0;
     let sumB = 0;
     for (const c of corners) {
-      if (rgba[c * 4 + 3] > 200) {
+      if (rgba2[c * 4 + 3] > 200) {
         opaqueCount++;
-        sumR += rgba[c * 4];
-        sumG += rgba[c * 4 + 1];
-        sumB += rgba[c * 4 + 2];
+        sumR += rgba2[c * 4];
+        sumG += rgba2[c * 4 + 1];
+        sumB += rgba2[c * 4 + 2];
       }
     }
     if (opaqueCount >= 3) {
@@ -7121,7 +7151,7 @@ function sampleImageDataImportance(rgba, width, height, count, options) {
       bgB = sumB / opaqueCount;
       let agree = 0;
       for (const c of corners) {
-        if (rgba[c * 4 + 3] > 200 && Math.abs(rgba[c * 4] - bgR) <= 14 && Math.abs(rgba[c * 4 + 1] - bgG) <= 14 && Math.abs(rgba[c * 4 + 2] - bgB) <= 14) {
+        if (rgba2[c * 4 + 3] > 200 && Math.abs(rgba2[c * 4] - bgR) <= 14 && Math.abs(rgba2[c * 4 + 1] - bgG) <= 14 && Math.abs(rgba2[c * 4 + 2] - bgB) <= 14) {
           agree++;
         }
       }
@@ -7175,7 +7205,7 @@ function sampleImageDataImportance(rgba, width, height, count, options) {
         weight = a * (baseWeight + edgeWeight * edgeNorm);
         if (hasBackdrop) {
           const o = p * 4;
-          if (rgba[o + 3] > 200 && Math.abs(rgba[o] - bgR) < 10 && Math.abs(rgba[o + 1] - bgG) < 10 && Math.abs(rgba[o + 2] - bgB) < 10) {
+          if (rgba2[o + 3] > 200 && Math.abs(rgba2[o] - bgR) < 10 && Math.abs(rgba2[o + 1] - bgG) < 10 && Math.abs(rgba2[o + 2] - bgB) < 10) {
             weight *= 0.06;
           }
         }
@@ -7215,10 +7245,10 @@ function sampleImageDataImportance(rgba, width, height, count, options) {
     raw[base + 1] = sy;
     raw[base + 2] = edgeArr[lo];
     raw[base + 3] = 1;
-    raw[base + 4] = rgba[o] / 255;
-    raw[base + 5] = rgba[o + 1] / 255;
-    raw[base + 6] = rgba[o + 2] / 255;
-    raw[base + 7] = Math.max(0.05, rgba[o + 3] / 255);
+    raw[base + 4] = rgba2[o] / 255;
+    raw[base + 5] = rgba2[o + 1] / 255;
+    raw[base + 6] = rgba2[o + 2] / 255;
+    raw[base + 7] = Math.max(0.05, rgba2[o + 3] / 255);
   }
   if (options.sortCoherent === false) {
     return raw;
@@ -9727,8 +9757,10 @@ var GpuStage3D = class _GpuStage3D {
 // dist/nodes/index.js
 var nodes_exports = {};
 __export(nodes_exports, {
+  AudioOrb3D: () => AudioOrb3D,
   CodeStream: () => CodeStream,
   Cursor3D: () => Cursor3D,
+  DEFAULT_AUDIO_ORB_PALETTE: () => DEFAULT_AUDIO_ORB_PALETTE,
   HtmlSurface: () => HtmlSurface,
   MORPH_INTERACTIVE_MODE_INDEX: () => MORPH_INTERACTIVE_MODE_INDEX,
   MORPH_SHAPE_INDEX: () => MORPH_SHAPE_INDEX,
@@ -10920,6 +10952,371 @@ var HtmlSurface = class extends Node3D {
     this.cache.clear();
     this.inFlight.clear();
     this.lastReady = null;
+  }
+};
+
+// dist/nodes/audioOrb3d.js
+var DEFAULT_AUDIO_ORB_PALETTE = [
+  "#38BDF8",
+  "#6366F1",
+  "#A855F7",
+  "#F472B6",
+  "#FFD23F"
+];
+var TAU2 = Math.PI * 2;
+var GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+function parseHexRgb(hex) {
+  const clean = hex.trim().replace(/^#/, "");
+  if (clean.length === 3) {
+    const r = Number.parseInt(clean[0] + clean[0], 16);
+    const g = Number.parseInt(clean[1] + clean[1], 16);
+    const b = Number.parseInt(clean[2] + clean[2], 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return [r, g, b];
+    }
+  } else if (clean.length >= 6) {
+    const r = Number.parseInt(clean.slice(0, 2), 16);
+    const g = Number.parseInt(clean.slice(2, 4), 16);
+    const b = Number.parseInt(clean.slice(4, 6), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return [r, g, b];
+    }
+  }
+  return [56, 189, 248];
+}
+function rgba(rgb, alpha) {
+  const a = clamp(alpha, 0, 1);
+  return `rgba(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])}, ${a.toFixed(4)})`;
+}
+function samplePaletteRgb(paletteRgb, u) {
+  const count = paletteRgb.length;
+  if (count === 0)
+    return [56, 189, 248];
+  if (count === 1)
+    return paletteRgb[0];
+  const wrapped = (u % 1 + 1) % 1;
+  const scaled = wrapped * count;
+  const idx0 = Math.floor(scaled) % count;
+  const idx1 = (idx0 + 1) % count;
+  const frac = scaled - Math.floor(scaled);
+  const c0 = paletteRgb[idx0];
+  const c1 = paletteRgb[idx1];
+  return [
+    lerp(c0[0], c1[0], frac),
+    lerp(c0[1], c1[1], frac),
+    lerp(c0[2], c1[2], frac)
+  ];
+}
+function evaluateSyntheticPulse(t) {
+  const time = Math.max(0, t);
+  const bpm = 124;
+  const beat = time * bpm / 60;
+  const beatFrac = beat - Math.floor(beat);
+  const halfFrac = beat * 2 - Math.floor(beat * 2);
+  const kick = Math.exp(-beatFrac * 7.5);
+  const subSwell = 0.22 + 0.14 * Math.sin(time * 1.15);
+  const bass = clamp(subSwell + 0.62 * kick, 0, 1);
+  const phrase = 0.5 + 0.5 * Math.sin(beat * Math.PI * 0.5 - 0.6);
+  const chordPulse = Math.exp(-Math.pow(beatFrac - 0.5, 2) * 28) * 0.32;
+  const mid = clamp(0.24 + 0.36 * phrase + chordPulse, 0, 1);
+  const hat = Math.exp(-halfFrac * 12) * 0.45;
+  const shimmer = 0.16 + 0.18 * Math.pow(0.5 + 0.5 * Math.sin(time * 5.2 + 0.9), 2);
+  const high = clamp(shimmer + hat, 0, 1);
+  const rms = clamp(0.42 * bass + 0.36 * mid + 0.22 * high, 0, 1);
+  return { rms, bass, mid, high };
+}
+var AudioOrb3D = class extends Node3D {
+  type = "audioOrb3d";
+  energy;
+  spinSpeed;
+  radius;
+  palette;
+  ribbons;
+  pearls;
+  reactivity;
+  soundtrack;
+  constructor(opts = {}) {
+    const radius = Math.max(24, opts.radius ?? 150);
+    const defaultSize = Math.ceil(radius * 3.4);
+    super({
+      ...opts,
+      width: opts.width ?? defaultSize,
+      height: opts.height ?? defaultSize,
+      bloomBoost: opts.bloomBoost ?? 0.65,
+      castShadow: opts.castShadow ?? false
+    });
+    this.radius = radius;
+    this.palette = opts.palette && opts.palette.length > 0 ? [...opts.palette] : [...DEFAULT_AUDIO_ORB_PALETTE];
+    this.ribbons = clamp(Math.round(opts.ribbons ?? 28), 8, 64);
+    this.pearls = clamp(Math.round(opts.pearls ?? 48), 0, 160);
+    this.reactivity = Math.max(0, opts.reactivity ?? 1);
+    this.energy = new Prop(opts.energy ?? 1, "number");
+    this.spinSpeed = new Prop(opts.spinSpeed ?? 0.45, "number");
+    this.soundtrack = opts.soundtrack ?? null;
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [...super.getProps(), this.energy, this.spinSpeed];
+  }
+  /** Explicitly attaches (or detaches) a soundtrack handle for audio-reactive animation. */
+  setSoundtrack(handle) {
+    this.soundtrack = handle;
+  }
+  /** Convenience helper to bind this orb to a specific Stage's current soundtrack. */
+  bindSoundtrack(stage) {
+    this.soundtrack = stage.getSoundtrack();
+    return this;
+  }
+  findStageSoundtrack() {
+    return this.findStage()?.getSoundtrack() ?? null;
+  }
+  /**
+   * Samples normalized `[0..1]` 1D audio bands (`rms`, `bass`, `mid`, `high`) at time `t`.
+   * Uses the attached or parent-Stage `SoundtrackHandle` when loaded, falling back to a
+   * deterministic musical pulse so the orb is immediately alive out of the box.
+   */
+  sampleBands(t) {
+    const handle = this.soundtrack ?? this.findStageSoundtrack();
+    const raw = handle && handle.loaded ? {
+      rms: clamp(handle.rms(t), 0, 1),
+      bass: clamp(handle.bass(t), 0, 1),
+      mid: clamp(handle.mid(t), 0, 1),
+      high: clamp(handle.high(t), 0, 1)
+    } : evaluateSyntheticPulse(t);
+    const gain = clamp(this.reactivity * Math.max(0, this.energy.at(t)), 0, 2.5);
+    if (Math.abs(gain - 1) < 1e-6) {
+      return raw;
+    }
+    return {
+      rms: clamp(raw.rms * gain, 0, 1),
+      bass: clamp(raw.bass * gain, 0, 1),
+      mid: clamp(raw.mid * gain, 0, 1),
+      high: clamp(raw.high * gain, 0, 1)
+    };
+  }
+  /** Live animated every frame at 60-120 Hz. */
+  getDirtyHash(_t) {
+    return null;
+  }
+  renderSurface(ctx, width, height, t) {
+    if (width <= 0 || height <= 0 || !Number.isFinite(t))
+      return;
+    ctx.clearRect(0, 0, width, height);
+    const bands = this.sampleBands(t);
+    const energyVal = Math.max(0, this.energy.at(t));
+    const spinVal = this.spinSpeed.at(t);
+    const cx = width * 0.5;
+    const cy = height * 0.5;
+    const maxFitRadius = Math.min(width, height) * 0.3;
+    const baseR = Math.min(this.radius, maxFitRadius) * (1 + 0.12 * bands.bass);
+    const focal = baseR * 4.2;
+    const paletteRgb = this.palette.map(parseHexRgb);
+    const hueShift = t * 0.08 + bands.mid * 0.14;
+    const primaryRgb = samplePaletteRgb(paletteRgb, hueShift);
+    const accentRgb = samplePaletteRgb(paletteRgb, hueShift + 0.35);
+    const warmRgb = samplePaletteRgb(paletteRgb, hueShift + 0.72);
+    ctx.save();
+    const haloRadius = baseR * (1.72 + 0.28 * bands.rms);
+    if (typeof ctx.createRadialGradient === "function") {
+      const haloGrad = ctx.createRadialGradient(cx, cy, baseR * 0.35, cx, cy, haloRadius);
+      haloGrad.addColorStop(0, rgba(primaryRgb, 0.24 + 0.22 * bands.rms));
+      haloGrad.addColorStop(0.48, rgba(accentRgb, 0.14 + 0.14 * bands.mid));
+      haloGrad.addColorStop(0.78, rgba(warmRgb, 0.04 + 0.05 * bands.high));
+      haloGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = haloGrad;
+    } else {
+      ctx.fillStyle = rgba(primaryRgb, 0.18);
+    }
+    ctx.beginPath();
+    ctx.arc(cx, cy, haloRadius, 0, TAU2);
+    ctx.fill();
+    const cavityR = baseR * 0.94;
+    if (typeof ctx.createRadialGradient === "function") {
+      const cavityGrad = ctx.createRadialGradient(cx - baseR * 0.16, cy - baseR * 0.18, baseR * 0.06, cx, cy, cavityR);
+      cavityGrad.addColorStop(0, rgba(primaryRgb, 0.22 + 0.18 * bands.mid));
+      cavityGrad.addColorStop(0.46, "rgba(9, 11, 22, 0.84)");
+      cavityGrad.addColorStop(0.84, rgba(accentRgb, 0.26 + 0.18 * bands.bass));
+      cavityGrad.addColorStop(1, rgba(primaryRgb, 0.08));
+      ctx.fillStyle = cavityGrad;
+    } else {
+      ctx.fillStyle = "rgba(9, 11, 22, 0.82)";
+    }
+    ctx.beginPath();
+    ctx.arc(cx, cy, cavityR, 0, TAU2);
+    ctx.fill();
+    const yaw = t * spinVal * 1.15;
+    const pitch = 0.26 * Math.sin(t * spinVal * 0.65) + 0.16 * bands.mid;
+    const roll = 0.12 * Math.cos(t * spinVal * 0.42);
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const cosX = Math.cos(pitch);
+    const sinX = Math.sin(pitch);
+    const cosZ = Math.cos(roll);
+    const sinZ = Math.sin(roll);
+    const project = (px, py, pz) => {
+      const x1 = px * cosY + pz * sinY;
+      const z1 = -px * sinY + pz * cosY;
+      const y2 = py * cosX - z1 * sinX;
+      const z2 = py * sinX + z1 * cosX;
+      const x3 = x1 * cosZ - y2 * sinZ;
+      const y3 = x1 * sinZ + y2 * cosZ;
+      const persp = focal / Math.max(focal * 0.35, focal - z2);
+      return {
+        x: cx + x3 * persp,
+        y: cy + y3 * persp,
+        z: z2,
+        scale: persp
+      };
+    };
+    const ribbonCount = this.ribbons;
+    const samplesPerRibbon = 36;
+    const backRibbons = [];
+    const frontRibbons = [];
+    for (let r = 0; r < ribbonCount; r++) {
+      const u = r / ribbonCount;
+      const phiBase = u * TAU2;
+      const twist = 0.75 + 0.45 * bands.mid;
+      const ribbonColor = samplePaletteRgb(paletteRgb, u + hueShift);
+      const pts = [];
+      let sumZ = 0;
+      for (let s = 0; s <= samplesPerRibbon; s++) {
+        const v = s / samplesPerRibbon;
+        const theta = v * Math.PI;
+        const sinT = Math.sin(theta);
+        const cosT = Math.cos(theta);
+        const hBass = Math.sin(2 * theta + phiBase * 2 + t * 2.1) * 0.13 * bands.bass;
+        const hMid = Math.cos(3 * theta - phiBase * 3 + t * 3.4) * 0.095 * bands.mid;
+        const hHigh = Math.sin(5 * theta + phiBase * 4 - t * 5.2) * 0.055 * bands.high;
+        const harmonic = 1 + (hBass + hMid + hHigh) * sinT;
+        const rad = baseR * harmonic;
+        const phi = phiBase + twist * cosT + 0.25 * bands.mid * Math.sin(theta * 2 + t * 2.4);
+        const sx = rad * sinT * Math.cos(phi);
+        const sy = rad * cosT;
+        const sz = rad * sinT * Math.sin(phi);
+        const proj = project(sx, sy, sz);
+        pts.push(proj);
+        sumZ += proj.z;
+      }
+      const avgZ = sumZ / pts.length;
+      const item = {
+        points: pts,
+        avgZ,
+        color: ribbonColor,
+        widthFactor: 1.35 + 1.45 * bands.rms + 0.65 * Math.sin(u * TAU2 * 2 + t * 2),
+        alphaFactor: 0.42 + 0.45 * clamp(energyVal, 0, 1.4)
+      };
+      if (avgZ < 0) {
+        backRibbons.push(item);
+      } else {
+        frontRibbons.push(item);
+      }
+    }
+    backRibbons.sort((a, b) => a.avgZ - b.avgZ);
+    frontRibbons.sort((a, b) => a.avgZ - b.avgZ);
+    const backPearls = [];
+    const frontPearls = [];
+    for (let p = 0; p < this.pearls; p++) {
+      const frac = this.pearls > 1 ? p / (this.pearls - 1) : 0.5;
+      const yUnit = 1 - 2 * frac;
+      const orbitTilt = Math.acos(clamp(yUnit, -1, 1));
+      const baseAzimuth = p * GOLDEN_ANGLE;
+      const orbitSpeed = (0.35 + 0.55 * (p % 5) / 4) * (p % 2 === 0 ? 1 : -0.82);
+      const az = baseAzimuth + t * (spinVal * 0.85 + orbitSpeed * 0.45);
+      const bandPulse = p % 3 === 0 ? bands.bass : p % 3 === 1 ? bands.mid : bands.high;
+      const orbitR = baseR * (1.12 + 0.36 * (p * 0.6180339 % 1) + 0.18 * bandPulse);
+      const px = orbitR * Math.sin(orbitTilt) * Math.cos(az);
+      const py = orbitR * Math.cos(orbitTilt) * 0.84 + Math.sin(t * 2.2 + p) * baseR * 0.04;
+      const pz = orbitR * Math.sin(orbitTilt) * Math.sin(az);
+      const proj = project(px, py, pz);
+      const depthNorm = clamp((proj.z + orbitR) / (2 * orbitR), 0, 1);
+      const pearlR = (2.2 + 3.4 * depthNorm + 2.4 * bandPulse) * proj.scale;
+      const pearl = {
+        x: proj.x,
+        y: proj.y,
+        z: proj.z,
+        radius: pearlR,
+        alpha: lerp(0.18, 0.92, depthNorm) * clamp(0.65 + 0.45 * bands.rms, 0.25, 1),
+        bokeh: lerp(1.9, 1, depthNorm),
+        color: samplePaletteRgb(paletteRgb, frac + hueShift * 1.15)
+      };
+      if (proj.z < 0) {
+        backPearls.push(pearl);
+      } else {
+        frontPearls.push(pearl);
+      }
+    }
+    backPearls.sort((a, b) => a.z - b.z);
+    frontPearls.sort((a, b) => a.z - b.z);
+    const drawPearl = (pearl) => {
+      const outerR = pearl.radius * (1.6 + pearl.bokeh * 0.55);
+      if (typeof ctx.createRadialGradient === "function") {
+        const g = ctx.createRadialGradient(pearl.x, pearl.y, pearl.radius * 0.12, pearl.x, pearl.y, outerR);
+        g.addColorStop(0, `rgba(255, 255, 255, ${clamp(pearl.alpha, 0, 1).toFixed(4)})`);
+        g.addColorStop(0.45, rgba(pearl.color, pearl.alpha * 0.85));
+        g.addColorStop(1, rgba(pearl.color, 0));
+        ctx.fillStyle = g;
+      } else {
+        ctx.fillStyle = rgba(pearl.color, pearl.alpha);
+      }
+      ctx.beginPath();
+      ctx.arc(pearl.x, pearl.y, outerR, 0, TAU2);
+      ctx.fill();
+    };
+    const drawRibbon = (ribbon, isFront) => {
+      const depthNorm = clamp((ribbon.avgZ + baseR) / (2 * baseR), 0, 1);
+      const alpha = ribbon.alphaFactor * (isFront ? lerp(0.55, 0.95, depthNorm) : lerp(0.16, 0.42, depthNorm));
+      const lw = Math.max(0.8, ribbon.widthFactor * (isFront ? 1.15 : 0.72));
+      ctx.strokeStyle = rgba(ribbon.color, alpha);
+      ctx.lineWidth = lw;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      const pts = ribbon.points;
+      if (pts.length > 0) {
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(pts[i].x, pts[i].y);
+        }
+      }
+      ctx.stroke();
+      if (isFront) {
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(alpha * 0.34).toFixed(4)})`;
+        ctx.lineWidth = Math.max(0.5, lw * 0.36);
+        ctx.stroke();
+      }
+    };
+    for (const pearl of backPearls)
+      drawPearl(pearl);
+    for (const ribbon of backRibbons)
+      drawRibbon(ribbon, false);
+    const prevComp = ctx.globalCompositeOperation;
+    ctx.globalCompositeOperation = "lighter";
+    for (const ribbon of frontRibbons)
+      drawRibbon(ribbon, true);
+    const rimOuter = baseR * 1.035;
+    if (typeof ctx.createRadialGradient === "function") {
+      const fresnelGrad = ctx.createRadialGradient(cx, cy, baseR * 0.74, cx, cy, rimOuter);
+      fresnelGrad.addColorStop(0, "rgba(0, 0, 0, 0)");
+      fresnelGrad.addColorStop(0.68, rgba(primaryRgb, 0.14 + 0.18 * bands.mid));
+      fresnelGrad.addColorStop(0.9, rgba(accentRgb, 0.56 + 0.32 * bands.rms));
+      fresnelGrad.addColorStop(0.97, `rgba(255, 255, 255, ${(0.55 + 0.35 * bands.high).toFixed(4)})`);
+      fresnelGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = fresnelGrad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rimOuter, 0, TAU2);
+      ctx.fill();
+    }
+    const specStart = -Math.PI * 0.72 + Math.sin(t * 0.7) * 0.25;
+    const specEnd = specStart + Math.PI * (0.48 + 0.16 * bands.high);
+    ctx.strokeStyle = `rgba(255, 255, 255, ${(0.45 + 0.35 * bands.high).toFixed(4)})`;
+    ctx.lineWidth = 2.2 + 1.4 * bands.rms;
+    ctx.beginPath();
+    ctx.arc(cx, cy, baseR * 0.985, specStart, specEnd);
+    ctx.stroke();
+    for (const pearl of frontPearls)
+      drawPearl(pearl);
+    ctx.globalCompositeOperation = prevComp;
+    ctx.restore();
   }
 };
 
@@ -12447,7 +12844,7 @@ var GpuParticlesEngine = class _GpuParticlesEngine {
 
 // dist/gpuParticlesFallback2d.js
 var FALLBACK_2D_MAX_PARTICLES = 4e3;
-var TAU2 = Math.PI * 2;
+var TAU3 = Math.PI * 2;
 var CPU_SNAPSHOT_INTERVAL = 120;
 var CPU_MAX_SNAPSHOTS = 8;
 var fallbackCache = /* @__PURE__ */ new Map();
@@ -12497,7 +12894,7 @@ function smoothstep3(e0, e1, x) {
   const t = clamp((x - e0) / (e1 - e0), 0, 1);
   return t * t * (3 - 2 * t);
 }
-function samplePaletteRgb(palette, u) {
+function samplePaletteRgb2(palette, u) {
   if (palette.length === 0)
     return [1, 1, 1];
   if (palette.length === 1)
@@ -12557,12 +12954,12 @@ function initCpuState(layerId, config, layerFrom, count, sig, assets) {
     let px = 0;
     let py = 0;
     if (initNearTarget && sampled0[tb + 3] > 0.5) {
-      const ja = h2 * TAU2;
+      const ja = h2 * TAU3;
       const jr = h3 * 22;
       px = sampled0[tb] + Math.cos(ja) * jr;
       py = sampled0[tb + 1] + Math.sin(ja) * jr;
     } else if (repR > 1) {
-      const ang = (i + h0) / count * TAU2;
+      const ang = (i + h0) / count * TAU3;
       const rMin = repR * 1.08;
       const rMax = Math.min(w, h) * 0.48;
       const rad = rMin + Math.pow(h1, 0.78) * Math.max(32, rMax - rMin);
@@ -12588,9 +12985,9 @@ function initCpuState(layerId, config, layerFrom, count, sig, assets) {
     if (eval0.colorMode === "source" && sampled0[tb + 3] > 0.5) {
       rgb = [sampled0[tb + 4], sampled0[tb + 5], sampled0[tb + 6]];
     } else if (isShard) {
-      rgb = samplePaletteRgb(shardPalRgb, h0 * 1.73 % 1);
+      rgb = samplePaletteRgb2(shardPalRgb, h0 * 1.73 % 1);
     } else {
-      rgb = samplePaletteRgb(palRgb, h0);
+      rgb = samplePaletteRgb2(palRgb, h0);
     }
     st.x[i] = px;
     st.y[i] = py;
@@ -12601,7 +12998,7 @@ function initCpuState(layerId, config, layerFrom, count, sig, assets) {
     st.b[i] = rgb[2];
     st.a[i] = 1;
     st.seed01[i] = h0;
-    st.rot[i] = h1 * TAU2;
+    st.rot[i] = h1 * TAU3;
     st.angVel[i] = (h3 - 0.5) * 2.8;
     st.shapeId[i] = shapeId;
     st.isShard[i] = isShard;
@@ -12692,8 +13089,8 @@ function stepCpuSimulation(st, layerId, config, layerFrom, step, assets) {
       const outerVoid = effRepR * 1.45;
       if (rCenter < outerVoid) {
         const push = smoothstep3(outerVoid, effRepR * 0.55, rCenter) * config.repellerStrength * voidGate;
-        const rxDir = rCenter > 0.5 ? dx * invR : Math.cos(s01 * TAU2);
-        const ryDir = rCenter > 0.5 ? dy * invR : Math.sin(s01 * TAU2);
+        const rxDir = rCenter > 0.5 ? dx * invR : Math.cos(s01 * TAU3);
+        const ryDir = rCenter > 0.5 ? dy * invR : Math.sin(s01 * TAU3);
         ax += rxDir * push;
         ay += ryDir * push;
       }
@@ -12715,8 +13112,8 @@ function stepCpuSimulation(st, layerId, config, layerFrom, step, assets) {
       const dby = py - evalT.burstCy;
       const rb = Math.hypot(dbx, dby);
       const bRand = hash01U32((seed ^ Math.imul(i, 2654435769) ^ Math.imul(step, 2246822507)) >>> 0);
-      const rdx = rb > 1 ? dbx / rb : Math.cos(s01 * TAU2);
-      const rdy = rb > 1 ? dby / rb : Math.sin(s01 * TAU2);
+      const rdx = rb > 1 ? dbx / rb : Math.cos(s01 * TAU3);
+      const rdy = rb > 1 ? dby / rb : Math.sin(s01 * TAU3);
       if (evalT.burstKind === 1) {
         vx += (rdx * (0.62 + 0.76 * bRand) + cxN * 0.42) * evalT.burstImpulse;
         vy += (rdy * (0.62 + 0.76 * bRand) + cyN * 0.42) * evalT.burstImpulse;
@@ -12774,7 +13171,7 @@ function stepCpuSimulation(st, layerId, config, layerFrom, step, assets) {
       ta += (currData[tb + 7] - ta) * mr;
     } else if (evalT.colorMode === "velocity") {
       const tv = clamp(speedSmooth / 520, 0, 1);
-      const base = samplePaletteRgb(palRgb, tv);
+      const base = samplePaletteRgb2(palRgb, tv);
       const hot = smoothstep3(0.62, 1, tv) * 0.55;
       const mr = clamp(dt * 8, 0.02, 1);
       tr += (base[0] + (1 - base[0]) * hot - tr) * mr;
@@ -12782,7 +13179,7 @@ function stepCpuSimulation(st, layerId, config, layerFrom, step, assets) {
       tbC += (base[2] + (0.93 - base[2]) * hot - tbC) * mr;
       ta = 1;
     } else {
-      const targetRgb = isShard ? samplePaletteRgb(shardPalRgb, (s01 * 1.73 + lifePhase * 0.05) % 1) : samplePaletteRgb(palRgb, clamp(speedSmooth / 460 * 0.62 + s01 * 0.38, 0, 1));
+      const targetRgb = isShard ? samplePaletteRgb2(shardPalRgb, (s01 * 1.73 + lifePhase * 0.05) % 1) : samplePaletteRgb2(palRgb, clamp(speedSmooth / 460 * 0.62 + s01 * 0.38, 0, 1));
       const mr = clamp(dt * 6.5, 0.02, 1);
       tr += (targetRgb[0] - tr) * mr;
       tg += (targetRgb[1] - tg) * mr;
@@ -12811,7 +13208,7 @@ function drawWireframeShape2D(ctx, shapeId, x, y, rad, rot, strokeRatio, colorCs
   if (shapeId === 3) {
     const r = rad * 0.85;
     for (let k = 0; k < 3; k++) {
-      const a = -Math.PI / 2 + k * TAU2 / 3;
+      const a = -Math.PI / 2 + k * TAU3 / 3;
       const px = Math.cos(a) * r;
       const py = Math.sin(a) * r;
       if (k === 0)
@@ -12831,7 +13228,7 @@ function drawWireframeShape2D(ctx, shapeId, x, y, rad, rot, strokeRatio, colorCs
     ctx.lineTo(-s, 0);
     ctx.closePath();
   } else if (shapeId === 6) {
-    ctx.arc(0, 0, rad * 0.72, 0, TAU2);
+    ctx.arc(0, 0, rad * 0.72, 0, TAU3);
   } else {
     const s = rad * 0.75;
     ctx.moveTo(-s, 0);
@@ -12935,7 +13332,7 @@ function renderGpuParticlesFallback2D(ctx, layer, tSec, sceneW, sceneH, assets) 
     } else {
       ctx.fillStyle = css;
       ctx.beginPath();
-      ctx.arc(px, py, Math.max(0.8, rad * (shapeId === 2 ? 1.35 : 0.95)), 0, TAU2);
+      ctx.arc(px, py, Math.max(0.8, rad * (shapeId === 2 ? 1.35 : 0.95)), 0, TAU3);
       ctx.fill();
     }
   }
@@ -15786,7 +16183,7 @@ function parseColorRgba(str) {
   }
   return [255, 255, 255, 1];
 }
-function parseHexRgb(hex) {
+function parseHexRgb2(hex) {
   const [r, g, b] = parseColorRgba(hex);
   return [r, g, b];
 }
@@ -15797,13 +16194,13 @@ function sampleColorStops(colors, u) {
   if (!colors || colors.length === 0)
     return [255, 255, 255];
   if (colors.length === 1)
-    return parseHexRgb(colors[0]);
+    return parseHexRgb2(colors[0]);
   const t = clamp(u, 0, 1) * (colors.length - 1);
   const i0 = Math.floor(t);
   const i1 = Math.min(colors.length - 1, i0 + 1);
   const frac = t - i0;
-  const c0 = parseHexRgb(colors[i0]);
-  const c1 = parseHexRgb(colors[i1]);
+  const c0 = parseHexRgb2(colors[i0]);
+  const c1 = parseHexRgb2(colors[i1]);
   return [lerp(c0[0], c1[0], frac), lerp(c0[1], c1[1], frac), lerp(c0[2], c1[2], frac)];
 }
 function hash1(n) {
@@ -15875,8 +16272,8 @@ function drawColorGridMesh(ctx, gridA, gridB, mix, w, h) {
   }
   if (!meshCtx)
     return;
-  const parsedA = gridA.map((row2) => row2.map(parseHexRgb));
-  const parsedB = gridB && gridB.length === rows ? gridB.map((row2) => row2.map(parseHexRgb)) : null;
+  const parsedA = gridA.map((row2) => row2.map(parseHexRgb2));
+  const parsedB = gridB && gridB.length === rows ? gridB.map((row2) => row2.map(parseHexRgb2)) : null;
   const m = clamp(mix, 0, 1);
   const img = meshCtx.createImageData(gw, gh);
   const data = img.data;
@@ -16051,7 +16448,7 @@ function drawGradient(ctx, layer, t) {
       const angRad = evalAnimatable(b.angle, t, 0) * Math.PI / 180;
       const falloff = clamp(b.falloff ?? 2, 0.6, 6);
       const maxExtent = 1.8;
-      const [cr, cg, cb] = parseHexRgb(b.color);
+      const [cr, cg, cb] = parseHexRgb2(b.color);
       ctx.save();
       ctx.globalCompositeOperation = b.blend ?? defaultBlend;
       ctx.translate(bx, by);
@@ -16719,7 +17116,7 @@ function drawField(ctx, layer, t) {
   ctx.restore();
 }
 function drawEdgeFade(ctx, rect, fade) {
-  const [cr, cg, cb] = parseHexRgb(fade.color ?? "#000000");
+  const [cr, cg, cb] = parseHexRgb2(fade.color ?? "#000000");
   const solid = rgbaStr(cr, cg, cb, 1);
   const clear = rgbaStr(cr, cg, cb, 0);
   ctx.save();
@@ -55114,12 +55511,14 @@ export {
   ASCII_COLOR_MODE_INDEX,
   ASCII_POST_WGSL,
   AsciiLook,
+  AudioOrb3D,
   BOKEH_SHAPE_INDEX,
   COLOR_GRADE_INDEX,
   Camera3D,
   Camera3D as CameraProxy,
   CodeStream,
   Cursor3D,
+  DEFAULT_AUDIO_ORB_PALETTE,
   DITHER_MODE_INDEX,
   DITHER_PALETTES,
   DITHER_POST_WGSL,

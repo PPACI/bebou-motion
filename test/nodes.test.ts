@@ -1,6 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  AudioOrb3D,
   CodeStream,
+  compileLiveSceneTs,
+  createSoundtrackHandle,
   Cursor3D,
   Group3D,
   HtmlSurface,
@@ -18,8 +23,10 @@ function createMockCtx(): CanvasRenderingContext2D {
     fillStyle: '',
     strokeStyle: '',
     lineWidth: 1,
+    lineCap: 'butt',
     lineJoin: 'miter',
     globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
     font: '',
     textAlign: 'left',
     textBaseline: 'alphabetic',
@@ -30,21 +37,27 @@ function createMockCtx(): CanvasRenderingContext2D {
     save: vi.fn(),
     restore: vi.fn(),
     translate: vi.fn(),
+    rotate: vi.fn(),
     scale: vi.fn(),
     clearRect: vi.fn(),
     fillRect: vi.fn(),
+    strokeRect: vi.fn(),
     beginPath: vi.fn(),
     closePath: vi.fn(),
     rect: vi.fn(),
     moveTo: vi.fn(),
     lineTo: vi.fn(),
+    quadraticCurveTo: vi.fn(),
     arcTo: vi.fn(),
     arc: vi.fn(),
+    ellipse: vi.fn(),
     clip: vi.fn(),
     fill: vi.fn(),
     stroke: vi.fn(),
     fillText: vi.fn(),
     drawImage: vi.fn(),
+    createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+    createLinearGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
     measureText: vi.fn((text: string) => ({ width: text.length * 8 })),
   };
   return ctx as unknown as CanvasRenderingContext2D;
@@ -323,5 +336,96 @@ describe('Living UI & Media Primitives (M2.2)', () => {
     expect(bitmaps[2].close).toHaveBeenCalledTimes(1);
     expect(bitmaps[3].close).toHaveBeenCalledTimes(1);
     expect(surface.getTextureSource(0)).toBeNull();
+  });
+
+  it('AudioOrb3D samples deterministic pulse, reacts to real SoundtrackHandle (explicit and Stage-bound), and renders cleanly', () => {
+    const stage = new Stage({ width: 1280, height: 720, fps: 60 });
+    const rig = new Group3D({ id: 'orb-rig' });
+    const orb = new AudioOrb3D({ id: 'orb-1', radius: 150, ribbons: 28, pearls: 48 });
+    rig.add(orb);
+    stage.add(rig);
+
+    expect(orb.getDirtyHash(0)).toBeNull();
+    expect(orb.getDirtyHash(1.25)).toBeNull();
+
+    // Deterministic synthetic pulse when no soundtrack is attached
+    const pulseA = orb.sampleBands(1.25);
+    const pulseB = orb.sampleBands(1.25);
+    expect(pulseA).toEqual(pulseB);
+    expect(pulseA.rms).toBeGreaterThan(0);
+    expect(pulseA.rms).toBeLessThanOrEqual(1);
+    expect(pulseA.bass).toBeGreaterThanOrEqual(0);
+    expect(pulseA.mid).toBeGreaterThanOrEqual(0);
+    expect(pulseA.high).toBeGreaterThanOrEqual(0);
+
+    // Synthesize a 1-second 90 Hz bass sine PCM buffer and attach via Stage
+    const sr = 24000;
+    const pcm = new Float32Array(sr);
+    for (let i = 0; i < sr; i++) {
+      pcm[i] = Math.sin((2 * Math.PI * 90 * i) / sr) * 0.85;
+    }
+    const stageTrack = stage.soundtrack({ left: pcm, sampleRate: sr });
+    expect(stageTrack.loaded).toBe(true);
+
+    // Orb automatically discovers stage.getSoundtrack() through parent Group3D
+    const bassBands = orb.sampleBands(0.5);
+    expect(bassBands.bass).toBeGreaterThan(0.5);
+    expect(bassBands.bass).toBeGreaterThan(bassBands.high);
+
+    // Explicit setSoundtrack overrides stage soundtrack with a high-frequency 4000 Hz tone
+    const hiPcm = new Float32Array(sr);
+    for (let i = 0; i < sr; i++) {
+      hiPcm[i] = Math.sin((2 * Math.PI * 4000 * i) / sr) * 0.85;
+    }
+    const hiHandle = createSoundtrackHandle({ left: hiPcm, sampleRate: sr });
+    orb.setSoundtrack(hiHandle);
+    const highBands = orb.sampleBands(0.5);
+    expect(highBands.high).toBeGreaterThan(0.5);
+    expect(highBands.high).toBeGreaterThan(highBands.bass);
+
+    // Render surface executes cleanly without throwing
+    const ctx = createMockCtx();
+    orb.renderSurface(ctx, 510, 510, 0.5);
+    expect(ctx.stroke).toHaveBeenCalled();
+    expect(ctx.fill).toHaveBeenCalled();
+  });
+
+  it('All 5 flagship showcase examples compile via compileLiveSceneTs and seek cleanly with finite camera matrices', () => {
+    const exampleFiles = [
+      'examples/showcase-audio-orb.ts',
+      'examples/showcase-gothic-castle.ts',
+      'examples/showcase-3d-product-launch.ts',
+      'examples/showcase-dither-ascii-brand.ts',
+      'examples/showcase-pixel-crt-trailer.ts',
+    ];
+
+    for (const relPath of exampleFiles) {
+      const absPath = resolve(process.cwd(), relPath);
+      const source = readFileSync(absPath, 'utf8');
+      const compiled = compileLiveSceneTs(source);
+      expect(compiled.ok, `${relPath} failed to compile: ${compiled.ok ? '' : compiled.error}`).toBe(true);
+      if (!compiled.ok) continue;
+
+      const stage = new Stage({ width: 1280, height: 720, fps: 60 });
+      compiled.sceneFn(stage);
+
+      for (const t of [0, 2.5, 5.0]) {
+        stage.seek(t);
+        const vp = stage.camera.getViewProjectionMatrix(1280 / 720, t);
+        expect(vp.length).toBe(16);
+        for (let i = 0; i < 16; i++) {
+          expect(Number.isFinite(vp[i]), `${relPath} produced non-finite VP[${i}] at t=${t}`).toBe(true);
+        }
+
+        // Verify custom renderSurface nodes also execute cleanly at each seek point
+        stage.traverse((node) => {
+          if (typeof node.renderSurface === 'function') {
+            const w = Math.max(64, node.width.at(t) || 256);
+            const h = Math.max(64, node.height.at(t) || 256);
+            node.renderSurface(createMockCtx(), w, h, t);
+          }
+        });
+      }
+    }
   });
 });

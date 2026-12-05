@@ -1,6 +1,6 @@
 import { Camera3D } from './camera3d.js';
 import { compileAct, createAllAction, Prop, } from './reactive.js';
-import { createSoundtrackHandle, } from './soundtrack.js';
+import { createSoundtrackHandle, Soundtrack, } from './soundtrack.js';
 export { Camera3D as CameraProxy } from './camera3d.js';
 let morphActionFactory = null;
 /** Internal registration hook called by `nodes/particleMorph.ts` to avoid ESM cycles. */
@@ -198,6 +198,8 @@ export class Node3D {
     castShadow;
     dpr;
     parent = null;
+    /** @internal Back-reference set on `Stage.root` so nested nodes can discover stage resources (e.g. soundtrack). */
+    _stage = null;
     _children = [];
     constructor(opts = {}) {
         this.id = opts.id ?? `node-${nodeSeq++}`;
@@ -301,6 +303,16 @@ export class Node3D {
         const local = this.getLocalMatrix(t);
         return this.parent ? mat4Multiply(this.parent.getWorldMatrix(t), local) : local;
     }
+    /** Walks ancestor chain to find the owning `Stage`, if attached. */
+    findStage() {
+        let cur = this;
+        while (cur) {
+            if (cur._stage)
+                return cur._stage;
+            cur = cur.parent;
+        }
+        return null;
+    }
     /** Returns world-space `[x, y, z]` origin of this node. */
     getWorldPosition(t) {
         const m = this.getWorldMatrix(t);
@@ -339,6 +351,7 @@ export class Stage {
         this.background = new Prop(opts.background ?? '#09090b', 'color');
         this.look = opts.look;
         this.root = new Group3D({ id: 'stage-root' });
+        this.root._stage = this;
         this.camera = new Camera3D();
         this.pointer = {
             x: new Prop(0.5, 'number'),
@@ -363,6 +376,19 @@ export class Stage {
     }
     soundtrack(source, options) {
         this.soundtrackHandle = createSoundtrackHandle(source, options);
+        return this.soundtrackHandle;
+    }
+    /** Attaches an already-decoded `Soundtrack` or `SoundtrackHandle` without re-running FFT, or `null` to clear. */
+    useSoundtrack(track) {
+        if (track === null) {
+            this.soundtrackHandle = null;
+            return null;
+        }
+        if (track instanceof Soundtrack) {
+            this.soundtrackHandle = createSoundtrackHandle(track);
+            return this.soundtrackHandle;
+        }
+        this.soundtrackHandle = track;
         return this.soundtrackHandle;
     }
     getSoundtrack() {

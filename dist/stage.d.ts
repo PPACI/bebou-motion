@@ -2,7 +2,7 @@ import { Camera3D } from './camera3d.js';
 import type { BaseStageLook, NodeGlassOptions } from './looks/types.js';
 import type { MorphToOptions } from './nodes/particleMorph.js';
 import { Prop, type ActHelpers, type Action, type SpringSpec, type TweenOptions, type Vec3 } from './reactive.js';
-import { type SoundtrackHandle, type SoundtrackOptions, type SoundtrackSource } from './soundtrack.js';
+import { Soundtrack, type SoundtrackHandle, type SoundtrackOptions, type SoundtrackSource } from './soundtrack.js';
 import type { RenderAssetSource, SpringConfig } from './types.js';
 export type { CameraFlyToTarget } from './camera3d.js';
 export { Camera3D as CameraProxy } from './camera3d.js';
@@ -99,6 +99,8 @@ export declare class Node3D {
     castShadow: boolean;
     dpr: number;
     parent: Node3D | null;
+    /** @internal Back-reference set on `Stage.root` so nested nodes can discover stage resources (e.g. soundtrack). */
+    _stage: Stage | null;
     private readonly _children;
     constructor(opts?: Node3DOptions);
     /**
@@ -124,6 +126,8 @@ export declare class Node3D {
     getLocalMatrix(t?: number): Mat4;
     /** Evaluates world 4x4 transform matrix by concatenating parent transforms. */
     getWorldMatrix(t?: number): Mat4;
+    /** Walks ancestor chain to find the owning `Stage`, if attached. */
+    findStage(): Stage | null;
     /** Returns world-space `[x, y, z]` origin of this node. */
     getWorldPosition(t?: number): [number, number, number];
 }
@@ -170,6 +174,8 @@ export declare class Stage {
     add(...nodes: Node3D[]): this;
     remove(...nodes: Node3D[]): this;
     soundtrack(source: SoundtrackSource, options?: SoundtrackOptions): SoundtrackHandle;
+    /** Attaches an already-decoded `Soundtrack` or `SoundtrackHandle` without re-running FFT, or `null` to clear. */
+    useSoundtrack(track: Soundtrack | SoundtrackHandle | null): SoundtrackHandle | null;
     getSoundtrack(): SoundtrackHandle | null;
     act(fn: (helpers: ActHelpers) => Action | Action[] | void): this;
     traverse(visitor: (node: Node3D) => void): void;

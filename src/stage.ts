@@ -13,6 +13,7 @@ import {
 } from './reactive.js';
 import {
   createSoundtrackHandle,
+  Soundtrack,
   type SoundtrackHandle,
   type SoundtrackOptions,
   type SoundtrackSource,
@@ -313,6 +314,8 @@ export class Node3D {
   public dpr: number;
 
   public parent: Node3D | null = null;
+  /** @internal Back-reference set on `Stage.root` so nested nodes can discover stage resources (e.g. soundtrack). */
+  public _stage: Stage | null = null;
   private readonly _children: Node3D[] = [];
 
   constructor(opts: Node3DOptions = {}) {
@@ -451,6 +454,16 @@ export class Node3D {
     return this.parent ? mat4Multiply(this.parent.getWorldMatrix(t), local) : local;
   }
 
+  /** Walks ancestor chain to find the owning `Stage`, if attached. */
+  findStage(): Stage | null {
+    let cur: Node3D | null = this;
+    while (cur) {
+      if (cur._stage) return cur._stage;
+      cur = cur.parent;
+    }
+    return null;
+  }
+
   /** Returns world-space `[x, y, z]` origin of this node. */
   getWorldPosition(t?: number): [number, number, number] {
     const m = this.getWorldMatrix(t);
@@ -508,6 +521,7 @@ export class Stage {
     this.background = new Prop<string>(opts.background ?? '#09090b', 'color');
     this.look = opts.look;
     this.root = new Group3D({ id: 'stage-root' });
+    this.root._stage = this;
     this.camera = new Camera3D();
     this.pointer = {
       x: new Prop<number>(0.5, 'number'),
@@ -537,6 +551,20 @@ export class Stage {
 
   soundtrack(source: SoundtrackSource, options?: SoundtrackOptions): SoundtrackHandle {
     this.soundtrackHandle = createSoundtrackHandle(source, options);
+    return this.soundtrackHandle;
+  }
+
+  /** Attaches an already-decoded `Soundtrack` or `SoundtrackHandle` without re-running FFT, or `null` to clear. */
+  useSoundtrack(track: Soundtrack | SoundtrackHandle | null): SoundtrackHandle | null {
+    if (track === null) {
+      this.soundtrackHandle = null;
+      return null;
+    }
+    if (track instanceof Soundtrack) {
+      this.soundtrackHandle = createSoundtrackHandle(track);
+      return this.soundtrackHandle;
+    }
+    this.soundtrackHandle = track;
     return this.soundtrackHandle;
   }
 

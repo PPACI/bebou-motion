@@ -26,6 +26,9 @@ function resolveCrtOptions(crt) {
     if (crt === true) {
         return { enabled: true, scanlines: 0.42, mask: 0.35, curvature: 0.12, bloom: 0.28 };
     }
+    if (crt.enabled === false) {
+        return { enabled: false, scanlines: 0, mask: 0, curvature: 0, bloom: 0 };
+    }
     return {
         enabled: true,
         scanlines: clamp(crt.scanlines ?? 0.42, 0, 1),

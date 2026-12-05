@@ -5,6 +5,7 @@ export type LuminancePaletteName = 'amberP3' | 'greenP1' | 'gameboy';
 export declare const PIXEL_PALETTES: Record<LuminancePaletteName | 'pico8', readonly string[]>;
 export declare const PIXEL_PALETTE_PRESET_INDEX: Record<PixelPalettePreset, number>;
 export interface PixelCrtOptions {
+    enabled?: boolean;
     scanlines?: number;
     mask?: number;
     curvature?: number;

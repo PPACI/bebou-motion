@@ -444,21 +444,30 @@ export function createSoundtrackHandle(
   source: SoundtrackSource,
   options: SoundtrackOptions = {}
 ): SoundtrackHandle {
-  let track: Soundtrack | null = isPcmInput(source)
-    ? new Soundtrack(source, options)
-    : isAudioBufferLike(source)
-      ? new Soundtrack(
-          {
-            left: new Float32Array(source.getChannelData(0)),
-            right:
-              source.numberOfChannels > 1
-                ? new Float32Array(source.getChannelData(1))
-                : undefined,
-            sampleRate: source.sampleRate,
-          },
-          options
-        )
-      : null;
+  const hasOptionOverrides =
+    options.volume !== undefined ||
+    options.trimFrom !== undefined ||
+    options.analysisRate !== undefined ||
+    options.analysisFps !== undefined ||
+    options.fftSize !== undefined;
+  let track: Soundtrack | null =
+    source instanceof Soundtrack && !hasOptionOverrides
+      ? source
+      : isPcmInput(source)
+        ? new Soundtrack(source, options)
+        : isAudioBufferLike(source)
+          ? new Soundtrack(
+              {
+                left: new Float32Array(source.getChannelData(0)),
+                right:
+                  source.numberOfChannels > 1
+                    ? new Float32Array(source.getChannelData(1))
+                    : undefined,
+                sampleRate: source.sampleRate,
+              },
+              options
+            )
+          : null;
 
   const ready = track
     ? Promise.resolve(track)
