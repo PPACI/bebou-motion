@@ -7,6 +7,8 @@
  */
 
 import {
+  AudioSample,
+  AudioSampleSource,
   BufferTarget,
   CanvasSource,
   Mp4OutputFormat,
@@ -14,9 +16,11 @@ import {
   QUALITY_HIGH,
   QUALITY_VERY_HIGH,
 } from 'mediabunny';
+import type { SoundtrackInput } from './exporter.js';
 import { GpuStage3D, type StudioFloorOptions } from './gpuStage3d.js';
 import { clamp } from './math.js';
 import { ParticleMorphField } from './nodes/particleMorph.js';
+import { decodeSoundtrack, Soundtrack, type SoundtrackSlice } from './soundtrack.js';
 import type { Stage } from './stage.js';
 import { resolveSceneTimeRange } from './timeline.js';
 import type { ToneMapMode } from './types.js';
@@ -34,6 +38,8 @@ export interface ExportStageToMp4Options {
   quality?: 'high' | 'very-high';
   /** Explicit bitrate in bits/sec (overrides `quality`) */
   bitrate?: number;
+  /** External .mp3/.wav soundtrack to decode, slice to [from, to], and mux as AAC (pass `false` to disable stage soundtrack) */
+  soundtrack?: SoundtrackInput | false;
   /** Prefer WebGPU hardware rendering when available (default true) */
   preferWebGPU?: boolean;
   /** Optional infinite studio floor config */
@@ -51,6 +57,29 @@ export interface ExportStageToMp4Result {
   bytes: number;
   frames: number;
   durationMs: number;
+  usedWebGPU?: boolean;
+  soundtrackMuxed?: boolean;
+}
+
+async function resolveStageSoundtrack(
+  stage: Stage,
+  input: ExportStageToMp4Options['soundtrack']
+): Promise<Soundtrack | null> {
+  if (input === false) return null;
+  if (input) {
+    if (input instanceof Soundtrack) return input;
+    if (typeof input === 'string' || input instanceof Blob || input instanceof ArrayBuffer) {
+      return decodeSoundtrack(input);
+    }
+    return decodeSoundtrack(input.src, {
+      volume: input.volume,
+      trimFrom: input.trimFrom,
+      analysisFps: input.analysisFps,
+    });
+  }
+  const handle = stage.getSoundtrack();
+  if (!handle) return null;
+  return handle.ready;
 }
 
 /**
@@ -93,6 +122,8 @@ export async function exportStageToMp4(
   const savedDeterministic: Array<{ node: ParticleMorphField; prev: boolean }> = [];
   let videoSource: CanvasSource | null = null;
   let videoSourceClosed = false;
+  let audioSource: AudioSampleSource | null = null;
+  let audioSourceClosed = false;
 
   try {
     // Force deterministic mode on all ParticleMorphField nodes for 0.000-drift export
@@ -102,6 +133,20 @@ export async function exportStageToMp4(
         node.deterministic = true;
       }
     });
+
+    const soundtrack = await resolveStageSoundtrack(stage, opts.soundtrack);
+    const rawAudioSlice: SoundtrackSlice | null =
+      soundtrack && soundtrack.durationSec > 0
+        ? soundtrack.slicePcm(range.fromSec, range.toSec)
+        : null;
+    const audioSlice: SoundtrackSlice | null =
+      rawAudioSlice &&
+      Math.min(rawAudioSlice.left.length, rawAudioSlice.right.length) > 0 &&
+      Number.isFinite(rawAudioSlice.sampleRate) &&
+      rawAudioSlice.sampleRate >= 8000 &&
+      rawAudioSlice.sampleRate <= 96000
+        ? rawAudioSlice
+        : null;
 
     const target = new BufferTarget();
     const output = new Output({
@@ -118,9 +163,45 @@ export async function exportStageToMp4(
 
     output.addVideoTrack(videoSource, { frameRate: fps });
 
+    if (audioSlice && typeof AudioEncoder !== 'undefined') {
+      audioSource = new AudioSampleSource({
+        codec: 'aac',
+        bitrate: 192_000,
+      });
+      output.addAudioTrack(audioSource);
+    }
+
     const totalFrames = Math.max(1, Math.round(range.durationSec * fps));
     const frameDuration = 1 / fps;
     const t0 = performance.now();
+
+    const audioChunkFrames = audioSlice ? Math.max(1024, Math.round(audioSlice.sampleRate * 0.25)) : 12000;
+    let audioCursor = 0;
+
+    const pushAudioUpTo = async (targetTimeSec: number): Promise<void> => {
+      if (!audioSource || !audioSlice) return;
+      const totalAudioFrames = Math.min(audioSlice.left.length, audioSlice.right.length);
+      const targetFrame = Math.min(totalAudioFrames, Math.ceil(targetTimeSec * audioSlice.sampleRate));
+      while (audioCursor < targetFrame) {
+        const count = Math.min(audioChunkFrames, totalAudioFrames - audioCursor);
+        const planar = new Float32Array(count * 2);
+        planar.set(audioSlice.left.subarray(audioCursor, audioCursor + count), 0);
+        planar.set(audioSlice.right.subarray(audioCursor, audioCursor + count), count);
+        const sample = new AudioSample({
+          data: planar,
+          format: 'f32-planar',
+          numberOfChannels: 2,
+          sampleRate: audioSlice.sampleRate,
+          timestamp: audioCursor / audioSlice.sampleRate,
+        });
+        try {
+          await audioSource.add(sample);
+        } finally {
+          sample.close();
+        }
+        audioCursor += count;
+      }
+    };
 
     await output.start();
 
@@ -138,10 +219,19 @@ export async function exportStageToMp4(
       await videoSource.add(timestamp, frameDuration, {
         keyFrame: i === 0 || i % Math.max(1, Math.round(fps * 2)) === 0,
       });
+      if (audioSource) {
+        await pushAudioUpTo(timestamp + frameDuration);
+      }
 
       if (opts.onProgress && (i % 4 === 0 || i === totalFrames - 1)) {
         opts.onProgress((i + 1) / totalFrames, i + 1, totalFrames);
       }
+    }
+
+    if (audioSource) {
+      await pushAudioUpTo(range.durationSec);
+      audioSource.close();
+      audioSourceClosed = true;
     }
 
     videoSource.close();
@@ -161,8 +251,17 @@ export async function exportStageToMp4(
       bytes: buffer.byteLength,
       frames: totalFrames,
       durationMs,
+      usedWebGPU: renderer.usedWebGPU,
+      soundtrackMuxed: Boolean(audioSource),
     };
   } finally {
+    if (audioSource && !audioSourceClosed) {
+      try {
+        audioSource.close();
+      } catch {
+        // Ignore close errors during abort cleanup
+      }
+    }
     if (videoSource && !videoSourceClosed) {
       try {
         videoSource.close();

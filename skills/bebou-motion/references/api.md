@@ -1,0 +1,79 @@
+# Bebou Motion v2 API Reference
+
+All symbols are exported from `'bebou-motion'`.
+
+## Core Scene Graph (`Stage`, `Group3D`, `Node3D`, `Prop<T>`)
+
+### `Stage`
+- `new Stage({ width = 1920, height = 1080, fps = 60, duration?, background = '#09090b', look? })`
+- Properties: `camera: Camera3D`, `background: Prop<string>`, `look?: BaseStageLook`, `pointer: { x, y, active }`, `scroll: Prop<number>`, `duration: number`, `currentTime: number`
+- Methods:
+  - `stage.add(...nodes)` / `stage.remove(...nodes)`
+  - `stage.act(({ at, chain, all, stagger, wait }) => ...)` — compiles deterministic timeline choreography
+  - `stage.onFrame((t, dt) => ...)` — per-frame interactive hook (returns unsubscribe fn)
+  - `stage.soundtrack(source, opts?)` — attaches external `.mp3`/`.wav` audio; returns `SoundtrackHandle` (`rms(t)`, `bass(t)`, `mid(t)`, `high(t)`, `bands(t)`)
+  - `stage.seek(t)` / `stage.stepLive(dt)` / `stage.resetLive()` / `stage.traverse(fn)`
+
+### `Node3D` & `Group3D`
+- `new Node3D({ id?, x?, y?, z?, rotX?, rotY?, rotZ?, scale?, width?, height?, opacity?, emissive?, blur?, renderOrder?, castShadow?, stylize = true, glass? })`
+- `Group3D` extends `Node3D` as a spatial transform container (`group.add(...children)`).
+- Every numeric/color property is a reactive `Prop<T>`:
+  - Timeline actions: `prop.to(target, { duration?, ease?, delay? })`, `prop.fromTo(from, to, opts?)`
+  - Live interactive springs: `prop.springTo(target, spring.snappy | spring.gentle | spring.bouncy | { stiffness, damping, mass })`
+  - Direct set: `prop.set(val)`, `prop.setInitial(val)`, `prop.at(t)`, `prop.value`
+- Vector proxies: `node.position` (`[x, y, z]`), `node.rotation` (`[rotX, rotY, rotZ]`), `node.scale` (`number | [sx, sy, sz]`)
+- `node.morphTo(target, { particles = 120_000, duration = 1.4, style = 'vortex', shape = 'spark', palette?, delay?, seed?, interactive? })` — zero-pop GPU particle morph transition.
+- `stylize: false` — bypasses stage-wide stylized Looks (`ditherLook`, `asciiLook`, `halftoneLook`, `pixelLook`) to keep a badge/CTA in crisp full-color HDR.
+- Layout helpers: `row(nodes, { gap, align, x, y, z })`, `stack(nodes, opts)`, `alignTo(node, other, 'left'|'right'|'top'|'bottom'|'front'|'back'|'center', gap)`.
+- Spring presets: `spring.default`, `spring.snappy`, `spring.gentle`, `spring.bouncy`.
+
+### `Camera3D` (`stage.camera`)
+- Reactive props: `position` (`x, y, z`), `lookAt`, `fov`, `roll`, `focusDistance`, `aperture`, `shutterAngle`.
+- `camera.flyTo({ x?, y?, z?, position?, lookAt?, fov?, roll?, focusDistance?, aperture?, shutterAngle? }, opts?)`
+- `camera.orbitAround(nodeOrPoint, { yaw, pitch?, distance?, relative = true, duration?, ease? })`
+- `camera.flyThrough(portalNode, nextTarget, { overshoot = 240, exitDistance = 900, duration?, ease? })`
+- `camera.shake({ trauma, decay = 3.5, seed = 1, start = 0, maxOffsetPx = 24, maxRollDeg = 2.5 })`
+
+---
+
+## Living UI 3D Nodes
+
+| Node | Purpose & key options / methods |
+|---|---|
+| `VideoPlate` | Zero-copy 3D video surface (`source: HTMLVideoElement \| ImageBitmap \| VideoFrameProvider \| ((t) => ...)`, `trimStart`, `playbackRate`, `loop`, `radius`, `borderColor`, `borderWidth`). |
+| `Window3D` | 3D macOS/browser window frame (`title`, `url`, `theme: 'light'\|'dark'`, `chrome: 'macos'\|'browser'\|'minimal'`, `radius`). Methods: `win.popOut(opts)`, `win.popIn(opts)`. |
+| `CodeStream` | Syntax-highlighted animated code surface (`code`, `language: 'ts'\|'js'\|'wgsl'\|'toml'\|'diff'\|'plain'`, `theme`, `fontSize`, `lineNumbers`, `progress`, `focusLines`, `showCursor`). Method: `stream(opts)`. |
+| `Terminal3D` | Animated command/log terminal (`lines: Array<string \| { text, kind?: 'cmd'\|'out'\|'ok'\|'err'\|'dim' }>`, `prompt`, `theme`, `progress`, `showCursor`). |
+| `Cursor3D` | 3D macOS-style vector cursor (`color`, `outlineColor`, `rippleColor`). Methods: `moveTo(target, { offsetX, offsetY, zOffset, duration, ease })`, `click(target, { offsetX, offsetY, targetDipScale, rippleDuration })`. |
+| `HtmlSurface` | HiDPI HTML/CSS card rasterized into 3D space with FNV-1a dirty hashing & 16-entry LRU cache (`html: string \| ((t) => string)`, `css?: string \| ((t) => string)`, `dpr = 2`). |
+| `ParticleMorphField` | Standalone up to 150k GPU SDF particle field (`style: 'vortex'\|'shatter'\|'swirl'\|'pixelDust'`, `shape: 'spark'\|'dot'\|'square'\|'tri'\|'ring'`, `deterministic`, `interactive: { enabled, mode: 'repel'\|'vortex'\|'attract', radius, strength }`). |
+
+---
+
+## WebGPU Looks (`stage.look = ...`)
+
+Every Look exposes a reactive `mix: Prop<number>` (`0..1`) for smooth shader-peel transitions.
+
+| Factory | Key options |
+|---|---|
+| `spatialGlassLook(opts?)` | `ior`, `roughness`, `tint`, `rimSpecular`, `bloomIntensity`, `bloomThreshold`, `bloomRadius`, `edgeChromatic`, `anamorphicStreak`, `mix` |
+| `ditherLook(opts?)` | `mode: 'bayer2'\|'bayer4'\|'bayer8'\|'blueNoise'`, `palette: 'mac1bit'\|'nothingRed'\|'blueprint'\|'paperInk' \| string[]`, `cellSize`, `contrast`, `mix` |
+| `asciiLook(opts?)` | `cellSize`, `edgeThreshold`, `colorMode: 'mono'\|'tinted'\|'source'`, `fgColor`, `bgColor`, `mix` |
+| `halftoneLook(opts?)` | `cellSize`, `angle`, `colorMode: 'duotone'\|'source'`, `fgColor`, `bgColor`, `mix` |
+| `pixelLook(opts?)` | `virtualHeight` (e.g. `270`), `palette: 'amberP3'\|'greenP1'\|'gameboy'\|'pico8'\|'snes'\|'none'`, `outline`, `dither`, `crt: boolean \| { scanlines, mask, curvature, bloom }`, `mix` |
+
+---
+
+## Runtime, Embed & Export APIs
+
+- **`mountBebouStage(target, sceneFn, opts?)`**
+  - Mounts a `Stage` onto a `<canvas>` or container `HTMLElement` with automatic WebGPU → Canvas 2D fallback, `ResizeObserver`, `IntersectionObserver` off-screen pause (`pauseWhenHidden: true`), pointer/scroll bindings (`interactive: true`), and sub-15ms `controller.hotSwap(nextSceneFn, nextOpts?)`.
+  - Returns `BebouStageController`: `{ canvas, stage, handles, usedWebGPU, play, pause, isPlaying, seek, renderNow, getTime, getDuration, hotSwap, dispose }`.
+- **`compileLiveSceneTs(source: string)`**
+  - Zero-dependency `<5 ms` TypeScript stripper + evaluator with the full `bebou-motion` runtime injected in scope. Returns `{ ok: true, sceneFn, elapsedMs, strippedJs }` or `{ ok: false, error, line?, elapsedMs }`.
+- **`exportStageToMp4(stage, opts?)`**
+  - Deterministic hardware H.264 MP4 export via `GpuStage3D` + WebCodecs + Mediabunny (`fastStart: 'in-memory'`).
+  - Options: `{ fps?, from?, to?, pixelScale?, quality?: 'high'\|'very-high', bitrate?, soundtrack?: SoundtrackInput \| false, preferWebGPU?, floor?, toneMap?, onProgress?, signal? }`.
+  - Returns `{ blob, bytes, frames, durationMs, usedWebGPU, soundtrackMuxed }`.
+- **`Soundtrack` / `loadSoundtrack(source, opts?)`**
+  - Decodes `.mp3` / `.wav` / `.aac` / `.ogg` (or raw PCM / `AudioBuffer`) into deterministic 1D FFT band envelopes (`rms`, `bass`, `mid`, `high`) at `120 Hz` and sample-accurate `[from, to]` PCM slices for AAC muxing.

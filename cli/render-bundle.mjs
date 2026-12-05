@@ -54938,6 +54938,26 @@ async function mountBebouStage(target, sceneFn, opts = {}) {
 }
 
 // dist/stageExporter.js
+async function resolveStageSoundtrack(stage, input) {
+  if (input === false)
+    return null;
+  if (input) {
+    if (input instanceof Soundtrack)
+      return input;
+    if (typeof input === "string" || input instanceof Blob || input instanceof ArrayBuffer) {
+      return decodeSoundtrack(input);
+    }
+    return decodeSoundtrack(input.src, {
+      volume: input.volume,
+      trimFrom: input.trimFrom,
+      analysisFps: input.analysisFps
+    });
+  }
+  const handle = stage.getSoundtrack();
+  if (!handle)
+    return null;
+  return handle.ready;
+}
 async function exportStageToMp4(stage, opts = {}) {
   if (typeof VideoEncoder === "undefined") {
     throw new Error("WebCodecs VideoEncoder is not available in this browser.");
@@ -54965,6 +54985,8 @@ async function exportStageToMp4(stage, opts = {}) {
   const savedDeterministic = [];
   let videoSource = null;
   let videoSourceClosed = false;
+  let audioSource = null;
+  let audioSourceClosed = false;
   try {
     stage.traverse((node) => {
       if (node instanceof ParticleMorphField) {
@@ -54972,6 +54994,9 @@ async function exportStageToMp4(stage, opts = {}) {
         node.deterministic = true;
       }
     });
+    const soundtrack = await resolveStageSoundtrack(stage, opts.soundtrack);
+    const rawAudioSlice = soundtrack && soundtrack.durationSec > 0 ? soundtrack.slicePcm(range.fromSec, range.toSec) : null;
+    const audioSlice = rawAudioSlice && Math.min(rawAudioSlice.left.length, rawAudioSlice.right.length) > 0 && Number.isFinite(rawAudioSlice.sampleRate) && rawAudioSlice.sampleRate >= 8e3 && rawAudioSlice.sampleRate <= 96e3 ? rawAudioSlice : null;
     const target = new BufferTarget();
     const output = new Output({
       format: new Mp4OutputFormat({ fastStart: "in-memory" }),
@@ -54984,9 +55009,43 @@ async function exportStageToMp4(stage, opts = {}) {
       keyFrameInterval: 2
     });
     output.addVideoTrack(videoSource, { frameRate: fps });
+    if (audioSlice && typeof AudioEncoder !== "undefined") {
+      audioSource = new AudioSampleSource({
+        codec: "aac",
+        bitrate: 192e3
+      });
+      output.addAudioTrack(audioSource);
+    }
     const totalFrames = Math.max(1, Math.round(range.durationSec * fps));
     const frameDuration = 1 / fps;
     const t0 = performance.now();
+    const audioChunkFrames = audioSlice ? Math.max(1024, Math.round(audioSlice.sampleRate * 0.25)) : 12e3;
+    let audioCursor = 0;
+    const pushAudioUpTo = async (targetTimeSec) => {
+      if (!audioSource || !audioSlice)
+        return;
+      const totalAudioFrames = Math.min(audioSlice.left.length, audioSlice.right.length);
+      const targetFrame = Math.min(totalAudioFrames, Math.ceil(targetTimeSec * audioSlice.sampleRate));
+      while (audioCursor < targetFrame) {
+        const count = Math.min(audioChunkFrames, totalAudioFrames - audioCursor);
+        const planar = new Float32Array(count * 2);
+        planar.set(audioSlice.left.subarray(audioCursor, audioCursor + count), 0);
+        planar.set(audioSlice.right.subarray(audioCursor, audioCursor + count), count);
+        const sample = new AudioSample({
+          data: planar,
+          format: "f32-planar",
+          numberOfChannels: 2,
+          sampleRate: audioSlice.sampleRate,
+          timestamp: audioCursor / audioSlice.sampleRate
+        });
+        try {
+          await audioSource.add(sample);
+        } finally {
+          sample.close();
+        }
+        audioCursor += count;
+      }
+    };
     await output.start();
     for (let i = 0; i < totalFrames; i++) {
       if (opts.signal?.aborted) {
@@ -55002,9 +55061,17 @@ async function exportStageToMp4(stage, opts = {}) {
       await videoSource.add(timestamp, frameDuration, {
         keyFrame: i === 0 || i % Math.max(1, Math.round(fps * 2)) === 0
       });
+      if (audioSource) {
+        await pushAudioUpTo(timestamp + frameDuration);
+      }
       if (opts.onProgress && (i % 4 === 0 || i === totalFrames - 1)) {
         opts.onProgress((i + 1) / totalFrames, i + 1, totalFrames);
       }
+    }
+    if (audioSource) {
+      await pushAudioUpTo(range.durationSec);
+      audioSource.close();
+      audioSourceClosed = true;
     }
     videoSource.close();
     videoSourceClosed = true;
@@ -55019,9 +55086,17 @@ async function exportStageToMp4(stage, opts = {}) {
       blob,
       bytes: buffer.byteLength,
       frames: totalFrames,
-      durationMs
+      durationMs,
+      usedWebGPU: renderer.usedWebGPU,
+      soundtrackMuxed: Boolean(audioSource)
     };
   } finally {
+    if (audioSource && !audioSourceClosed) {
+      try {
+        audioSource.close();
+      } catch {
+      }
+    }
     if (videoSource && !videoSourceClosed) {
       try {
         videoSource.close();

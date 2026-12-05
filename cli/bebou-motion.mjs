@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /**
- * bebou-motion CLI (v2.0-alpha)
+ * bebou-motion CLI (v2.0)
  *
  * Commands:
- *   bebou-motion render [scene.json] [options]       Hardware WebGPU + WebCodecs MP4 export
- *   bebou-motion inspect [scene.json] [options]      Sub-second GPU contact sheet PNG (agent QA)
- *   bebou-motion preview [scene.json] [--port 4410]  Live hot-reloading WebGPU preview in Chrome
- *   bebou-motion compare <target.mp4> <candidate.mp4>
+ *   bebou-motion inspect     <scene.ts|scene.json> [options]  Sub-second WebGPU contact sheet PNG
+ *   bebou-motion render      <scene.ts|scene.json> [options]  Hardware WebGPU + WebCodecs MP4 export
+ *   bebou-motion preview     <scene.ts|scene.json> [--port]   Live 120Hz hot-swap WebGPU preview
+ *   bebou-motion extract-ref <input.mp4> [options]            Scene-cut analysis + reference contact sheet
+ *   bebou-motion compare     <target.mp4> <candidate.mp4>     3-pillar video similarity benchmark
  */
 import { spawn } from 'node:child_process';
 import {
@@ -22,12 +23,13 @@ import {
 } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { dirname, extname, join, resolve } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { autoChoreographTake } from '../dist/take.js';
 import { resolveSceneTimeRange } from '../dist/timeline.js';
 import { runCompare } from './compare.mjs';
+import { runExtractRef } from './extract-ref.mjs';
 
 const CLI_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = resolve(CLI_DIR, '..');
@@ -37,6 +39,7 @@ const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
   '.mjs': 'application/javascript; charset=utf-8',
+  '.ts': 'text/plain; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -53,6 +56,11 @@ const MIME_TYPES = {
   '.ttf': 'font/ttf',
   '.otf': 'font/otf',
 };
+
+function isTsScenePath(scenePath) {
+  const ext = extname(scenePath).toLowerCase();
+  return ext === '.ts' || ext === '.js' || ext === '.mjs';
+}
 
 function findChrome() {
   const candidates = [
@@ -93,16 +101,29 @@ async function runGpuJob(mode, args, positionals) {
 
   const fromSec = parseOptionalFiniteNumber(args.from, 'from');
   const toSec = parseOptionalFiniteNumber(args.to, 'to');
+  const framesCount = args.frames ? Math.max(1, Math.min(64, Math.round(Number(args.frames)))) : 9;
   const defaultOut = mode === 'inspect' ? 'contact-sheet.png' : 'clip.mp4';
   const outPath = resolve(args.out ?? defaultOut);
 
+  let isTsScene = false;
+  let sceneSource = null;
+  let sceneName = 'scene';
   let sceneJson = null;
   let assetBaseDir = process.cwd();
 
   if (positionals[0]) {
     const scenePath = resolve(positionals[0]);
-    sceneJson = loadSceneFromPath(scenePath);
+    if (!existsSync(scenePath)) {
+      throw new Error(`Scene file not found: ${scenePath}`);
+    }
+    sceneName = basename(scenePath);
     assetBaseDir = dirname(scenePath);
+    if (isTsScenePath(scenePath)) {
+      isTsScene = true;
+      sceneSource = readFileSync(scenePath, 'utf8');
+    } else {
+      sceneJson = loadSceneFromPath(scenePath);
+    }
   }
   if (args.take) {
     assetBaseDir = resolve(args.take);
@@ -116,12 +137,14 @@ async function runGpuJob(mode, args, positionals) {
     }
   }
 
-  const nodeScene = sceneJson ?? (takeManifest ? autoChoreographTake(takeManifest) : null);
-  if (!nodeScene) {
-    throw new Error('No scene JSON or --take directory specified.');
-  }
-  if (mode === 'render') {
-    resolveSceneTimeRange(nodeScene.duration, fromSec, toSec);
+  if (!isTsScene) {
+    const nodeScene = sceneJson ?? (takeManifest ? autoChoreographTake(takeManifest) : null);
+    if (!nodeScene) {
+      throw new Error('No scene (.ts / .json) or --take directory specified.');
+    }
+    if (mode === 'render') {
+      resolveSceneTimeRange(nodeScene.duration, fromSec, toSec);
+    }
   }
 
   const soundtrackPath = args.soundtrack ? resolve(args.soundtrack) : null;
@@ -133,11 +156,15 @@ async function runGpuJob(mode, args, positionals) {
 
   const jobPayload = {
     mode,
+    isTsScene,
+    sceneName,
+    sceneSource,
     scene: sceneJson,
     takeManifest,
     fps: args.fps ? Number(args.fps) : undefined,
     fromSec,
     toSec,
+    frames: framesCount,
     shutterAngle: args.shutter !== undefined ? Number(args.shutter) : undefined,
     shaderPreset: args.shader ?? undefined,
     soundtrackUrl: soundtrackPath ? '/soundtrack' : undefined,
@@ -151,7 +178,7 @@ async function runGpuJob(mode, args, positionals) {
           .map((s) => Number(s.trim()))
           .filter((n) => Number.isFinite(n))
       : null,
-    cols: args.cols ? Number(args.cols) : 3,
+    cols: args.cols ? Math.max(1, Math.round(Number(args.cols))) : 3,
   };
 
   let resolveDone;
@@ -168,15 +195,50 @@ async function runGpuJob(mode, args, positionals) {
 <div id="log">Starting bebou-motion WebGPU engine...</div>
 <script type="module">
 import {
+  Stage,
+  GpuStage3D,
+  compileLiveSceneTs,
+  exportStageToMp4,
   exportSceneToMp4,
   renderContactSheetPng,
   decodeVideoClip,
   autoChoreographTake,
   parseShaderPresetSpec,
+  getSharedWebGPUDevice,
 } from '/render-bundle.mjs';
 
 const logEl = document.getElementById('log');
 const log = (msg) => { logEl.textContent = msg; };
+
+let fatalReported = false;
+async function reportFatal(err) {
+  if (fatalReported) return;
+  fatalReported = true;
+  const text = String(err?.stack ?? err);
+  log('ERROR: ' + text);
+  try {
+    await fetch('/error', { method: 'POST', body: text });
+  } catch {
+    // Ignore secondary network failure
+  }
+}
+
+let capturedWebGpuError = null;
+async function attachWebGpuErrorGuard(preferWebGPU) {
+  if (!preferWebGPU || typeof navigator === 'undefined' || !navigator.gpu) return null;
+  const dev = await getSharedWebGPUDevice();
+  if (!dev) return null;
+  dev.addEventListener('uncapturederror', (ev) => {
+    const msg = 'WebGPU uncapturederror: ' + (ev?.error?.message ?? String(ev?.error ?? ev));
+    if (!capturedWebGpuError) capturedWebGpuError = new Error(msg);
+    void reportFatal(capturedWebGpuError);
+  });
+  return dev;
+}
+
+function assertNoWebGpuError() {
+  if (capturedWebGpuError) throw capturedWebGpuError;
+}
 
 async function loadImage(url) {
   const img = new Image();
@@ -186,8 +248,204 @@ async function loadImage(url) {
   return img;
 }
 
-async function run() {
-  const job = await (await fetch('/job.json')).json();
+function computeInspectTimes(duration, job) {
+  if (job.timestamps && job.timestamps.length > 0) {
+    return job.timestamps;
+  }
+  const n = Math.max(1, Number(job.frames) || 9);
+  const start = Number.isFinite(job.fromSec) ? Math.max(0, job.fromSec) : 0;
+  const end = Number.isFinite(job.toSec) ? Math.min(duration, job.toSec) : duration;
+  const span = Math.max(0, end - start);
+  if (n === 1) return [Number((start + span * 0.5).toFixed(2))];
+  return Array.from({ length: n }, (_, i) => Number((start + (span * i) / (n - 1)).toFixed(2)));
+}
+
+function computePixelScale(baseHeight, job) {
+  const targetH =
+    job.resolution === '4k' || job.resolution === '2160p'
+      ? 2160
+      : job.resolution === '1080p'
+        ? 1080
+        : job.resolution === '720p'
+          ? 720
+          : null;
+  if (Number.isFinite(job.scale) && job.scale > 0) {
+    return Math.min(4, Math.max(0.5, job.scale));
+  }
+  if (targetH) {
+    return Math.min(4, Math.max(0.5, targetH / Math.max(1, baseHeight)));
+  }
+  return 1;
+}
+
+async function runTsJob(job, gpuDevice) {
+  log('Compiling ' + job.sceneName + '...');
+  const compiled = compileLiveSceneTs(job.sceneSource);
+  if (!compiled.ok) {
+    const loc = compiled.line ? ' (line ' + compiled.line + ')' : '';
+    throw new Error('Scene compile error' + loc + ': ' + compiled.error);
+  }
+
+  const stage = new Stage({
+    width: 1280,
+    height: 720,
+    fps: job.fps ?? 60,
+    background: '#F5F5F7',
+  });
+  compiled.sceneFn(stage);
+
+  const duration = stage.duration > 0 ? stage.duration : 5;
+
+  if (job.mode === 'inspect') {
+    const t0 = performance.now();
+    const times = computeInspectTimes(duration, job);
+    const cols = Math.max(1, Math.min(times.length, job.cols || 3));
+    const rows = Math.ceil(times.length / cols);
+    const tileW = 426;
+    const tileH = Math.max(120, Math.round(tileW * (stage.height / Math.max(1, stage.width))));
+    const pad = 12;
+    const headerH = 38;
+    const sheetW = cols * tileW + (cols + 1) * pad;
+    const sheetH = headerH + rows * tileH + (rows + 1) * pad;
+
+    const tileCanvas = document.createElement('canvas');
+    tileCanvas.width = tileW;
+    tileCanvas.height = tileH;
+    const renderer = await GpuStage3D.create(tileCanvas, {
+      width: tileW,
+      height: tileH,
+      dpr: 1,
+      preferWebGPU: job.preferWebGPU,
+    });
+
+    const sheetCanvas = document.createElement('canvas');
+    sheetCanvas.width = sheetW;
+    sheetCanvas.height = sheetH;
+    const ctx = sheetCanvas.getContext('2d');
+    ctx.fillStyle = '#F5F5F7';
+    ctx.fillRect(0, 0, sheetW, sheetH);
+
+    // Header bar
+    ctx.fillStyle = '#18181B';
+    ctx.font = '600 14px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
+    ctx.fillText(
+      job.sceneName + '  ·  ' + times.length + ' frames  ·  ' + (renderer.usedWebGPU ? 'WebGPU' : 'Canvas2D'),
+      pad,
+      24
+    );
+
+    const fps = stage.fps || 60;
+    try {
+      for (let i = 0; i < times.length; i++) {
+        const t = times[i];
+        await renderer.prepareFrame(stage, t);
+        renderer.render(stage, t, { dt: 1 / fps, frameIndex: Math.round(t * fps) });
+        assertNoWebGpuError();
+
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        const dx = pad + col * (tileW + pad);
+        const dy = headerH + pad + row * (tileH + pad);
+        ctx.drawImage(tileCanvas, dx, dy, tileW, tileH);
+
+        // Tile border
+        ctx.strokeStyle = 'rgba(24, 24, 27, 0.14)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(dx + 0.5, dy + 0.5, tileW - 1, tileH - 1);
+
+        // Crisp timestamp badge
+        const label = 't = ' + t.toFixed(2) + 's';
+        ctx.font = '600 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+        const tw = ctx.measureText(label).width;
+        ctx.fillStyle = 'rgba(24, 24, 27, 0.82)';
+        ctx.fillRect(dx + 8, dy + 8, tw + 14, 22);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillText(label, dx + 15, dy + 23);
+      }
+      if (gpuDevice?.queue?.onSubmittedWorkDone) {
+        await gpuDevice.queue.onSubmittedWorkDone();
+      }
+      assertNoWebGpuError();
+    } finally {
+      renderer.dispose();
+    }
+
+    const blob = await new Promise((res, rej) =>
+      sheetCanvas.toBlob((b) => (b ? res(b) : rej(new Error('PNG encode failed'))), 'image/png')
+    );
+    const buffer = await blob.arrayBuffer();
+    const elapsedMs = Math.round(performance.now() - t0);
+
+    const resp = await fetch('/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'image/png',
+        'X-Metrics': JSON.stringify({
+          tiles: times.length,
+          width: sheetW,
+          height: sheetH,
+          elapsedMs,
+          compileMs: Math.round(compiled.elapsedMs * 10) / 10,
+          bytes: buffer.byteLength,
+          usedWebGPU: renderer.usedWebGPU,
+        }),
+      },
+      body: buffer,
+    });
+    if (!resp.ok) throw new Error('Upload failed: ' + resp.status);
+    log('Contact sheet ready!');
+    return;
+  }
+
+  // Render v2 .ts scene to MP4 via exportStageToMp4
+  const pixelScale = computePixelScale(stage.height, job);
+  const outW = Math.max(2, Math.round((stage.width * pixelScale) / 2) * 2);
+  const outH = Math.max(2, Math.round((stage.height * pixelScale) / 2) * 2);
+  log('Rendering ' + job.sceneName + ' (' + outW + 'x' + outH + ')...');
+
+  const result = await exportStageToMp4(stage, {
+    fps: job.fps,
+    from: job.fromSec,
+    to: job.toSec,
+    pixelScale,
+    quality: job.quality,
+    preferWebGPU: job.preferWebGPU,
+    soundtrack: job.soundtrackUrl,
+    onProgress: (p, f, total) => log('Encoding frame ' + f + '/' + total + ' (' + Math.round(p * 100) + '%)'),
+  });
+  if (gpuDevice?.queue?.onSubmittedWorkDone) {
+    await gpuDevice.queue.onSubmittedWorkDone();
+  }
+  assertNoWebGpuError();
+
+  const buffer = await result.blob.arrayBuffer();
+  const actualFps = job.fps ?? stage.fps ?? 60;
+  const durationSec = Number((result.frames / Math.max(1, actualFps)).toFixed(2));
+  const effectiveFps = Number((result.frames / Math.max(0.001, result.durationMs / 1000)).toFixed(1));
+
+  const resp = await fetch('/upload', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'video/mp4',
+      'X-Metrics': JSON.stringify({
+        frames: result.frames,
+        durationSec,
+        encodeMs: result.durationMs,
+        effectiveFps,
+        bytes: result.bytes,
+        usedWebGPU: Boolean(result.usedWebGPU),
+        soundtrackMuxed: Boolean(result.soundtrackMuxed),
+        width: outW,
+        height: outH,
+      }),
+    },
+    body: buffer,
+  });
+  if (!resp.ok) throw new Error('Upload failed: ' + resp.status);
+  log('Done!');
+}
+
+async function runJsonJob(job, gpuDevice) {
   let scene = job.scene ?? (job.takeManifest ? autoChoreographTake(job.takeManifest) : null);
   if (!scene) throw new Error('No scene specified');
 
@@ -227,9 +485,7 @@ async function run() {
 
   if (job.mode === 'inspect') {
     const t0 = performance.now();
-    const times = job.timestamps && job.timestamps.length > 0
-      ? job.timestamps
-      : Array.from({ length: 9 }, (_, i) => Number(((scene.duration * i) / 8).toFixed(2)));
+    const times = computeInspectTimes(scene.duration, job);
     const sheet = await renderContactSheetPng(scene, times, {
       cols: job.cols,
       shutterAngle: job.shutterAngle,
@@ -237,6 +493,10 @@ async function run() {
       preferWebGPU: job.preferWebGPU,
       assets,
     });
+    if (gpuDevice?.queue?.onSubmittedWorkDone) {
+      await gpuDevice.queue.onSubmittedWorkDone();
+    }
+    assertNoWebGpuError();
     const elapsedMs = Math.round(performance.now() - t0);
     const resp = await fetch('/upload', {
       method: 'POST',
@@ -258,20 +518,7 @@ async function run() {
     return;
   }
 
-  const targetH =
-    job.resolution === '4k' || job.resolution === '2160p'
-      ? 2160
-      : job.resolution === '1080p'
-        ? 1080
-        : job.resolution === '720p'
-          ? 720
-          : null;
-  const pixelScale =
-    Number.isFinite(job.scale) && job.scale > 0
-      ? Math.min(4, Math.max(0.5, job.scale))
-      : targetH
-        ? Math.min(4, Math.max(0.5, targetH / Math.max(1, scene.height)))
-        : 1;
+  const pixelScale = computePixelScale(scene.height, job);
   const outW = Math.max(2, Math.round((scene.width * pixelScale) / 2) * 2);
   const outH = Math.max(2, Math.round((scene.height * pixelScale) / 2) * 2);
 
@@ -289,6 +536,10 @@ async function run() {
     assets,
     onProgress: (p, f, total) => log('Encoding frame ' + f + '/' + total + ' (' + Math.round(p * 100) + '%)'),
   });
+  if (gpuDevice?.queue?.onSubmittedWorkDone) {
+    await gpuDevice.queue.onSubmittedWorkDone();
+  }
+  assertNoWebGpuError();
 
   const resp = await fetch('/upload', {
     method: 'POST',
@@ -302,10 +553,17 @@ async function run() {
   log('Done!');
 }
 
-run().catch(async (err) => {
-  log('ERROR: ' + (err?.stack ?? err));
-  await fetch('/error', { method: 'POST', body: String(err?.stack ?? err) });
-});
+async function run() {
+  const job = await (await fetch('/job.json')).json();
+  const gpuDevice = await attachWebGpuErrorGuard(job.preferWebGPU);
+  if (job.isTsScene) {
+    await runTsJob(job, gpuDevice);
+  } else {
+    await runJsonJob(job, gpuDevice);
+  }
+}
+
+run().catch((err) => reportFatal(err));
 </script>
 </body>
 </html>`;
@@ -409,8 +667,9 @@ run().catch(async (err) => {
     clearTimeout(timeout);
     const m = result.metrics;
     if (mode === 'inspect') {
+      const compileTag = m.compileMs !== undefined ? `, compile=${m.compileMs} ms` : '';
       console.error(
-        `Inspected ${result.outPath} (${m.tiles} tiles, ${m.width}x${m.height}) in ${m.elapsedMs} ms (WebGPU=${m.usedWebGPU})`
+        `Inspected ${result.outPath} (${m.tiles} tiles, ${m.width}x${m.height}) in ${m.elapsedMs} ms (WebGPU=${m.usedWebGPU}${compileTag})`
       );
     } else {
       const mb = ((m.bytes ?? 0) / (1024 * 1024)).toFixed(2);
@@ -436,8 +695,13 @@ async function runPreview(args, positionals) {
   }
   const scenePath = positionals[0] ? resolve(positionals[0]) : null;
   if (!scenePath) {
-    throw new Error('Usage: bebou-motion preview <scene.json> [--port 4410]');
+    throw new Error('Usage: bebou-motion preview <scene.ts|scene.json> [--port 4410]');
   }
+  if (!existsSync(scenePath)) {
+    throw new Error(`Scene file not found: ${scenePath}`);
+  }
+  const tsMode = isTsScenePath(scenePath);
+  const sceneLabel = basename(scenePath);
   const assetBaseDir = dirname(scenePath);
   const port = Number(args.port ?? 4410);
   let revision = 1;
@@ -446,33 +710,91 @@ async function runPreview(args, positionals) {
     revision++;
   });
 
-  const html = `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8">
-<title>bebou-motion preview</title>
-<style>
-  body { margin:0; background:#F5F5F7; color:#18181B; font:14px -apple-system,system-ui,sans-serif; display:grid; place-items:center; min-height:100vh; padding:24px; box-sizing:border-box; }
-  .shell { width:min(1120px,100%); display:grid; gap:12px; }
-  canvas { width:100%; aspect-ratio:16/9; border-radius:16px; background:#fff; box-shadow:0 20px 50px rgba(15,23,42,.12); display:block; }
-  .bar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
-  button { border:0; background:#E4E4E7; border-radius:10px; padding:7px 14px; font:600 13px inherit; cursor:pointer; }
-  button.primary { background:#FFD23F; color:#2B1A10; }
-  input[type=range] { flex:1; min-width:200px; accent-color:#D3336A; }
-  .meta { font:600 12.5px ui-monospace,monospace; color:#52525B; }
-</style>
-</head>
-<body>
-<div class="shell">
-  <canvas id="c" width="1280" height="720"></canvas>
-  <div class="bar">
-    <button id="play" class="primary">Pause</button>
-    <button id="restart">Restart</button>
-    <input id="scrub" type="range" min="0" max="10" step="0.016" value="0">
-    <span class="meta" id="meta">Loading...</span>
-  </div>
-</div>
-<script type="module">
+  const tsPreviewScript = `
+import { compileLiveSceneTs, mountBebouStage } from '/render-bundle.mjs';
+const canvas = document.getElementById('c');
+const playBtn = document.getElementById('play');
+const scrub = document.getElementById('scrub');
+const meta = document.getElementById('meta');
+let rev = 0;
+let controller = null;
+
+async function fetchSource() {
+  return (await fetch('/scene.ts')).json();
+}
+
+function updateMeta(extra) {
+  const mode = controller?.usedWebGPU ? 'WebGPU' : 'Canvas2D';
+  meta.textContent = ${JSON.stringify(sceneLabel)} + ' · ' + mode + (extra ? ' · ' + extra : ' · hot-swap active');
+}
+
+async function init() {
+  const data = await fetchSource();
+  rev = data.revision;
+  if (data.error) { meta.textContent = 'Error: ' + data.error; return; }
+  const compiled = compileLiveSceneTs(data.source);
+  if (!compiled.ok) {
+    meta.textContent = 'Compile error: ' + compiled.error;
+    return;
+  }
+  controller = await mountBebouStage(canvas, compiled.sceneFn, {
+    width: 1280,
+    height: 720,
+    fps: 120,
+    autoplay: true,
+    loop: true,
+    interactive: true,
+    onFrame: ({ timeSec, fps }) => {
+      scrub.max = String(controller?.getDuration() || 8);
+      scrub.value = String(timeSec);
+      playBtn.textContent = controller?.isPlaying() ? 'Pause' : 'Play';
+      if (Math.random() < 0.08) updateMeta(fps.toFixed(0) + ' fps');
+    },
+    onError: (err) => { meta.textContent = 'Runtime error: ' + err.message; },
+  });
+  scrub.max = String(controller.getDuration());
+  updateMeta('hot-swap active');
+}
+
+async function hotReload() {
+  const data = await fetchSource();
+  rev = data.revision;
+  if (data.error) { meta.textContent = 'Error: ' + data.error; return; }
+  const compiled = compileLiveSceneTs(data.source);
+  if (!compiled.ok) {
+    meta.textContent = 'Compile error (line ' + (compiled.line ?? '?') + '): ' + compiled.error;
+    return;
+  }
+  if (!controller) {
+    await init();
+    return;
+  }
+  const res = controller.hotSwap(compiled.sceneFn);
+  if (!res.ok) {
+    meta.textContent = 'Swap error: ' + res.error;
+    return;
+  }
+  scrub.max = String(controller.getDuration());
+  updateMeta('swapped in ' + res.swapMs.toFixed(1) + ' ms');
+}
+
+await init();
+setInterval(async () => {
+  const r = await (await fetch('/rev')).json();
+  if (r.revision !== rev) await hotReload();
+}, 250);
+
+playBtn.onclick = () => {
+  if (!controller) return;
+  if (controller.isPlaying()) controller.pause();
+  else controller.play();
+  playBtn.textContent = controller.isPlaying() ? 'Pause' : 'Play';
+};
+document.getElementById('restart').onclick = () => { controller?.seek(0); };
+scrub.oninput = () => { controller?.seek(Number(scrub.value)); };
+`;
+
+  const jsonPreviewScript = `
 import { MotionCompositor, prepareSceneHtmlAssets } from '/render-bundle.mjs';
 const canvas = document.getElementById('c');
 const playBtn = document.getElementById('play');
@@ -513,6 +835,36 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
+`;
+
+  const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>bebou-motion preview</title>
+<style>
+  body { margin:0; background:#F5F5F7; color:#18181B; font:14px -apple-system,system-ui,sans-serif; display:grid; place-items:center; min-height:100vh; padding:24px; box-sizing:border-box; }
+  .shell { width:min(1120px,100%); display:grid; gap:12px; }
+  canvas { width:100%; aspect-ratio:16/9; border-radius:16px; background:#fff; box-shadow:0 20px 50px rgba(15,23,42,.12); display:block; }
+  .bar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+  button { border:0; background:#E4E4E7; border-radius:10px; padding:7px 14px; font:600 13px inherit; cursor:pointer; }
+  button.primary { background:#FFD23F; color:#2B1A10; }
+  input[type=range] { flex:1; min-width:200px; accent-color:#D3336A; }
+  .meta { font:600 12.5px ui-monospace,monospace; color:#52525B; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <canvas id="c" width="1280" height="720"></canvas>
+  <div class="bar">
+    <button id="play" class="primary">Pause</button>
+    <button id="restart">Restart</button>
+    <input id="scrub" type="range" min="0" max="10" step="0.016" value="0">
+    <span class="meta" id="meta">Loading...</span>
+  </div>
+</div>
+<script type="module">
+${tsMode ? tsPreviewScript : jsonPreviewScript}
 </script>
 </body>
 </html>`;
@@ -532,6 +884,17 @@ requestAnimationFrame(loop);
     if (urlPath === '/rev') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ revision }));
+      return;
+    }
+    if (urlPath === '/scene.ts') {
+      try {
+        const source = readFileSync(scenePath, 'utf8');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ revision, source }));
+      } catch (err) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ revision, error: err?.message ?? String(err) }));
+      }
       return;
     }
     if (urlPath === '/scene.json') {
@@ -587,13 +950,14 @@ function normalizeCliArgs(argv) {
 async function main() {
   const cmd = process.argv[2];
   if (!cmd || cmd === '--help' || cmd === '-h') {
-    console.log(`bebou-motion v2.0.0-alpha.1 — Shader-native 3D TypeScript & WebGPU motion CLI
+    console.log(`bebou-motion v2.0.0-alpha.1 — TypeScript + WebGPU 3D motion CLI
 
 Usage:
-  bebou-motion inspect [scene.json] [--at 0,2,4,6] [--cols 3] [--shader clean|studio|cinema|crt16] [--out sheet.png]
-  bebou-motion render  [scene.json] [--take <dir>] [--fps 60|120] [--from <sec>] [--to <sec>] [--resolution 720p|1080p|4k] [--shutter 180] [--shader ...] [--soundtrack track.mp3] [--out clip.mp4]
-  bebou-motion preview [scene.json] [--port 4410]
-  bebou-motion compare <target.mp4> <candidate.mp4> [--from <sec>] [--to <sec>] [--fps 12] [--sheet diff.png] [--bokeh-sheet bokeh.png] [--stack stacked.mp4] [--json report.json]`);
+  bebou-motion inspect     <scene.ts|scene.json> [--frames 9] [--at 0,2,4,6] [--cols 3] [--from <sec>] [--to <sec>] [--out sheet.png]
+  bebou-motion render      <scene.ts|scene.json> [--take <dir>] [--fps 60|120] [--from <sec>] [--to <sec>] [--resolution 720p|1080p|4k] [--soundtrack track.mp3] [--out clip.mp4]
+  bebou-motion preview     <scene.ts|scene.json> [--port 4410]
+  bebou-motion extract-ref <input.mp4> [--frames 12] [--cols 4] [--threshold 0.18] [--out ref-sheet.png] [--json ref-cuts.json]
+  bebou-motion compare     <target.mp4> <candidate.mp4> [--from <sec>] [--to <sec>] [--fps 12] [--sheet diff.png] [--bokeh-sheet bokeh.png] [--stack stacked.mp4] [--json report.json]`);
     return;
   }
 
@@ -606,6 +970,7 @@ Usage:
         fps: { type: 'string' },
         from: { type: 'string' },
         to: { type: 'string' },
+        frames: { type: 'string' },
         resolution: { type: 'string' },
         scale: { type: 'string' },
         shutter: { type: 'string' },
@@ -631,6 +996,22 @@ Usage:
       },
     });
     await runPreview(values, positionals);
+    return;
+  }
+
+  if (cmd === 'extract-ref') {
+    const { values, positionals } = parseArgs({
+      args: process.argv.slice(3),
+      allowPositionals: true,
+      options: {
+        frames: { type: 'string' },
+        cols: { type: 'string' },
+        threshold: { type: 'string' },
+        out: { type: 'string' },
+        json: { type: 'string' },
+      },
+    });
+    await runExtractRef(positionals[0], values);
     return;
   }
 

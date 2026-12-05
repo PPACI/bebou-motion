@@ -5,6 +5,7 @@
  * forces deterministic mode on all `ParticleMorphField` nodes during export, and encodes
  * a faststart H.264 MP4 via WebCodecs + Mediabunny.
  */
+import type { SoundtrackInput } from './exporter.js';
 import { type StudioFloorOptions } from './gpuStage3d.js';
 import type { Stage } from './stage.js';
 import type { ToneMapMode } from './types.js';
@@ -21,6 +22,8 @@ export interface ExportStageToMp4Options {
     quality?: 'high' | 'very-high';
     /** Explicit bitrate in bits/sec (overrides `quality`) */
     bitrate?: number;
+    /** External .mp3/.wav soundtrack to decode, slice to [from, to], and mux as AAC (pass `false` to disable stage soundtrack) */
+    soundtrack?: SoundtrackInput | false;
     /** Prefer WebGPU hardware rendering when available (default true) */
     preferWebGPU?: boolean;
     /** Optional infinite studio floor config */
@@ -37,6 +40,8 @@ export interface ExportStageToMp4Result {
     bytes: number;
     frames: number;
     durationMs: number;
+    usedWebGPU?: boolean;
+    soundtrackMuxed?: boolean;
 }
 /**
  * Deterministically renders `stage` over `[from, to]` via `GpuStage3D` and encodes

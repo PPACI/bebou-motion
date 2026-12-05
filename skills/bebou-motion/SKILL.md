@@ -1,227 +1,254 @@
 ---
 name: bebou-motion
-description: Author, inspect, and render high-performance 60/120fps programmatic videos using bebou-motion (TOML/JSON + inline HTML/CSS layers + WebGPU HDR/3D/optical shaders + WebCodecs MP4 export). Use when building product launch reels, changelogs, technical explainers, animated UI demos, or hybrid screen-capture showcases.
+description: Author, inspect, preview, and render high-performance 60/120fps 3D TypeScript + WebGPU motion graphics and live interactive web embeds using bebou-motion v2 (reactive Stage/Prop<T>/act() scene graph, Living UI 3D nodes, 5 stylized WebGPU Looks, 150k GPU particle morphs, and WebCodecs MP4 export).
 ---
 
-# bebou-motion Agent Skill
+# Bebou Motion v2 — Coding-Agent Workflow
 
-`bebou-motion` is a fast, declarative programmatic video engine built for agent iteration: **one `.toml` or `.json` file**, **scale-aware HiDPI inline HTML/CSS**, a **Linear `rgba16float` HDR WebGPU pipeline** (Dual-Kawase bloom, AgX/ACES highlight rolloff, true 2.5D/3D layer space with per-pixel focal-plane DoF, 17–33 tap GPU velocity motion blur, native 3D instanced spheres, 250k compute particles, Curl-FBM light leaks), **optional procedural GPU/WASM foley**, and **WebCodecs hardware H.264 MP4 export** at 109–188 fps.
+Use `bebou-motion` v2 whenever you need a product launch reel, changelog demo, technical explainer, animated UI showcase, or a `0 KB` `<video>` replacement interactive hero.
+
+- **Zero React scaffold, zero FFmpeg, zero `<video>` tags** — author 30–50 lines of clean TypeScript (`export default function scene(stage: Stage)`), inspect a sub-second WebGPU contact sheet PNG, and export hardware H.264 MP4 or mount live at 120 Hz via `mountBebouStage`.
+- Full API reference: [`references/api.md`](./references/api.md).
 
 ## Fast Agent Iteration Loop
 
-Never guess layout coordinates blindly. Inspect frames via the sub-second GPU contact sheet before exporting final MP4s:
+1. **Optional — Analyze a reference video** (extracts scene cuts, suggested act boundaries, and a timestamped contact sheet):
+   ```bash
+   npx bebou-motion extract-ref reference.mp4 --frames 12 --out ref-sheet.png --json ref-cuts.json
+   ```
+2. **Author a 30–50 line TypeScript scene** (`scene.ts`) exporting `export default function (stage: Stage) { ... }`.
+3. **Inspect visually before rendering** (mandatory — generates a timestamped WebGPU contact sheet PNG in `<400ms` after Chrome warm-up):
+   ```bash
+   npx bebou-motion inspect scene.ts --frames 9 --cols 3 --out sheet.png
+   ```
+   Open `sheet.png` and verify typography readability, framing, depth-of-field focus, contrast, and zero clipping/overlap. Iterate on `scene.ts` and re-run `inspect` until every tile is clean.
+4. **Live 120 Hz hot-swap preview** (optional interactive tuning):
+   ```bash
+   npx bebou-motion preview scene.ts --port 4410
+   ```
+5. **Export final hardware H.264 MP4** (720p, 1080p, or 4K, optional time slice and external `.mp3`/`.wav` soundtrack):
+   ```bash
+   npx bebou-motion render scene.ts --resolution 4k --fps 60 --from 0 --to 10 --soundtrack track.mp3 --out launch-4k.mp4
+   ```
 
-```bash
-# 1. Scaffold or write a TOML scene
-npx bebou-motion init demo.toml
+## Human Reading-Speed Pacing (WPM Rule)
 
-# 2. Sub-second GPU contact sheet (verify alignment, 2.5D depth, bokeh, bloom, pacing)
-npx bebou-motion inspect demo.toml --at 0.2,2.0,4.0,6.0 --cols 2 --out sheet.png
+Never flash text faster than a human can read it:
 
-# 3. Fix issues, re-inspect, then export H.264 MP4 (720p / 1080p / 4K)
-npx github:PPACI/bebou-motion render demo.toml --fps 60 --resolution 4k --shader cinema --out clip.mp4
+- **Target ~180–200 WPM** (~0.32 s per word) plus **0.6 s** of visual settle time after the reveal animation finishes.
+- Formula: `holdSeconds >= Math.max(1.2, wordCount * 0.32 + 0.6)`.
+- Headlines (3–6 words): hold **1.8–2.5 s** fully readable before cutting or morphing.
+- UI cards / code blocks (10–20 words): hold **3.5–5.0 s** and spotlight the active area with `CodeStream.focusLines`, `Cursor3D`, or `stage.camera.flyTo`.
+- **Mandatory visual QA**: always run `bebou-motion inspect <scene.ts> --frames 9 --out sheet.png` and visually inspect the generated PNG before running `bebou-motion render`.
 
-# 4. Quantitative 3-pillar comparison (Appearance 50% + Optics/Bokeh 18% + Animation 32%)
-npx github:PPACI/bebou-motion compare target.mp4 clip.mp4 --fps 12 --sheet diff.png --bokeh-sheet bokeh.png --stack comparison.mp4 --json report.json
+---
 
-# Built-in demos, time-range slices (--from / --to), and stacked shaders (`+`)
-npx github:PPACI/bebou-motion render --demo motion-flagship-reel --resolution 4k --out flagship-4k.mp4
-npx github:PPACI/bebou-motion render --demo motion-flagship-reel --from 29 --to 34 --audio --out act4-slice.mp4
-npx github:PPACI/bebou-motion render --demo indie-game-trailer --resolution 4k --shader hd2d+crt16 --out game-combined.mp4
+## Pattern 1: Raw `.mp4` Screen Capture → 3D Spatial Glass Launch Video
 
-# Optional procedural Audio Shaders (zero audio files, foley only — strictly no music)
-npx github:PPACI/bebou-motion audio --demo motion-flagship-reel --out sfx.wav
-npx github:PPACI/bebou-motion render demo.toml --audio --audio-shader auto --out clip-sfx.mp4
-npx github:PPACI/bebou-motion render demo.toml --no-audio --audio-out sfx.wav --out clip-silent.mp4
+Wrap a raw screen recording in a `Window3D` + `VideoPlate`, guide attention with `Cursor3D`, orbit with `Camera3D.orbitAround`, and dissolve into an outro card with `node.morphTo`.
 
-# Live hot-reloading WebGPU studio preview
-npx bebou-motion preview demo.toml --port 4410
+```ts
+import {
+  Cursor3D,
+  Group3D,
+  HtmlSurface,
+  Stage,
+  VideoPlate,
+  Window3D,
+  spatialGlassLook,
+  spring,
+  type VideoPlateSource,
+} from 'bebou-motion';
+
+export default function productLaunch(stage: Stage, clipSource?: VideoPlateSource) {
+  stage.background.setInitial('#F5F5F7');
+  stage.look = spatialGlassLook({
+    bloomIntensity: 0.32,
+    edgeChromatic: 0.14,
+    rimSpecular: 0.6,
+  });
+
+  const rig = new Group3D({ id: 'hero-rig', z: 0 });
+  const win = new Window3D({
+    id: 'app-window',
+    title: 'bebou.app — Live Demo',
+    chrome: 'macos',
+    theme: 'light',
+    width: 960,
+    height: 600,
+  });
+
+  if (clipSource) {
+    const plate = new VideoPlate({
+      id: 'screen-capture',
+      source: clipSource,
+      width: 928,
+      height: 528,
+      y: -18,
+      z: 6,
+      radius: 12,
+    });
+    win.add(plate);
+  }
+
+  const cursor = new Cursor3D({ id: 'cursor', x: -320, y: -160, z: 40, rippleColor: '#D3336A' });
+  const outro = new HtmlSurface({
+    id: 'outro-card',
+    width: 720,
+    height: 360,
+    opacity: 0,
+    html: `<div class="card"><div class="tag">BEBOU MOTION v2</div><h1>Ship 3D motion in 40 lines.</h1></div>`,
+    css: `.card{width:100%;height:100%;background:#18181B;color:#FFF;border-radius:24px;padding:48px;display:flex;flex-direction:column;justify-content:center;gap:14px;font-family:-apple-system,Inter,sans-serif}.tag{font:700 13px ui-monospace,monospace;color:#FFD23F;letter-spacing:.08em}h1{margin:0;font-size:48px;line-height:1.08;letter-spacing:-.03em}`,
+  });
+
+  rig.add(win, cursor);
+  stage.add(rig, outro);
+
+  stage.act(({ chain, all }) => {
+    chain(
+      all(
+        stage.camera.flyTo({ x: -120, y: 40, z: 980, lookAt: win }, { ease: spring.snappy }),
+        win.rotY.fromTo(-18, -6, { duration: 1.0, ease: spring.gentle }),
+      ),
+      cursor.click(win, { offsetX: 140, offsetY: 60, duration: 0.75 }),
+      stage.camera.orbitAround(win, { yaw: 24, pitch: 8, distance: 860, duration: 2.2, ease: 'easeInOutCubic' }),
+      win.morphTo(outro, { particles: 120_000, duration: 1.5, style: 'vortex', shape: 'spark' }),
+    );
+  });
+
+  return { rig, win, cursor, outro };
+}
 ```
 
-Key rendering notes:
-- `fixed = true` layers (HUDs, titles, captions, Boss HP bars, letterboxes) composite natively at full output resolution (`1080p` / `4K`) over world-space post-processing so UI chrome stays tack-sharp even over `hd2d`, `crt16`, `tiltShift`, or heavy 2.5D DoF.
-- `fontFamily = "pixel"` on `text` layers renders a built-in crisp 7×7 bitmap RPG font with zero external font loading.
-- `type = "html"` automatically rasterizes via `computeHtmlPeakDpr` (`2×` to `4×`, up to `4096 px`) using peak layer scale, `+Z` perspective magnification, ancestor group scale, and peak camera zoom. Set `dpr` (`1..4`) explicitly only when you need a pinned raster density.
+---
 
-## Reference Showcases & Starters
+## Pattern 2: Brand / Typography Reveal with `ditherLook` Peel + `stylize: false` Badge + 150k GPU Particle Morph
 
-Inspect these standalone TOML examples in `examples/` as working blueprints:
+Start in crisp 1-bit `ditherLook` (or `asciiLook`), keep a hero badge razor-sharp with `stylize: false`, peel `look.mix` down to `0` into full linear HDR color, and morph into a 150k-particle brand reveal.
 
-| File | Length | Best reference for | Measured speed |
-|---|---|---|---|
-| `examples/flagship-spatial-keynote.toml` | 14s | Dark-glass 3-plane 2.5D rack-focus (`z = -240 / 0 / +220`), AgX HDR, Curl-FBM light leaks, `blurMask`, GPU `motionBlur`, dynamic HiDPI HTML zoom | 120.4 fps |
-| `examples/flagship-sonic-aurora.toml` | 12s | Native WebGPU 3D instanced `ribbon` & `dots` spheres, Curl-FBM aurora (`lightLeakStreak`), glowing bokeh pearls, audio waveforms | 109.5 fps |
-| `examples/flagship-neon-overdrive.toml` | 12s | Cyber-noir anime PV: 80k WebGPU compute shards, 3D core, 2.5D HUDs, `[[shaderCues]]` (`manhwa → anamorphic → cel90s`) in ACES HDR | 109.4 fps |
-| `examples/flagship-bento-editorial.toml` | 12s | Light-mode Apple-Bento architecture (`#F5F5F7`/`#FFFFFF`/`#18181B`) with midtone-preserving AgX, HDR seam pulses, 2.5D elevation bokeh, 4× HiDPI telemetry zoom | 129.3 fps |
-| `examples/html-bento.toml` | 6s | Minimal light-mode TOML + inline HTML/CSS + 2.5D rack-focus starter | — |
-| `examples/ai-studio-tts.toml` | 92s | Long-form pure-shader product video recreation (analytical WGSL lighting, GPU 3D orbs, focal-plane DoF, `blurMask`, Curl-FBM) | 142.0 fps |
+```ts
+import {
+  HtmlSurface,
+  Stage,
+  ditherLook,
+  spring,
+} from 'bebou-motion';
 
-## Choosing the Right Layer Strategy
+export default function brandReveal(stage: Stage) {
+  stage.background.setInitial('#09090B');
+  const look = ditherLook({ mode: 'bayer4', palette: 'nothingRed', cellSize: 2, mix: 1 });
+  stage.look = look;
 
-| Visual goal | Best primitive & fields |
-|---|---|
-| Complex UI cards, dashboards, tables, PR diffs, modals, multi-line layouts | `type = "html"` (inline CSS Grid/Flexbox/SVG in triple-quoted TOML `"""..."""`; auto-scaled HiDPI up to `4096 px` via `computeHtmlPeakDpr`) |
-| Live-changing numbers, charts, or orthogonal connectors over HTML cards | `counter`, `sparkline`, `barChart`, `progressRing`, `path` (`cornerRadius` for 90° SmoothStep routing) |
-| Stacked 3D product cards, tilted HUDs, rack-focus transitions, whip-pan titles | Any world layer with `z`, `rotateX`, `rotateY`, `perspective`, `motionBlur`, `blurMask`, and `emissive`, paired with `[[camera]]` `focusDistance` & `aperture` |
-| Kinetic headlines, karaoke captions, strikethroughs | `text` (`stagger`, `spans`, `visibleChars` + `caret`, `highlightProgress`, `blurMask`, `strikethrough`) |
-| Retro RPG / HD-2D / CRT HUD typography | `text` with `fontFamily = "pixel"` and `fixed = true` |
-| Smooth stage lighting, billowing auroras, volumetric light leaks | `gradient` with `kind = "shader"`, `auroraStyle = "curl" \| "harmonic"`, `auroraNoise`, `lightLeakStreak`, and per-blob `emissive` (zero low-res grids or 8-bit banding) |
-| 3D audio-reactive voice orbs, glowing constellations, equalizers, starfields | `field` (`layout = "sphere"` with `sphereStyle = "ribbon" \| "dots"`, `gpu = true`, `cavity`, `depthBokeh`, `shape`, `emissive`; or `line` / `grid` / `ring` / `scatter` driven by 1D `envelope` / `bands`) |
-| High-density particle vortices, wireframe shards, kinetic particle text/image/HTML morphs | `gpuParticles` (`shards`, `vortex`, `nebula`, `fireworks`, `swarm`, `dissolve`; up to 250k compute particles + `[[layers.targets]]` + optional `[layers.interactive]`) |
-| Organic mouse clicks, drags, and screen recordings | `cursor` (`waypoints`, `style = "classic" \| "modern"`), `media`, `wipe` (fed from a cursor-less `take/` directory) |
-| Moving fire, smoke, embers, spores, aura, rain, snow, torchlight, sunbeams | `particles` + `light` (`torch`, `beam`, `shadow`) |
+  const title = new HtmlSurface({
+    id: 'hero-title',
+    width: 900,
+    height: 320,
+    html: `<div class="wrap"><h1>ZERO VIDEO TAGS.</h1><p>Real-time WebGPU motion from TypeScript.</p></div>`,
+    css: `.wrap{width:100%;height:100%;display:grid;place-content:center;text-align:center;color:#F8FAFC;font-family:-apple-system,Inter,sans-serif}h1{margin:0;font-size:76px;font-weight:800;letter-spacing:-.04em}p{margin:12px 0 0;font-size:24px;color:#A1A1AA}`,
+  });
 
-## Core WebGPU Optics & 3D Patterns (TOML)
+  // `stylize: false` bypasses the stage-wide dither/ASCII pass for a razor-sharp full-color badge
+  const badge = new HtmlSurface({
+    id: 'live-badge',
+    width: 240,
+    height: 48,
+    y: 220,
+    z: 40,
+    stylize: false,
+    html: `<div class="pill">LIVE WEBGPU · 120 HZ</div>`,
+    css: `.pill{width:100%;height:100%;display:grid;place-items:center;border-radius:999px;background:#FFD23F;color:#18181B;font:700 13px ui-monospace,monospace;letter-spacing:.06em}`,
+  });
 
-### 1. Linear HDR, Dual-Kawase Bloom & AgX / ACES
+  const mark = new HtmlSurface({
+    id: 'brand-mark',
+    width: 760,
+    height: 320,
+    opacity: 0,
+    html: `<div class="mark">bebou-motion</div>`,
+    css: `.mark{width:100%;height:100%;display:grid;place-items:center;font:800 84px -apple-system,Inter,sans-serif;letter-spacing:-.04em;color:#FFFFFF}`,
+  });
 
-Keep `hdr = true` (default) on WebGPU scenes. Use `toneMap = "agx"` (default) for light-mode Apple-Bento UIs and dark-glass product launches — midtone-preserving AgX keeps `#FFFFFF`, `#F5F5F7`, and `#1D1D1F` bit-exact while rolling off `emissive > 0` lights, rims, dots, and orbs smoothly into the 5/6/7-level resolution-adaptive Dual-Kawase bloom pyramid. Use `toneMap = "aces"` for high-contrast cinema or anime PVs.
+  stage.add(title, badge, mark);
 
-```toml
-[shader]
-preset = "studio"
-hdr = true
-toneMap = "agx"        # "agx" (default) | "aces" | "none"
-bloom = 0.28
-bloomThreshold = 0.94  # soft-knee linear threshold (default 0.94)
-bloomRadius = 1.1      # resolution-normalized spread (0.2..2.5, default 1.0)
+  stage.act(({ chain, all }) => {
+    chain(
+      // Hold dithered title for reading speed, then peel `look.mix` from 1 -> 0 into full HDR color
+      all(
+        stage.camera.flyTo({ x: 0, y: 0, z: 960, lookAt: title }, { duration: 1.6, ease: spring.gentle }),
+        badge.y.fromTo(260, 210, { duration: 0.7, ease: spring.snappy }),
+      ),
+      look.mix.to(0, { duration: 1.0, ease: 'easeInOutCubic' }),
+      // 150k GPU particle vortex morph into final brand mark
+      title.morphTo(mark, {
+        particles: 150_000,
+        duration: 1.6,
+        style: 'swirl',
+        shape: 'spark',
+        palette: ['#FFFFFF', '#FFD23F', '#EF4444'],
+      }),
+    );
+  });
+
+  return { title, badge, mark, look };
+}
 ```
 
-### 2. True 2.5D/3D Layer Space, Focal-Plane Rack-Focus, `blurMask` & GPU `motionBlur`
+---
 
-Animate `[[camera]]` `focusDistance` and `aperture` (`0..1.5`) across layers placed at distinct `z` depths and `rotateX`/`rotateY` tilts. WebGPU projects each layer as a hardware perspective quad with lazy linear mipmap pyramids (up to `4096 px`), 20–32 tap Vogel circular bokeh, optional `blurMask` edge feathering, and adaptive 17–33 tap directional velocity `motionBlur` (`0..1.5`) with decoupled R2 bokeh sampling.
+## Pattern 3: Interactive `0 KB` `<video>` Replacement Landing-Page Hero (`mountBebouStage`)
 
-```toml
-[[camera]]
-t = 0.0
-x = 640
-y = 360
-zoom = 1.0
-focusDistance = -240
-aperture = 0.62
+Replace multi-megabyte hero `<video>` loops with a live 120 Hz WebGPU `<canvas>` driven by `stage.pointer`, `stage.scroll`, and `stage.onFrame`. Automatically pauses at 0% GPU when scrolled off-screen via `IntersectionObserver`.
 
-[[camera]]
-t = 1.2
-x = 640
-y = 360
-zoom = 1.0
-focusDistance = 220
-aperture = 0.62
-easing = "easeInOutCubic"
+```ts
+import {
+  Group3D,
+  HtmlSurface,
+  Stage,
+  mountBebouStage,
+  spatialGlassLook,
+  spring,
+} from 'bebou-motion';
 
-[[layers]]
-id = "card-front"
-type = "html"
-x = 760
-y = 160
-z = 220
-rotateX = 3
-rotateY = -14
-perspective = 1200
-emissive = 0.15
-motionBlur = 0.55
-blurMask = { left = 18, right = 18, blur = 5 }
-width = 440
-height = 380
-html = """<div class="card">Foreground 2.5D panel</div>"""
+export function interactiveHero(stage: Stage) {
+  stage.background.setInitial('#F5F5F7');
+  stage.look = spatialGlassLook({ bloomIntensity: 0.25, rimSpecular: 0.55 });
+
+  const rig = new Group3D({ id: 'hero-rig' });
+  const card = new HtmlSurface({
+    id: 'hero-card',
+    width: 720,
+    height: 420,
+    html: `<div class="hero"><span>0 KB VIDEO</span><h2>Interactive 3D at 120 Hz.</h2><p>Move your pointer or scroll.</p></div>`,
+    css: `.hero{width:100%;height:100%;background:#18181B;color:#FFF;border-radius:24px;padding:44px;display:flex;flex-direction:column;justify-content:center;gap:12px;font-family:-apple-system,Inter,sans-serif}span{font:700 12px ui-monospace,monospace;color:#FFD23F;letter-spacing:.08em}h2{margin:0;font-size:46px;letter-spacing:-.03em}p{margin:0;font-size:18px;color:#A1A1AA}`,
+  });
+
+  rig.add(card);
+  stage.add(rig);
+
+  // Live pointer tilt + scroll depth parallax (zero React re-renders)
+  stage.onFrame(() => {
+    const px = (stage.pointer.x.value - 0.5) * 2;
+    const py = (stage.pointer.y.value - 0.5) * 2;
+    const scroll01 = stage.scroll.value;
+
+    rig.rotY.springTo(px * 14, spring.snappy);
+    rig.rotX.springTo(-py * 10, spring.snappy);
+    rig.z.springTo(scroll01 * 140 - 40, spring.gentle);
+  });
+
+  return { rig, card };
+}
+
+// Mount into any DOM container (or <BebouStage scene={interactiveHero} /> in React)
+export async function mountHero(container: HTMLElement) {
+  return mountBebouStage(container, interactiveHero, {
+    width: 1280,
+    height: 720,
+    fps: 120,
+    autoplay: true,
+    loop: true,
+    interactive: true,
+    pauseWhenHidden: true,
+  });
+}
 ```
-
-### 3. Native WebGPU 3D Instanced `FieldLayer` Spheres
-
-Standalone top-level `layout = "sphere"` fields run natively on the WebGPU instanced SDF renderer (`gpu = true` default) with continuous Z-depth bokeh, Fresnel rim glow, hollow interior `cavity` (`"ribbon"`), and SDF shapes (`"circle" | "ring" | "diamond" | "square"` for `"dots"`).
-
-```toml
-[[layers]]
-id = "sonic-orb"
-type = "field"
-layout = "sphere"
-sphereStyle = "ribbon"   # "ribbon" | "dots"
-shape = "circle"         # "circle" | "ring" | "diamond" | "square" for GPU dots sphere
-gpu = true               # default true on WebGPU
-x = 640
-y = 360
-z = 0
-radius = 165
-cavity = 0.42
-depthBokeh = 0.8
-emissive = 0.9
-colors = ["#60A5FA", "#34D399", "#FDE68A"]
-blendMode = "screen"
-```
-
-### 4. Curl-FBM Light Leaks (`gradient` `kind = "shader"`)
-
-Place `type = "gradient"` with `kind = "shader"` at the start of `[[layers]]` for native linear-HDR WGSL lighting backdrops. Set `auroraStyle = "curl"` for 3-octave divergence-free Curl-FBM domain warping and `lightLeakStreak` (`0..1`) for directional optical streaks along each blob's `angle`.
-
-```toml
-[[layers]]
-id = "backdrop"
-type = "gradient"
-kind = "shader"
-width = 1280
-height = 720
-baseColor = "#040711"
-blobBlend = "screen"
-auroraStyle = "curl"     # "harmonic" (default) | "curl"
-auroraNoise = 0.52
-auroraScale = 0.88
-auroraSpeed = 0.35
-lightLeakStreak = 0.58
-
-  [[layers.blobs]]
-  x = 320
-  y = 260
-  radiusX = 740
-  radiusY = 340
-  angle = -16
-  color = "#1D4ED8"
-  emissive = 0.75        # 0..4.0 per-lobe HDR lift
-  opacity = 0.82
-```
-
-### 5. Combinable Shader Presets & `[[shaderCues]]`
-
-Combine presets with `presets = ["hd2d", "crt16"]` (or CLI `--shader hd2d+crt16`) or transition across acts with `[[shaderCues]]`:
-- **Optical cinema**: `studio` *(default)*, `clean`, `cinema`, `anamorphic`, `tiltShift`, `editorial`, `retro`
-- **Game GPU & retro**: `hd2d`, `gothic16`, `crt16`, `indiePixel`, `pixel16`, `pico8`, `gameboy`
-- **Anime & stylized**: `manhwa`, `cel90s`, `olympus`, `anime`, `animeNoir`
-
-Camera keyframes also support stage-wide 3D perspective (`tiltX`, `tiltY` with 2-tier analytical WebGPU floor shadows) and global rack-focus (`focusBlur`, `dof`, `focusX`, `focusY`).
-
-## Human Reading-Speed Pacing (WPM)
-
-Never rush scenes faster than a viewer can read. On-screen reading while scanning layouts and motion runs at **130–160 WPM (~2.2–2.6 words/sec)**, and **~100–120 WPM** for code or PR diffs. Budget every act before placing keyframes:
-
-```text
-act_duration_s >= settle (0.8–1.2s) + (visible_words / 2.3) + visual_scan (1.5–2.5s)
-```
-
-| Scene type | Typical text + visual load | Target duration |
-|---|---|---|
-| Title card / closing lockup | 8–20 words (kicker, title, URL, CLI) | **4.5–6.5s** (≥ 2.5s calm hold after resolve) |
-| Visual / shader beat | Short banner + particles/lighting detail | **6.5–8.5s** (≥ **3.5s** before & after any live shader switch) |
-| Code + HTML UI card / PR diff / Bento dashboard | 30–70 words + code lines or metrics | **9.0–12.0s** (let typing/rings finish, then hold 2–3s) |
-| Cut flashes & hard transitions | Visual punctuation only | **0.25–0.35s** (keep snappy even when slowing a video) |
-
-## Optional Procedural Audio Shaders (`[audio]`)
-
-Sound is **off by default**, uses **zero pre-recorded assets**, and produces **foley/SFX only (strictly no music, chords, or melodies)**:
-
-```toml
-[audio]
-enabled = true
-preset = "auto"  # tracks [shader] & [[shaderCues]] (or stack: presets = ["hd2d", "crt16"])
-masterGain = 0.85
-```
-
-Runs on a WebGPU WGSL compute shader (`--audio-engine webgpu`) or compiled Rust WASM (`--audio-engine wasm`). Export muxed AAC (`--audio`) or a standalone lossless 48 kHz stereo WAV (`bebou-motion audio` / `--no-audio --audio-out sfx.wav`).
-
-## Craft & Visual Integrity Rules
-
-1. **Motion within the first 0.2s**: open with a gentle 3D tilt settle, focal-plane rack-focus, velocity glide, or staggered word reveal — never a static slide.
-2. **Light-mode Apple Bento default**: flat `#FFFFFF` cards, `#F5F5F7` canvas, `#18181B` dark anchor card for the main payoff, and restrained accents (`#FFD23F`, `#D3336A`, `#17754A`). Midtone-preserving `toneMap = "agx"` keeps these surfaces bit-exact while letting small `emissive` pulses glow cleanly.
-3. **Respect human WPM reading time**: compute word count per act (`~130–160 WPM`) and hold ≥ 2.0–3.0s after animations settle before cutting or panning away.
-4. **Always inspect visually**: run `bebou-motion inspect` (and `bebou-motion compare --bokeh-sheet` when matching a reference) and read the PNG before finalizing an MP4.
-5. **No low-resolution shortcuts**: never sample reference video pixels into coarse color grids (`meshKeyframes`), upscaled low-res 2D bitmaps, or baked frames to inflate similarity scores — use mathematically smooth analytical lighting (`kind = "shader"`) and crisp vector, HTML/SVG, or GPU geometry.
-
-See [references/schema.md](references/schema.md) for the complete TOML/JSON schema, defaults, and CLI options, plus `CHANGELOG.md` and `WISHLIST.md` in the repository root.
