@@ -21,3 +21,6 @@ export * from './webgpu.js';
 export * from './compositor.js';
 export * from './exporter.js';
 export * from './take.js';
+export * from './liveTs.js';
+export * from './embed.js';
+export * from './stageExporter.js';

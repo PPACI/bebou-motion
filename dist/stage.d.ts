@@ -138,6 +138,11 @@ export interface StageOptions {
     background?: string;
     look?: BaseStageLook | string | Record<string, unknown>;
 }
+export interface StagePointer {
+    readonly x: Prop<number>;
+    readonly y: Prop<number>;
+    readonly active: Prop<boolean>;
+}
 /**
  * Root reactive TypeScript scene graph supporting both 0.000-drift deterministic `seek(t)`
  * and live 120 Hz imperative mutation (`stepLive(dt)`).
@@ -150,9 +155,14 @@ export declare class Stage {
     look?: BaseStageLook | string | Record<string, unknown>;
     readonly root: Group3D;
     readonly camera: Camera3D;
+    /** Normalized `[0..1]` pointer signals (excluded from `seek(t)` so live interaction persists). */
+    readonly pointer: StagePointer;
+    /** Normalized `[0..1]` scroll progress signal (excluded from `seek(t)` so live scrolling persists). */
+    readonly scroll: Prop<number>;
     private explicitDuration?;
     private compiledEnd;
     private _currentTime;
+    private frameCallbacks;
     private soundtrackHandle;
     constructor(opts?: StageOptions);
     get duration(): number;
@@ -164,6 +174,14 @@ export declare class Stage {
     act(fn: (helpers: ActHelpers) => Action | Action[] | void): this;
     traverse(visitor: (node: Node3D) => void): void;
     private allProps;
+    /** Registers a per-frame live callback executed before `stepLive(dt)` and rendering. Returns an unsubscribe function. */
+    onFrame(fn: (t: number, dt: number) => void): () => void;
+    /** Runs all registered per-frame callbacks. */
+    runFrameCallbacks(t: number, dt: number): void;
+    /** Advances timeline time on all props without clearing active live springs/overrides. */
+    advanceTime(t: number): void;
+    /** Returns true if any prop on the stage has an unsettled live spring target. */
+    hasActiveLiveSprings(): boolean;
     /** Evaluates every reactive property in the stage deterministically at time `t` (clears live overrides). */
     seek(t: number): void;
     /** Steps all live analytical springs by `dt` seconds (clamped <= 0.05s) without mutating timeline tracks. */

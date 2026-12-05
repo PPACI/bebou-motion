@@ -1,4 +1,23 @@
+var __defProp = Object.defineProperty;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+
 // dist/math.js
+var math_exports = {};
+__export(math_exports, {
+  SPRING_PRESETS: () => SPRING_PRESETS,
+  applyEasing: () => applyEasing,
+  clamp: () => clamp,
+  interpolate: () => interpolate,
+  lerp: () => lerp,
+  mulberry32: () => mulberry32,
+  quadraticArcPoint: () => quadraticArcPoint,
+  samplePolyline: () => samplePolyline,
+  solveCubicBezier: () => solveCubicBezier,
+  solveSpring: () => solveSpring
+});
 function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v;
 }
@@ -239,6 +258,14 @@ function samplePolyline(points, progress) {
 }
 
 // dist/timeline.js
+var timeline_exports = {};
+__export(timeline_exports, {
+  evalAnimatable: () => evalAnimatable,
+  evalCamera: () => evalCamera,
+  evalCursor: () => evalCursor,
+  resolveSceneTimeRange: () => resolveSceneTimeRange,
+  springTo: () => springTo
+});
 function evalAnimatable(prop, t, fallback = 0) {
   if (prop === void 0)
     return fallback;
@@ -491,6 +518,16 @@ function resolveSceneTimeRange(duration, from, to) {
 }
 
 // dist/soundtrack.js
+var soundtrack_exports = {};
+__export(soundtrack_exports, {
+  Soundtrack: () => Soundtrack,
+  analyzeAudioBands: () => analyzeAudioBands,
+  createSoundtrackFromPcm: () => createSoundtrackFromPcm,
+  createSoundtrackHandle: () => createSoundtrackHandle,
+  decodeSoundtrack: () => decodeSoundtrack,
+  loadSoundtrack: () => loadSoundtrack,
+  sliceSoundtrackPcm: () => sliceSoundtrackPcm
+});
 function fftRadix2(re, im) {
   const n = re.length;
   for (let i = 1, j = 0; i < n; i++) {
@@ -812,6 +849,18 @@ function createSoundtrackHandle(source, options = {}) {
 }
 
 // dist/reactive.js
+var reactive_exports = {};
+__export(reactive_exports, {
+  Prop: () => Prop,
+  compileAct: () => compileAct,
+  createAllAction: () => createAllAction,
+  createDeferredAction: () => createDeferredAction,
+  estimateSpringDuration: () => estimateSpringDuration,
+  inferPropKind: () => inferPropKind,
+  lerpColorOKLab: () => lerpColorOKLab,
+  resolveEaseDuration: () => resolveEaseDuration,
+  spring: () => spring
+});
 function makeSpringSpec(cfg = {}) {
   return Object.freeze({
     kind: "spring",
@@ -1083,6 +1132,13 @@ var Prop = class {
   }
   get isLive() {
     return this.liveMode;
+  }
+  get hasActiveLiveSpring() {
+    return this.liveTarget !== null;
+  }
+  /** Advances the timeline read cursor without clearing active live overrides/springs. */
+  setTime(t) {
+    this.activeTime = t;
   }
   /** Pure deterministic evaluation f(t). Never reads or mutates live state. */
   at(t) {
@@ -1449,7 +1505,32 @@ function compileAct(fn, startTime = 0) {
   return maxEnd;
 }
 
+// dist/stage.js
+var stage_exports = {};
+__export(stage_exports, {
+  CameraProxy: () => Camera3D,
+  Group3D: () => Group3D,
+  Node3D: () => Node3D,
+  Stage: () => Stage,
+  alignTo: () => alignTo,
+  createVec3Proxy: () => createVec3Proxy,
+  mat4FromTRS: () => mat4FromTRS,
+  mat4Identity: () => mat4Identity,
+  mat4Multiply: () => mat4Multiply,
+  mat4TransformPoint: () => mat4TransformPoint,
+  registerMorphActionFactory: () => registerMorphActionFactory,
+  row: () => row,
+  stack: () => stack,
+  unpackVec3: () => unpackVec3
+});
+
 // dist/camera3d.js
+var camera3d_exports = {};
+__export(camera3d_exports, {
+  Camera3D: () => Camera3D,
+  mat4LookAt: () => mat4LookAt,
+  mat4PerspectiveWebGPU: () => mat4PerspectiveWebGPU
+});
 function normalize3(x, y, z) {
   const len = Math.hypot(x, y, z);
   if (len < 1e-6)
@@ -2144,9 +2225,14 @@ var Stage = class {
   look;
   root;
   camera;
+  /** Normalized `[0..1]` pointer signals (excluded from `seek(t)` so live interaction persists). */
+  pointer;
+  /** Normalized `[0..1]` scroll progress signal (excluded from `seek(t)` so live scrolling persists). */
+  scroll;
   explicitDuration;
   compiledEnd = 0;
   _currentTime = 0;
+  frameCallbacks = [];
   soundtrackHandle = null;
   constructor(opts = {}) {
     this.width = opts.width ?? 1920;
@@ -2157,6 +2243,12 @@ var Stage = class {
     this.look = opts.look;
     this.root = new Group3D({ id: "stage-root" });
     this.camera = new Camera3D();
+    this.pointer = {
+      x: new Prop(0.5, "number"),
+      y: new Prop(0.5, "number"),
+      active: new Prop(false, "discrete")
+    };
+    this.scroll = new Prop(0, "number");
   }
   get duration() {
     return this.explicitDuration ?? Math.max(0, this.getCompiledDuration());
@@ -2206,6 +2298,36 @@ var Stage = class {
     });
     return props;
   }
+  /** Registers a per-frame live callback executed before `stepLive(dt)` and rendering. Returns an unsubscribe function. */
+  onFrame(fn) {
+    this.frameCallbacks.push(fn);
+    return () => {
+      const idx = this.frameCallbacks.indexOf(fn);
+      if (idx >= 0)
+        this.frameCallbacks.splice(idx, 1);
+    };
+  }
+  /** Runs all registered per-frame callbacks. */
+  runFrameCallbacks(t, dt) {
+    for (const fn of this.frameCallbacks) {
+      fn(t, dt);
+    }
+  }
+  /** Advances timeline time on all props without clearing active live springs/overrides. */
+  advanceTime(t) {
+    this._currentTime = t;
+    for (const p of this.allProps()) {
+      p.setTime(t);
+    }
+  }
+  /** Returns true if any prop on the stage has an unsettled live spring target. */
+  hasActiveLiveSprings() {
+    for (const p of this.allProps()) {
+      if (p.hasActiveLiveSpring)
+        return true;
+    }
+    return this.pointer.x.hasActiveLiveSpring || this.pointer.y.hasActiveLiveSpring || this.scroll.hasActiveLiveSpring;
+  }
   /** Evaluates every reactive property in the stage deterministically at time `t` (clears live overrides). */
   seek(t) {
     this._currentTime = t;
@@ -2218,12 +2340,20 @@ var Stage = class {
     for (const p of this.allProps()) {
       p.stepLive(dt);
     }
+    this.pointer.x.stepLive(dt);
+    this.pointer.y.stepLive(dt);
+    this.pointer.active.stepLive(dt);
+    this.scroll.stepLive(dt);
   }
   /** Clears live overrides across all props, returning cleanly to deterministic timeline values. */
   resetLive() {
     for (const p of this.allProps()) {
       p.resetLive();
     }
+    this.pointer.x.resetLive();
+    this.pointer.y.resetLive();
+    this.pointer.active.resetLive();
+    this.scroll.resetLive();
   }
   getCompiledDuration() {
     let maxEnd = this.compiledEnd;
@@ -2342,6 +2472,49 @@ function alignTo(node, other, anchor, gap = 24) {
   return node;
 }
 
+// dist/gpuStage3d.js
+var gpuStage3d_exports = {};
+__export(gpuStage3d_exports, {
+  GpuStage3D: () => GpuStage3D
+});
+
+// dist/looks/index.js
+var looks_exports = {};
+__export(looks_exports, {
+  ASCII_COLOR_MODE_INDEX: () => ASCII_COLOR_MODE_INDEX,
+  ASCII_POST_WGSL: () => ASCII_POST_WGSL,
+  AsciiLook: () => AsciiLook,
+  DITHER_MODE_INDEX: () => DITHER_MODE_INDEX,
+  DITHER_PALETTES: () => DITHER_PALETTES,
+  DITHER_POST_WGSL: () => DITHER_POST_WGSL,
+  DitherLook: () => DitherLook,
+  HALFTONE_COLOR_MODE_INDEX: () => HALFTONE_COLOR_MODE_INDEX,
+  HALFTONE_POST_WGSL: () => HALFTONE_POST_WGSL,
+  HalftoneLook: () => HalftoneLook,
+  PIXEL_PALETTES: () => PIXEL_PALETTES,
+  PIXEL_PALETTE_PRESET_INDEX: () => PIXEL_PALETTE_PRESET_INDEX,
+  PIXEL_POST_WGSL: () => PIXEL_POST_WGSL,
+  PixelLook: () => PixelLook,
+  SPATIAL_GLASS_POST_WGSL: () => SPATIAL_GLASS_POST_WGSL,
+  SpatialGlassLook: () => SpatialGlassLook,
+  asciiLook: () => asciiLook,
+  ditherLook: () => ditherLook,
+  evalLookProp: () => evalLookProp,
+  evaluateDitherPixel: () => evaluateDitherPixel,
+  evaluateDitherThreshold: () => evaluateDitherThreshold,
+  halftoneLook: () => halftoneLook,
+  mapLuminancePalette: () => mapLuminancePalette,
+  packAsciiUniforms: () => packAsciiUniforms,
+  packDitherUniforms: () => packDitherUniforms,
+  packHalftoneUniforms: () => packHalftoneUniforms,
+  packPixelUniforms: () => packPixelUniforms,
+  packSpatialGlassUniforms: () => packSpatialGlassUniforms,
+  pixelLook: () => pixelLook,
+  resolveLookColorProp: () => resolveLookColorProp,
+  resolveLookProp: () => resolveLookProp,
+  spatialGlassLook: () => spatialGlassLook
+});
+
 // dist/looks/types.js
 function resolveLookProp(val, fallback) {
   if (val instanceof Prop) {
@@ -2360,6 +2533,25 @@ function evalLookProp(prop, t) {
 }
 
 // dist/webgpu.js
+var webgpu_exports = {};
+__export(webgpu_exports, {
+  ALL_SHADER_PRESETS: () => ALL_SHADER_PRESETS,
+  BOKEH_SHAPE_INDEX: () => BOKEH_SHAPE_INDEX,
+  COLOR_GRADE_INDEX: () => COLOR_GRADE_INDEX,
+  HALATION_TINT_INDEX: () => HALATION_TINT_INDEX,
+  PIXEL_PALETTE_INDEX: () => PIXEL_PALETTE_INDEX,
+  TONE_MAP_INDEX: () => TONE_MAP_INDEX,
+  WebGPUPostProcessor: () => WebGPUPostProcessor,
+  applyMidtonePreservingToneMap: () => applyMidtonePreservingToneMap,
+  getSharedWebGPUDevice: () => getSharedWebGPUDevice,
+  linearChannelToSrgb: () => linearChannelToSrgb,
+  parseHexRgb01: () => parseHexRgb01,
+  parseShaderPresetSpec: () => parseShaderPresetSpec,
+  perceptualLinearAlpha: () => perceptualLinearAlpha,
+  resolveSceneShaderAtTime: () => resolveSceneShaderAtTime,
+  resolveShaderPreset: () => resolveShaderPreset,
+  srgbChannelToLinear: () => srgbChannelToLinear
+});
 var TONE_MAP_INDEX = {
   none: 0,
   agx: 1,
@@ -9532,6 +9724,37 @@ var GpuStage3D = class _GpuStage3D {
   }
 };
 
+// dist/nodes/index.js
+var nodes_exports = {};
+__export(nodes_exports, {
+  CodeStream: () => CodeStream,
+  Cursor3D: () => Cursor3D,
+  HtmlSurface: () => HtmlSurface,
+  MORPH_INTERACTIVE_MODE_INDEX: () => MORPH_INTERACTIVE_MODE_INDEX,
+  MORPH_SHAPE_INDEX: () => MORPH_SHAPE_INDEX,
+  MORPH_STYLE_INDEX: () => MORPH_STYLE_INDEX,
+  PARTICLE_MORPH_DEFAULT_COUNT: () => PARTICLE_MORPH_DEFAULT_COUNT,
+  PARTICLE_MORPH_INSTANCE_BYTES: () => PARTICLE_MORPH_INSTANCE_BYTES,
+  PARTICLE_MORPH_INSTANCE_FLOATS: () => PARTICLE_MORPH_INSTANCE_FLOATS,
+  PARTICLE_MORPH_MAX_COUNT: () => PARTICLE_MORPH_MAX_COUNT,
+  PARTICLE_MORPH_MIN_COUNT: () => PARTICLE_MORPH_MIN_COUNT,
+  PARTICLE_MORPH_UNIFORM_BYTES: () => PARTICLE_MORPH_UNIFORM_BYTES,
+  PARTICLE_MORPH_UNIFORM_FLOATS: () => PARTICLE_MORPH_UNIFORM_FLOATS,
+  PARTICLE_MORPH_WGSL: () => PARTICLE_MORPH_WGSL,
+  ParticleMorphField: () => ParticleMorphField,
+  Terminal3D: () => Terminal3D,
+  VideoPlate: () => VideoPlate,
+  Window3D: () => Window3D,
+  clampParticleCount: () => clampParticleCount,
+  createMorphAction: () => createMorphAction,
+  particleAlpha: () => particleAlpha,
+  sampleNodeParticles: () => sampleNodeParticles,
+  smoothstep: () => smoothstep2,
+  sourceFadeOut: () => sourceFadeOut,
+  targetFadeIn: () => targetFadeIn,
+  tokenizeCodeLine: () => tokenizeCodeLine
+});
+
 // dist/nodes/videoPlate.js
 function isVideoElement(src) {
   return typeof src === "object" && src !== null && "readyState" in src && "currentTime" in src && "videoWidth" in src;
@@ -15483,6 +15706,14 @@ var GpuLayerEngine = class {
 };
 
 // dist/primitives.js
+var primitives_exports = {};
+__export(primitives_exports, {
+  applyEdgeFadeMask: () => applyEdgeFadeMask,
+  drawEdgeFade: () => drawEdgeFade,
+  drawField: () => drawField,
+  drawGradient: () => drawGradient,
+  drawRichText: () => drawRichText
+});
 function smoothstep5(edge0, edge1, x) {
   const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
@@ -53378,6 +53609,1431 @@ function autoChoreographTake(take, opts = {}) {
     assets: { ...take.keyframes, ...take.clips }
   };
 }
+
+// dist/liveTs.js
+var REGEX_PREV_KEYWORDS = /* @__PURE__ */ new Set([
+  "return",
+  "case",
+  "throw",
+  "typeof",
+  "void",
+  "delete",
+  "in",
+  "instanceof",
+  "of",
+  "new",
+  "yield",
+  "await",
+  "else",
+  "do"
+]);
+var REGEX_PREV_PUNCT = /* @__PURE__ */ new Set([
+  "(",
+  "[",
+  "{",
+  ",",
+  ";",
+  ":",
+  "?",
+  "!",
+  "=",
+  "==",
+  "===",
+  "!=",
+  "!==",
+  "+",
+  "-",
+  "*",
+  "/",
+  "%",
+  "**",
+  "&",
+  "&&",
+  "|",
+  "||",
+  "^",
+  "~",
+  "<",
+  "<=",
+  ">",
+  ">=",
+  "<<",
+  ">>",
+  ">>>",
+  "+=",
+  "-=",
+  "*=",
+  "/=",
+  "=>",
+  "??",
+  "..."
+]);
+var TWO_CHAR_PUNCT = /* @__PURE__ */ new Set([
+  "=>",
+  "==",
+  "!=",
+  "<=",
+  ">=",
+  "&&",
+  "||",
+  "??",
+  "++",
+  "--",
+  "+=",
+  "-=",
+  "*=",
+  "/=",
+  "%=",
+  "**",
+  "<<",
+  ">>",
+  "?.",
+  "&=",
+  "|=",
+  "^="
+]);
+var THREE_CHAR_PUNCT = /* @__PURE__ */ new Set(["===", "!==", "...", ">>>", "<<=", ">>=", "**=", "&&=", "||=", "??="]);
+function isIdentStart(ch) {
+  const c = ch.charCodeAt(0);
+  return c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95 || c === 36 || c > 127;
+}
+function isIdentPart(ch) {
+  const c = ch.charCodeAt(0);
+  return isIdentStart(ch) || c >= 48 && c <= 57;
+}
+function preserveNewlines(text) {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "\n")
+      out += "\n";
+  }
+  return out;
+}
+function tokenize(src) {
+  const tokens = [];
+  const len = src.length;
+  let i = 0;
+  let prevSig = null;
+  const templateBraceStack = [];
+  const pushSig = (tok) => {
+    tokens.push(tok);
+    prevSig = tok;
+  };
+  const getPrevSig = () => prevSig;
+  while (i < len) {
+    const ch = src[i];
+    if (ch === " " || ch === "	" || ch === "\r" || ch === "\n") {
+      const start = i;
+      i++;
+      while (i < len && (src[i] === " " || src[i] === "	" || src[i] === "\r" || src[i] === "\n")) {
+        i++;
+      }
+      tokens.push({ kind: "ws", text: src.slice(start, i), start, end: i });
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "/") {
+      const start = i;
+      i += 2;
+      while (i < len && src[i] !== "\n")
+        i++;
+      tokens.push({ kind: "comment", text: src.slice(start, i), start, end: i });
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "*") {
+      const start = i;
+      i += 2;
+      while (i < len && !(src[i] === "*" && src[i + 1] === "/"))
+        i++;
+      if (i < len)
+        i += 2;
+      tokens.push({ kind: "comment", text: src.slice(start, i), start, end: i });
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      const start = i;
+      i++;
+      while (i < len && src[i] !== quote) {
+        if (src[i] === "\\" && i + 1 < len) {
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      if (i < len)
+        i++;
+      pushSig({ kind: "string", text: src.slice(start, i), start, end: i });
+      continue;
+    }
+    if (ch === "`") {
+      const start = i;
+      i++;
+      while (i < len) {
+        if (src[i] === "\\" && i + 1 < len) {
+          i += 2;
+        } else if (src[i] === "`") {
+          i++;
+          break;
+        } else if (src[i] === "$" && src[i + 1] === "{") {
+          i += 2;
+          templateBraceStack.push(0);
+          break;
+        } else {
+          i++;
+        }
+      }
+      pushSig({ kind: "template", text: src.slice(start, i), start, end: i });
+      continue;
+    }
+    if (ch === "}" && templateBraceStack.length > 0 && templateBraceStack[templateBraceStack.length - 1] === 0) {
+      templateBraceStack.pop();
+      const start = i;
+      i++;
+      while (i < len) {
+        if (src[i] === "\\" && i + 1 < len) {
+          i += 2;
+        } else if (src[i] === "`") {
+          i++;
+          break;
+        } else if (src[i] === "$" && src[i + 1] === "{") {
+          i += 2;
+          templateBraceStack.push(0);
+          break;
+        } else {
+          i++;
+        }
+      }
+      pushSig({ kind: "template", text: src.slice(start, i), start, end: i });
+      continue;
+    }
+    if (ch === "{" && templateBraceStack.length > 0) {
+      templateBraceStack[templateBraceStack.length - 1]++;
+    } else if (ch === "}" && templateBraceStack.length > 0) {
+      templateBraceStack[templateBraceStack.length - 1]--;
+    }
+    const prev = getPrevSig();
+    if (ch === "/" && (!prev || prev.kind === "ident" && REGEX_PREV_KEYWORDS.has(prev.text) || prev.kind === "punct" && REGEX_PREV_PUNCT.has(prev.text) || prev.kind === "template" && prev.text.endsWith("${"))) {
+      const start = i;
+      i++;
+      let inClass = false;
+      while (i < len) {
+        const c = src[i];
+        if (c === "\\" && i + 1 < len) {
+          i += 2;
+        } else if (c === "[") {
+          inClass = true;
+          i++;
+        } else if (c === "]") {
+          inClass = false;
+          i++;
+        } else if (c === "/" && !inClass) {
+          i++;
+          while (i < len && isIdentPart(src[i]))
+            i++;
+          break;
+        } else if (c === "\n") {
+          break;
+        } else {
+          i++;
+        }
+      }
+      pushSig({ kind: "regex", text: src.slice(start, i), start, end: i });
+      continue;
+    }
+    if (ch >= "0" && ch <= "9" || ch === "." && i + 1 < len && src[i + 1] >= "0" && src[i + 1] <= "9") {
+      const start = i;
+      i++;
+      while (i < len && (isIdentPart(src[i]) || src[i] === ".")) {
+        if ((src[i] === "e" || src[i] === "E") && (src[i + 1] === "+" || src[i + 1] === "-")) {
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      pushSig({ kind: "number", text: src.slice(start, i), start, end: i });
+      continue;
+    }
+    if (isIdentStart(ch)) {
+      const start = i;
+      i++;
+      while (i < len && isIdentPart(src[i]))
+        i++;
+      pushSig({ kind: "ident", text: src.slice(start, i), start, end: i });
+      continue;
+    }
+    const three = src.slice(i, i + 3);
+    if (THREE_CHAR_PUNCT.has(three)) {
+      pushSig({ kind: "punct", text: three, start: i, end: i + 3 });
+      i += 3;
+      continue;
+    }
+    const two = src.slice(i, i + 2);
+    if (TWO_CHAR_PUNCT.has(two)) {
+      pushSig({ kind: "punct", text: two, start: i, end: i + 2 });
+      i += 2;
+      continue;
+    }
+    pushSig({ kind: "punct", text: ch, start: i, end: i + 1 });
+    i++;
+  }
+  tokens.push({ kind: "eof", text: "", start: len, end: len });
+  return tokens;
+}
+var INVALID_GENERIC_ARG_TOKENS = /* @__PURE__ */ new Set([
+  ";",
+  "&&",
+  "||",
+  "===",
+  "!==",
+  "==",
+  "!=",
+  "++",
+  "--",
+  "+=",
+  "-=",
+  "*=",
+  "/=",
+  "="
+]);
+var AS_DISALLOWED_PREV = /* @__PURE__ */ new Set([".", "const", "let", "var", "function", "class", "import", "export"]);
+var AS_DISALLOWED_NEXT = /* @__PURE__ */ new Set([":", "=", ",", ";", ")", "]", "}"]);
+var TYPE_CONTINUATION_TAIL = /* @__PURE__ */ new Set(["|", "&", "=", ",", "(", "{", "[", "<", "=>", "?", ":", "extends", "infer", "keyof", "typeof", "readonly"]);
+function stripTypeScript(source) {
+  const tokens = tokenize(source);
+  const n = tokens.length;
+  const sigIndices = [];
+  for (let i = 0; i < n; i++) {
+    const k = tokens[i].kind;
+    if (k !== "ws" && k !== "comment") {
+      sigIndices.push(i);
+    }
+  }
+  const sigCount = sigIndices.length;
+  const rawToSig = new Int32Array(n).fill(-1);
+  for (let s = 0; s < sigCount; s++) {
+    rawToSig[sigIndices[s]] = s;
+  }
+  const keep = new Uint8Array(n).fill(1);
+  const replace = /* @__PURE__ */ new Map();
+  const dropRange = (startRaw, endRawExclusive, preserveNl = true) => {
+    for (let r = startRaw; r < endRawExclusive; r++) {
+      keep[r] = 0;
+      if (preserveNl && tokens[r].text.includes("\n")) {
+        replace.set(r, preserveNewlines(tokens[r].text));
+      }
+    }
+  };
+  const tokAtSig = (s) => tokens[sigIndices[Math.min(Math.max(s, 0), sigCount - 1)]];
+  const hasNewlineBetween = (sigA, sigB) => {
+    if (sigA < 0 || sigB >= sigCount)
+      return false;
+    const rawA = sigIndices[sigA];
+    const rawB = sigIndices[sigB];
+    for (let r = rawA + 1; r < rawB; r++) {
+      if (tokens[r].text.includes("\n"))
+        return true;
+    }
+    return false;
+  };
+  const findMatchingBracket = (openSig, openCh, closeCh) => {
+    let depth = 0;
+    for (let s = openSig; s < sigCount; s++) {
+      const t = tokAtSig(s);
+      if (t.kind === "eof")
+        return -1;
+      if (t.kind === "punct") {
+        if (t.text === openCh)
+          depth++;
+        else if (t.text === closeCh) {
+          depth--;
+          if (depth === 0)
+            return s;
+        }
+      }
+    }
+    return -1;
+  };
+  const matchAngleTypeList = (openSig, allowEquals = false) => {
+    if (tokAtSig(openSig).text !== "<")
+      return -1;
+    let angleDepth = 0;
+    let parenDepth = 0;
+    let braceDepth = 0;
+    let bracketDepth = 0;
+    for (let s = openSig; s < sigCount; s++) {
+      const t = tokAtSig(s);
+      if (t.kind === "eof")
+        return -1;
+      if (t.kind === "punct") {
+        if (t.text === "(")
+          parenDepth++;
+        else if (t.text === ")") {
+          if (parenDepth === 0)
+            return -1;
+          parenDepth--;
+        } else if (t.text === "{")
+          braceDepth++;
+        else if (t.text === "}") {
+          if (braceDepth === 0)
+            return -1;
+          braceDepth--;
+        } else if (t.text === "[")
+          bracketDepth++;
+        else if (t.text === "]") {
+          if (bracketDepth === 0)
+            return -1;
+          bracketDepth--;
+        } else if (parenDepth === 0 && braceDepth === 0 && bracketDepth === 0) {
+          if (t.text === "<") {
+            angleDepth++;
+          } else if (t.text === ">") {
+            angleDepth--;
+            if (angleDepth === 0)
+              return s;
+          } else if (t.text === ">>") {
+            angleDepth -= 2;
+            if (angleDepth <= 0)
+              return s;
+          } else if (t.text === ">>>") {
+            angleDepth -= 3;
+            if (angleDepth <= 0)
+              return s;
+          } else if ((INVALID_GENERIC_ARG_TOKENS.has(t.text) || t.text === "?" || t.text === ":" || t.text === "+" || t.text === "-" || t.text === "*" || t.text === "/" || t.text === "%" || t.text === "!" || t.text === "&&" || t.text === "||" || t.text === "??" || t.text === "==" || t.text === "!=" || t.text === "===" || t.text === "!==" || t.text === "<=" || t.text === ">=") && !(allowEquals && t.text === "=")) {
+            return -1;
+          }
+        }
+      }
+    }
+    return -1;
+  };
+  const scanTypeExpression = (startSig, stopPuncts, stopOnNewline = false) => {
+    let paren = 0;
+    let brace = 0;
+    let bracket = 0;
+    let angle = 0;
+    let s = startSig;
+    while (s < sigCount) {
+      const t = tokAtSig(s);
+      if (t.kind === "eof")
+        break;
+      const atTop = paren === 0 && brace === 0 && bracket === 0 && angle === 0;
+      if (atTop && s > startSig && stopOnNewline && hasNewlineBetween(s - 1, s)) {
+        const prev = tokAtSig(s - 1);
+        const continues = TYPE_CONTINUATION_TAIL.has(prev.text) || t.text === "|" || t.text === "&" || t.text === "?" || t.text === ":" || t.text === "[" || t.text === "<";
+        if (!continues) {
+          break;
+        }
+      }
+      if (atTop && t.kind === "template" && t.text.startsWith("}")) {
+        break;
+      }
+      if (atTop && t.kind === "punct" && stopPuncts.has(t.text)) {
+        const isAttachedGenericOpen = t.text === "<" && s > startSig && tokAtSig(s - 1).kind === "ident" && tokens[sigIndices[s - 1]].end === t.start;
+        if (!isAttachedGenericOpen) {
+          break;
+        }
+      }
+      if (atTop && t.kind === "ident" && (t.text === "in" || t.text === "of")) {
+        break;
+      }
+      if (t.kind === "punct") {
+        if (t.text === "(")
+          paren++;
+        else if (t.text === ")") {
+          if (paren === 0)
+            break;
+          paren--;
+        } else if (t.text === "{")
+          brace++;
+        else if (t.text === "}") {
+          if (brace === 0)
+            break;
+          brace--;
+        } else if (t.text === "[")
+          bracket++;
+        else if (t.text === "]") {
+          if (bracket === 0)
+            break;
+          bracket--;
+        } else if (t.text === "<") {
+          angle++;
+        } else if (t.text === ">") {
+          if (angle > 0)
+            angle--;
+        } else if (t.text === ">>") {
+          angle = Math.max(0, angle - 2);
+        } else if (t.text === ">>>") {
+          angle = Math.max(0, angle - 3);
+        }
+      }
+      s++;
+    }
+    return s;
+  };
+  const isArrowParamList = (openSig) => {
+    const closeSig = findMatchingBracket(openSig, "(", ")");
+    if (closeSig === -1)
+      return false;
+    const afterClose = tokAtSig(closeSig + 1);
+    if (afterClose.text === "=>")
+      return true;
+    if (afterClose.text === ":") {
+      if (openSig > 0 && tokAtSig(openSig - 1).text === "?")
+        return false;
+      const endType = scanTypeExpression(closeSig + 2, /* @__PURE__ */ new Set(["=>", ";", "{", ")", "]", "}"]));
+      return tokAtSig(endType).text === "=>";
+    }
+    return false;
+  };
+  const stripFunctionParamsAndReturn = (openParenSig, isArrow) => {
+    const closeParenSig = findMatchingBracket(openParenSig, "(", ")");
+    if (closeParenSig === -1)
+      return openParenSig + 1;
+    let p = openParenSig + 1;
+    let expectingParam = true;
+    while (p < closeParenSig) {
+      const pt = tokAtSig(p);
+      if (expectingParam) {
+        if (pt.text === "...") {
+          p++;
+          continue;
+        }
+        if (pt.kind === "ident" && (pt.text === "public" || pt.text === "private" || pt.text === "protected" || pt.text === "readonly")) {
+          const next = tokAtSig(p + 1);
+          if (next.kind === "ident") {
+            dropRange(sigIndices[p], sigIndices[p + 1]);
+            p++;
+            continue;
+          }
+        }
+        if (pt.kind === "ident") {
+          p++;
+        } else if (pt.text === "{") {
+          const endObj = findMatchingBracket(p, "{", "}");
+          if (endObj === -1 || endObj > closeParenSig)
+            break;
+          p = endObj + 1;
+        } else if (pt.text === "[") {
+          const endArr = findMatchingBracket(p, "[", "]");
+          if (endArr === -1 || endArr > closeParenSig)
+            break;
+          p = endArr + 1;
+        } else {
+          p++;
+          continue;
+        }
+        let annoStartSig = p;
+        if (p < closeParenSig && tokAtSig(p).text === "?") {
+          p++;
+        }
+        if (p < closeParenSig && tokAtSig(p).text === ":") {
+          const endTypeSig = scanTypeExpression(p + 1, /* @__PURE__ */ new Set([",", "=", ")"]));
+          dropRange(sigIndices[annoStartSig], sigIndices[endTypeSig]);
+          p = endTypeSig;
+        } else if (annoStartSig < p) {
+          dropRange(sigIndices[annoStartSig], sigIndices[p]);
+        }
+        expectingParam = false;
+      } else {
+        if (pt.text === ",") {
+          expectingParam = true;
+          p++;
+        } else if (pt.text === "(") {
+          const c = findMatchingBracket(p, "(", ")");
+          p = c === -1 ? closeParenSig : c + 1;
+        } else if (pt.text === "{") {
+          const c = findMatchingBracket(p, "{", "}");
+          p = c === -1 ? closeParenSig : c + 1;
+        } else if (pt.text === "[") {
+          const c = findMatchingBracket(p, "[", "]");
+          p = c === -1 ? closeParenSig : c + 1;
+        } else {
+          p++;
+        }
+      }
+    }
+    const afterClose = closeParenSig + 1;
+    if (tokAtSig(afterClose).text === ":") {
+      const stopSet = isArrow ? /* @__PURE__ */ new Set(["=>"]) : /* @__PURE__ */ new Set(["{", ";"]);
+      const endRetSig = scanTypeExpression(afterClose + 1, stopSet);
+      const stopTok = tokAtSig(endRetSig);
+      if (isArrow && stopTok.text === "=>" || !isArrow && (stopTok.text === "{" || stopTok.text === ";")) {
+        dropRange(sigIndices[afterClose], sigIndices[endRetSig]);
+        return endRetSig;
+      }
+    }
+    return closeParenSig + 1;
+  };
+  let atStatementStart = true;
+  for (let s = 0; s < sigCount; s++) {
+    const rawIdx = sigIndices[s];
+    if (!keep[rawIdx])
+      continue;
+    const tok = tokens[rawIdx];
+    if (tok.kind === "eof")
+      break;
+    const prevSigTok = s > 0 ? tokAtSig(s - 1) : null;
+    if (atStatementStart && tok.kind === "ident" && tok.text === "import") {
+      if (tokAtSig(s + 1).text !== "(") {
+        let endSig = s + 1;
+        while (endSig < sigCount) {
+          const t = tokAtSig(endSig);
+          if (t.kind === "eof")
+            break;
+          if (t.text === ";") {
+            endSig++;
+            break;
+          }
+          if (t.kind === "string") {
+            endSig++;
+            if (tokAtSig(endSig).text === ";")
+              endSig++;
+            break;
+          }
+          endSig++;
+        }
+        const lastDroppedRaw = sigIndices[Math.max(s, endSig - 1)];
+        dropRange(sigIndices[s], lastDroppedRaw + 1);
+        s = endSig - 1;
+        atStatementStart = true;
+        continue;
+      }
+    }
+    if (atStatementStart && tok.kind === "ident" && tok.text === "export") {
+      const next = tokAtSig(s + 1);
+      if (next.kind === "ident" && next.text === "default") {
+        replace.set(sigIndices[s], "return");
+        const nextExprRaw = sigIndices[Math.min(s + 2, sigCount - 1)];
+        for (let r = sigIndices[s] + 1; r < nextExprRaw; r++) {
+          keep[r] = 0;
+        }
+        replace.set(sigIndices[s + 1], " ");
+        s = s + 1;
+        atStatementStart = false;
+        continue;
+      }
+      if (next.kind === "ident" && (next.text === "interface" || next.text === "type")) {
+        dropRange(sigIndices[s], sigIndices[s] + 1);
+        atStatementStart = true;
+        continue;
+      }
+      if (next.kind === "ident" && (next.text === "const" || next.text === "let" || next.text === "var" || next.text === "function" || next.text === "class" || next.text === "async")) {
+        dropRange(sigIndices[s], sigIndices[s] + 1);
+        atStatementStart = true;
+        continue;
+      }
+    }
+    if (atStatementStart && tok.kind === "ident" && tok.text === "interface") {
+      const next = tokAtSig(s + 1);
+      if (next.kind === "ident") {
+        let braceSig = s + 2;
+        while (braceSig < sigCount && tokAtSig(braceSig).text !== "{" && tokAtSig(braceSig).kind !== "eof") {
+          braceSig++;
+        }
+        const closeBrace = findMatchingBracket(braceSig, "{", "}");
+        if (closeBrace !== -1) {
+          let endSig = closeBrace + 1;
+          if (tokAtSig(endSig).text === ";")
+            endSig++;
+          dropRange(sigIndices[s], sigIndices[Math.max(s, endSig - 1)] + 1);
+          s = endSig - 1;
+          atStatementStart = true;
+          continue;
+        }
+      }
+    }
+    if (atStatementStart && tok.kind === "ident" && tok.text === "type") {
+      const nameTok = tokAtSig(s + 1);
+      if (nameTok.kind === "ident") {
+        let eqSig = s + 2;
+        if (tokAtSig(eqSig).text === "<") {
+          const closeAngle = matchAngleTypeList(eqSig, true);
+          if (closeAngle !== -1)
+            eqSig = closeAngle + 1;
+        }
+        if (tokAtSig(eqSig).text === "=") {
+          let endSig = scanTypeExpression(eqSig + 1, /* @__PURE__ */ new Set([";"]), true);
+          if (tokAtSig(endSig).text === ";")
+            endSig++;
+          dropRange(sigIndices[s], sigIndices[Math.max(s, endSig - 1)] + 1);
+          s = endSig - 1;
+          atStatementStart = true;
+          continue;
+        }
+      }
+    }
+    if (tok.kind === "ident" && (tok.text === "const" || tok.text === "let" || tok.text === "var") && prevSigTok?.text !== ".") {
+      let cur = s + 1;
+      while (cur < sigCount) {
+        const bindTok = tokAtSig(cur);
+        if (bindTok.kind === "ident") {
+          cur++;
+        } else if (bindTok.text === "{") {
+          const endObj = findMatchingBracket(cur, "{", "}");
+          if (endObj !== -1)
+            cur = endObj + 1;
+          else
+            break;
+        } else if (bindTok.text === "[") {
+          const endArr = findMatchingBracket(cur, "[", "]");
+          if (endArr !== -1)
+            cur = endArr + 1;
+          else
+            break;
+        } else {
+          break;
+        }
+        const annoStart = cur;
+        if (tokAtSig(cur).text === "!")
+          cur++;
+        if (tokAtSig(cur).text === ":") {
+          const endTypeSig = scanTypeExpression(cur + 1, /* @__PURE__ */ new Set(["=", ";", ",", ")"]), true);
+          dropRange(sigIndices[annoStart], sigIndices[endTypeSig]);
+          cur = endTypeSig;
+        }
+        if (tokAtSig(cur).text === "=") {
+          cur++;
+          let pD = 0;
+          let bD = 0;
+          let brD = 0;
+          while (cur < sigCount) {
+            const it = tokAtSig(cur);
+            if (it.kind === "eof")
+              break;
+            if (pD === 0 && bD === 0 && brD === 0) {
+              if (it.text === "," || it.text === ";" || it.text === ")")
+                break;
+              if (hasNewlineBetween(cur - 1, cur) && it.kind === "ident") {
+                const prevIt = tokAtSig(cur - 1);
+                if (prevIt.kind !== "punct" || prevIt.text === ")" || prevIt.text === "]" || prevIt.text === "}") {
+                  break;
+                }
+              }
+            }
+            if (it.text === "(")
+              pD++;
+            else if (it.text === ")")
+              pD = Math.max(0, pD - 1);
+            else if (it.text === "{")
+              bD++;
+            else if (it.text === "}")
+              bD = Math.max(0, bD - 1);
+            else if (it.text === "[")
+              brD++;
+            else if (it.text === "]")
+              brD = Math.max(0, brD - 1);
+            cur++;
+          }
+        }
+        if (tokAtSig(cur).text === ",") {
+          cur++;
+          continue;
+        }
+        break;
+      }
+      atStatementStart = false;
+      continue;
+    }
+    if (tok.kind === "ident" && tok.text === "function" && prevSigTok?.text !== ".") {
+      let cur = s + 1;
+      if (tokAtSig(cur).text === "*")
+        cur++;
+      if (tokAtSig(cur).kind === "ident")
+        cur++;
+      if (tokAtSig(cur).text === "<") {
+        const closeAngle = matchAngleTypeList(cur, true);
+        if (closeAngle !== -1 && tokAtSig(closeAngle + 1).text === "(") {
+          dropRange(sigIndices[cur], sigIndices[closeAngle + 1]);
+          cur = closeAngle + 1;
+        }
+      }
+      if (tokAtSig(cur).text === "(") {
+        stripFunctionParamsAndReturn(cur, false);
+      }
+      atStatementStart = false;
+      continue;
+    }
+    if (tok.kind === "punct" && tok.text === "(" && isArrowParamList(s)) {
+      stripFunctionParamsAndReturn(s, true);
+      atStatementStart = false;
+      continue;
+    }
+    if (tok.kind === "punct" && tok.text === "<" && prevSigTok && prevSigTok.end === tok.start && (prevSigTok.kind === "ident" || prevSigTok.text === ")" || prevSigTok.text === "]")) {
+      const closeAngle = matchAngleTypeList(s, false);
+      if (closeAngle !== -1) {
+        const afterAngle = tokAtSig(closeAngle + 1);
+        if (afterAngle.text === "(" || afterAngle.kind === "template") {
+          dropRange(sigIndices[s], sigIndices[closeAngle + 1]);
+          s = closeAngle;
+          atStatementStart = false;
+          continue;
+        }
+      }
+    }
+    if (tok.kind === "ident" && (tok.text === "as" || tok.text === "satisfies") && prevSigTok && !AS_DISALLOWED_PREV.has(prevSigTok.text) && !AS_DISALLOWED_NEXT.has(tokAtSig(s + 1).text)) {
+      const validPrev = prevSigTok.kind === "ident" || prevSigTok.kind === "number" || prevSigTok.kind === "string" || prevSigTok.kind === "template" || prevSigTok.text === ")" || prevSigTok.text === "]" || prevSigTok.text === "}";
+      if (validPrev) {
+        const endTypeSig = scanTypeExpression(s + 1, /* @__PURE__ */ new Set([
+          ",",
+          ";",
+          ")",
+          "]",
+          "}",
+          "?",
+          ":",
+          "+",
+          "-",
+          "*",
+          "/",
+          "%",
+          "&&",
+          "||",
+          "??",
+          "===",
+          "!==",
+          "==",
+          "!=",
+          "<",
+          ">",
+          "<=",
+          ">=",
+          "="
+        ]), true);
+        if (endTypeSig > s + 1) {
+          dropRange(sigIndices[s], sigIndices[endTypeSig]);
+          s = endTypeSig - 1;
+          atStatementStart = false;
+          continue;
+        }
+      }
+    }
+    if (tok.kind === "punct" && (tok.text === ";" || tok.text === "{" || tok.text === "}")) {
+      atStatementStart = true;
+    } else if (hasNewlineBetween(s, s + 1) && tok.kind !== "punct") {
+      atStatementStart = true;
+    } else if (tok.text === "async") {
+    } else {
+      atStatementStart = false;
+    }
+  }
+  let out = "";
+  for (let r = 0; r < n - 1; r++) {
+    const rep = replace.get(r);
+    if (rep !== void 0) {
+      out += rep;
+    } else if (keep[r]) {
+      out += tokens[r].text;
+    }
+  }
+  return out;
+}
+var VALID_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+var RESERVED_PARAM_NAMES = /* @__PURE__ */ new Set(["default", "class", "function", "return", "var", "let", "const", "import", "export"]);
+var cachedDefaultScope = null;
+function getDefaultRuntimeScope() {
+  if (cachedDefaultScope)
+    return cachedDefaultScope;
+  cachedDefaultScope = {
+    ...math_exports,
+    ...timeline_exports,
+    ...soundtrack_exports,
+    ...reactive_exports,
+    ...stage_exports,
+    ...camera3d_exports,
+    ...gpuStage3d_exports,
+    ...looks_exports,
+    ...nodes_exports,
+    ...primitives_exports,
+    ...webgpu_exports
+  };
+  return cachedDefaultScope;
+}
+function extractErrorLine(err) {
+  if (!(err instanceof Error))
+    return void 0;
+  const text = `${err.message}
+${err.stack ?? ""}`;
+  const match = text.match(/<anonymous>:(\d+):\d+/);
+  if (match) {
+    const rawLine = Number.parseInt(match[1], 10);
+    if (Number.isFinite(rawLine) && rawLine > 0) {
+      return Math.max(1, rawLine - 2);
+    }
+  }
+  return void 0;
+}
+function compileLiveSceneTs(source, runtimeModule) {
+  const t0 = performance.now();
+  try {
+    const strippedJs = stripTypeScript(source);
+    const scope = runtimeModule ? { ...getDefaultRuntimeScope(), ...runtimeModule } : getDefaultRuntimeScope();
+    const keys = [];
+    const values = [];
+    for (const [k, v] of Object.entries(scope)) {
+      if (VALID_IDENT_RE.test(k) && !RESERVED_PARAM_NAMES.has(k)) {
+        keys.push(k);
+        values.push(v);
+      }
+    }
+    const factory = new Function(...keys, strippedJs);
+    const exported = factory(...values);
+    if (typeof exported !== "function") {
+      return {
+        ok: false,
+        error: "Live scene must export a default function: `export default function(stage) { ... }`",
+        elapsedMs: Math.max(0, performance.now() - t0)
+      };
+    }
+    return {
+      ok: true,
+      sceneFn: exported,
+      elapsedMs: Math.max(0, performance.now() - t0),
+      strippedJs
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      error: message,
+      line: extractErrorLine(err),
+      elapsedMs: Math.max(0, performance.now() - t0)
+    };
+  }
+}
+
+// dist/embed.js
+function isCanvasElement(el) {
+  if (typeof HTMLCanvasElement !== "undefined" && el instanceof HTMLCanvasElement) {
+    return true;
+  }
+  return typeof el.getContext === "function";
+}
+function normalizeHandles(raw) {
+  if (raw && typeof raw === "object") {
+    return raw;
+  }
+  return {};
+}
+function disposeStageNodes(stage) {
+  stage.traverse((node) => {
+    try {
+      node.dispose?.();
+    } catch {
+    }
+  });
+}
+function syncMorphPointer(stage, nx, ny, active, interactive) {
+  const worldX = (nx - 0.5) * stage.width;
+  const worldY = (0.5 - ny) * stage.height;
+  stage.traverse((node) => {
+    if (node instanceof ParticleMorphField) {
+      if (interactive && node.interactive.enabled) {
+        node.deterministic = false;
+      }
+      node.setPointer(worldX, worldY, active);
+    }
+  });
+}
+async function mountBebouStage(target, sceneFn, opts = {}) {
+  let width = opts.width ?? 1280;
+  let height = opts.height ?? 720;
+  let fps = opts.fps ?? 60;
+  let explicitDuration = opts.duration;
+  let background = opts.background ?? "#F5F5F7";
+  const autoplay = opts.autoplay ?? true;
+  let loop = opts.loop ?? true;
+  const interactive = opts.interactive ?? true;
+  const pauseWhenHidden = opts.pauseWhenHidden ?? true;
+  let canvas;
+  let ownsCanvas = false;
+  if (isCanvasElement(target)) {
+    canvas = target;
+  } else {
+    if (typeof document === "undefined") {
+      throw new Error("mountBebouStage requires a canvas element when `document` is unavailable.");
+    }
+    canvas = document.createElement("canvas");
+    if (canvas.style) {
+      canvas.style.width = "100%";
+      canvas.style.height = "100%";
+      canvas.style.display = "block";
+    }
+    target.appendChild(canvas);
+    ownsCanvas = true;
+  }
+  const defaultDpr = typeof window !== "undefined" ? clamp(window.devicePixelRatio || 1, 1, 2) : 1;
+  const renderer = await GpuStage3D.create(canvas, {
+    width,
+    height,
+    dpr: defaultDpr,
+    floor: opts.floor,
+    toneMap: opts.toneMap,
+    preferWebGPU: opts.preferWebGPU
+  });
+  if (opts.signal?.aborted) {
+    renderer.dispose();
+    if (ownsCanvas && canvas.parentNode) {
+      canvas.parentNode.removeChild(canvas);
+    }
+    throw new DOMException("Mount aborted", "AbortError");
+  }
+  const buildStage = (fn, stageOpts) => {
+    const nextStage = new Stage({
+      width: stageOpts.width,
+      height: stageOpts.height,
+      fps: stageOpts.fps,
+      duration: stageOpts.duration,
+      background: stageOpts.background
+    });
+    const handles2 = normalizeHandles(fn(nextStage));
+    return { stage: nextStage, handles: handles2 };
+  };
+  let stage;
+  let handles;
+  try {
+    const built = buildStage(sceneFn, {
+      width,
+      height,
+      fps,
+      duration: explicitDuration,
+      background
+    });
+    stage = built.stage;
+    handles = built.handles;
+  } catch (err) {
+    renderer.dispose();
+    if (ownsCanvas && canvas.parentNode) {
+      canvas.parentNode.removeChild(canvas);
+    }
+    throw err;
+  }
+  let currentTime = 0;
+  let playing = false;
+  let visible = true;
+  let disposed = false;
+  let rafId = null;
+  let lastFrameMs = null;
+  let smoothedFps = fps;
+  let frameCounter = 0;
+  const getEffectiveDuration = () => {
+    const d = stage.duration;
+    if (d > 0)
+      return d;
+    return explicitDuration ?? 8;
+  };
+  const renderCurrentFrame = (dtSec, instantFps, preserveLive = true) => {
+    if (disposed)
+      return;
+    try {
+      if (preserveLive) {
+        stage.advanceTime(currentTime);
+        stage.runFrameCallbacks(currentTime, dtSec);
+        stage.stepLive(dtSec);
+      }
+      renderer.render(stage, currentTime, {
+        dt: dtSec,
+        skipSeek: preserveLive,
+        frameIndex: frameCounter++
+      });
+      opts.onFrame?.({
+        timeSec: currentTime,
+        fps: Math.round(instantFps * 10) / 10,
+        usedWebGPU: renderer.usedWebGPU
+      });
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      opts.onError?.(error);
+    }
+  };
+  const cancelRaf = () => {
+    if (rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+    }
+    rafId = null;
+  };
+  const shouldKeepTicking = () => !disposed && visible && (playing || stage.hasActiveLiveSprings());
+  const scheduleNextFrame = () => {
+    if (!shouldKeepTicking())
+      return;
+    if (typeof requestAnimationFrame !== "function")
+      return;
+    if (rafId !== null)
+      return;
+    rafId = requestAnimationFrame(tick);
+  };
+  const tick = (nowMs) => {
+    rafId = null;
+    if (!shouldKeepTicking())
+      return;
+    const dtSec = lastFrameMs === null ? 1 / Math.max(24, fps) : clamp((nowMs - lastFrameMs) / 1e3, 0, 0.05);
+    lastFrameMs = nowMs;
+    if (dtSec > 1e-4) {
+      const inst = 1 / dtSec;
+      smoothedFps = smoothedFps * 0.85 + inst * 0.15;
+    }
+    if (playing) {
+      const dur = getEffectiveDuration();
+      currentTime += dtSec;
+      if (dur > 0 && currentTime >= dur) {
+        if (loop) {
+          currentTime = currentTime % dur;
+        } else {
+          currentTime = dur;
+          playing = false;
+        }
+      }
+    }
+    renderCurrentFrame(dtSec, smoothedFps, true);
+    if (shouldKeepTicking()) {
+      scheduleNextFrame();
+    } else {
+      lastFrameMs = null;
+    }
+  };
+  const onPointerMove = (e) => {
+    if (disposed)
+      return;
+    const rect = typeof canvas.getBoundingClientRect === "function" ? canvas.getBoundingClientRect() : { left: 0, top: 0, width: width || 1, height: height || 1 };
+    const nx = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+    const ny = clamp((e.clientY - rect.top) / Math.max(1, rect.height), 0, 1);
+    stage.pointer.x.set(nx);
+    stage.pointer.y.set(ny);
+    stage.pointer.active.set(true);
+    syncMorphPointer(stage, nx, ny, true, interactive);
+  };
+  const onPointerLeave = () => {
+    if (disposed)
+      return;
+    stage.pointer.active.set(false);
+    syncMorphPointer(stage, stage.pointer.x.value, stage.pointer.y.value, false, interactive);
+  };
+  const updateScrollSignal = () => {
+    if (disposed || typeof window === "undefined")
+      return;
+    let norm = 0;
+    if (typeof canvas.getBoundingClientRect === "function") {
+      const rect = canvas.getBoundingClientRect();
+      const vh = window.innerHeight || 1;
+      const total = vh + rect.height;
+      if (total > 0) {
+        norm = clamp((vh - rect.top) / total, 0, 1);
+      }
+    } else if (typeof document !== "undefined") {
+      const maxScroll = Math.max(1, (document.documentElement?.scrollHeight ?? 0) - (window.innerHeight || 0));
+      norm = clamp((window.scrollY || 0) / maxScroll, 0, 1);
+    }
+    stage.scroll.set(norm);
+  };
+  if (interactive) {
+    if (typeof canvas.addEventListener === "function") {
+      canvas.addEventListener("pointermove", onPointerMove);
+      canvas.addEventListener("pointerleave", onPointerLeave);
+    }
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("scroll", updateScrollSignal, { passive: true });
+      updateScrollSignal();
+    }
+    syncMorphPointer(stage, stage.pointer.x.value, stage.pointer.y.value, false, true);
+  }
+  let resizeObserver = null;
+  if (typeof ResizeObserver !== "undefined") {
+    try {
+      resizeObserver = new ResizeObserver(() => {
+        if (disposed)
+          return;
+        const dpr = typeof window !== "undefined" ? clamp(window.devicePixelRatio || 1, 1, 2) : 1;
+        renderer.resize(width, height, dpr);
+        if (!playing) {
+          renderCurrentFrame(1 / Math.max(24, fps), smoothedFps);
+        }
+      });
+      resizeObserver.observe(canvas);
+    } catch {
+      resizeObserver = null;
+    }
+  }
+  let intersectionObserver = null;
+  if (pauseWhenHidden && typeof IntersectionObserver !== "undefined") {
+    try {
+      intersectionObserver = new IntersectionObserver((entries) => {
+        if (disposed)
+          return;
+        const entry = entries[entries.length - 1];
+        const isNowVisible = entry ? entry.isIntersecting : true;
+        if (isNowVisible === visible)
+          return;
+        visible = isNowVisible;
+        if (!visible) {
+          cancelRaf();
+          lastFrameMs = null;
+        } else if (playing) {
+          lastFrameMs = null;
+          scheduleNextFrame();
+        }
+      }, { threshold: 0.01 });
+      intersectionObserver.observe(canvas);
+    } catch {
+      intersectionObserver = null;
+    }
+  }
+  const controller = {
+    get canvas() {
+      return canvas;
+    },
+    get stage() {
+      return stage;
+    },
+    get handles() {
+      return handles;
+    },
+    get usedWebGPU() {
+      return renderer.usedWebGPU;
+    },
+    play() {
+      if (disposed || playing)
+        return;
+      playing = true;
+      lastFrameMs = null;
+      scheduleNextFrame();
+    },
+    pause() {
+      playing = false;
+      lastFrameMs = null;
+      cancelRaf();
+    },
+    isPlaying() {
+      return playing && !disposed;
+    },
+    seek(t) {
+      if (disposed)
+        return;
+      const dur = getEffectiveDuration();
+      currentTime = clamp(t, 0, Math.max(dur, t));
+      lastFrameMs = null;
+      renderCurrentFrame(1 / Math.max(24, fps), smoothedFps, false);
+    },
+    renderNow() {
+      if (disposed)
+        return;
+      renderCurrentFrame(1 / Math.max(24, fps), smoothedFps, true);
+      if (stage.hasActiveLiveSprings() && visible) {
+        lastFrameMs = null;
+        scheduleNextFrame();
+      }
+    },
+    getTime() {
+      return currentTime;
+    },
+    getDuration() {
+      return getEffectiveDuration();
+    },
+    hotSwap(nextSceneFn, nextOpts) {
+      const t0 = performance.now();
+      if (disposed) {
+        return {
+          ok: false,
+          error: "Cannot hotSwap a disposed BebouStageController.",
+          handles,
+          swapMs: Math.max(0, performance.now() - t0)
+        };
+      }
+      const nextWidth = nextOpts?.width ?? width;
+      const nextHeight = nextOpts?.height ?? height;
+      const nextFps = nextOpts?.fps ?? fps;
+      const nextDuration = nextOpts?.duration !== void 0 ? nextOpts.duration : explicitDuration;
+      const nextBg = nextOpts?.background ?? background;
+      try {
+        const built = buildStage(nextSceneFn, {
+          width: nextWidth,
+          height: nextHeight,
+          fps: nextFps,
+          duration: nextDuration,
+          background: nextBg
+        });
+        built.stage.pointer.x.set(stage.pointer.x.value);
+        built.stage.pointer.y.set(stage.pointer.y.value);
+        built.stage.pointer.active.set(stage.pointer.active.value);
+        built.stage.scroll.set(stage.scroll.value);
+        syncMorphPointer(built.stage, built.stage.pointer.x.value, built.stage.pointer.y.value, built.stage.pointer.active.value, interactive);
+        const prevStage = stage;
+        stage = built.stage;
+        handles = built.handles;
+        if (nextOpts?.loop !== void 0)
+          loop = nextOpts.loop;
+        explicitDuration = nextDuration;
+        fps = nextFps;
+        background = nextBg;
+        if (nextWidth !== width || nextHeight !== height) {
+          width = nextWidth;
+          height = nextHeight;
+          const dpr = typeof window !== "undefined" ? clamp(window.devicePixelRatio || 1, 1, 2) : 1;
+          renderer.resize(width, height, dpr);
+        }
+        disposeStageNodes(prevStage);
+        nextOpts?.beforeRender?.(stage);
+        renderCurrentFrame(1 / Math.max(24, fps), smoothedFps, true);
+        const swappedStage = built.stage;
+        void renderer.prepareFrame(swappedStage, currentTime).then(() => {
+          if (!disposed && stage === swappedStage) {
+            renderCurrentFrame(1 / Math.max(24, fps), smoothedFps, true);
+          }
+        });
+        return {
+          ok: true,
+          handles,
+          swapMs: Math.max(0, performance.now() - t0)
+        };
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        return {
+          ok: false,
+          error,
+          handles,
+          swapMs: Math.max(0, performance.now() - t0)
+        };
+      }
+    },
+    dispose() {
+      if (disposed)
+        return;
+      disposed = true;
+      playing = false;
+      cancelRaf();
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+      intersectionObserver?.disconnect();
+      intersectionObserver = null;
+      if (interactive) {
+        if (typeof canvas.removeEventListener === "function") {
+          canvas.removeEventListener("pointermove", onPointerMove);
+          canvas.removeEventListener("pointerleave", onPointerLeave);
+        }
+        if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+          window.removeEventListener("scroll", updateScrollSignal);
+        }
+      }
+      disposeStageNodes(stage);
+      renderer.dispose();
+      if (ownsCanvas && canvas.parentNode) {
+        canvas.parentNode.removeChild(canvas);
+      }
+    }
+  };
+  try {
+    await renderer.prepareFrame(stage, currentTime);
+    if (opts.signal?.aborted) {
+      controller.dispose();
+      throw new DOMException("Mount aborted", "AbortError");
+    }
+    renderCurrentFrame(1 / Math.max(24, fps), smoothedFps, true);
+  } catch (err) {
+    controller.dispose();
+    throw err;
+  }
+  opts.onReady?.(handles, controller);
+  if (autoplay && !disposed) {
+    controller.play();
+  }
+  return controller;
+}
+
+// dist/stageExporter.js
+async function exportStageToMp4(stage, opts = {}) {
+  if (typeof VideoEncoder === "undefined") {
+    throw new Error("WebCodecs VideoEncoder is not available in this browser.");
+  }
+  if (typeof document === "undefined") {
+    throw new Error("exportStageToMp4 requires a browser DOM with `document.createElement`.");
+  }
+  const fallbackDuration = stage.duration > 0 ? stage.duration : 5;
+  const range = resolveSceneTimeRange(fallbackDuration, opts.from, opts.to);
+  const fps = Math.max(1, opts.fps ?? stage.fps ?? 60);
+  const pixelScale = clamp(opts.pixelScale ?? 1, 0.5, 4);
+  const outW = Math.max(2, Math.round(stage.width * pixelScale / 2) * 2);
+  const outH = Math.max(2, Math.round(stage.height * pixelScale / 2) * 2);
+  const outCanvas = document.createElement("canvas");
+  outCanvas.width = outW;
+  outCanvas.height = outH;
+  const renderer = await GpuStage3D.create(outCanvas, {
+    width: outW,
+    height: outH,
+    dpr: 1,
+    floor: opts.floor,
+    toneMap: opts.toneMap,
+    preferWebGPU: opts.preferWebGPU ?? true
+  });
+  const savedDeterministic = [];
+  let videoSource = null;
+  let videoSourceClosed = false;
+  try {
+    stage.traverse((node) => {
+      if (node instanceof ParticleMorphField) {
+        savedDeterministic.push({ node, prev: node.deterministic });
+        node.deterministic = true;
+      }
+    });
+    const target = new BufferTarget();
+    const output = new Output({
+      format: new Mp4OutputFormat({ fastStart: "in-memory" }),
+      target
+    });
+    videoSource = new CanvasSource(outCanvas, {
+      codec: "avc",
+      bitrate: opts.bitrate ?? (opts.quality === "very-high" ? QUALITY_VERY_HIGH : QUALITY_HIGH),
+      hardwareAcceleration: "prefer-hardware",
+      keyFrameInterval: 2
+    });
+    output.addVideoTrack(videoSource, { frameRate: fps });
+    const totalFrames = Math.max(1, Math.round(range.durationSec * fps));
+    const frameDuration = 1 / fps;
+    const t0 = performance.now();
+    await output.start();
+    for (let i = 0; i < totalFrames; i++) {
+      if (opts.signal?.aborted) {
+        throw new DOMException("Export cancelled", "AbortError");
+      }
+      const timestamp = i * frameDuration;
+      const sceneTime = Math.min(range.toSec, range.fromSec + timestamp);
+      await renderer.prepareFrame(stage, sceneTime);
+      renderer.render(stage, sceneTime, {
+        dt: frameDuration,
+        frameIndex: Math.round(sceneTime * fps)
+      });
+      await videoSource.add(timestamp, frameDuration, {
+        keyFrame: i === 0 || i % Math.max(1, Math.round(fps * 2)) === 0
+      });
+      if (opts.onProgress && (i % 4 === 0 || i === totalFrames - 1)) {
+        opts.onProgress((i + 1) / totalFrames, i + 1, totalFrames);
+      }
+    }
+    videoSource.close();
+    videoSourceClosed = true;
+    await output.finalize();
+    const buffer = target.buffer;
+    if (!buffer) {
+      throw new Error("MP4 muxer produced an empty buffer");
+    }
+    const blob = new Blob([buffer], { type: "video/mp4" });
+    const durationMs = Math.round(Math.max(1, performance.now() - t0));
+    return {
+      blob,
+      bytes: buffer.byteLength,
+      frames: totalFrames,
+      durationMs
+    };
+  } finally {
+    if (videoSource && !videoSourceClosed) {
+      try {
+        videoSource.close();
+      } catch {
+      }
+    }
+    for (const entry of savedDeterministic) {
+      entry.node.deterministic = entry.prev;
+    }
+    renderer.dispose();
+  }
+}
 export {
   ALL_SHADER_PRESETS,
   ASCII_COLOR_MODE_INDEX,
@@ -53455,6 +55111,7 @@ export {
   clearGpuParticleSamplerCache,
   clearGpuParticlesFallback2DCache,
   compileAct,
+  compileLiveSceneTs,
   computeHtmlPeakDpr,
   countLeadingGpuLightingLayers,
   createAllAction,
@@ -53480,6 +55137,7 @@ export {
   evaluateDitherThreshold,
   evaluateGpuParticleTargetsAtStep,
   exportSceneToMp4,
+  exportStageToMp4,
   fnv1aHash,
   getSharedWebGPUDevice,
   gpuParticleHtmlCacheKey,
@@ -53504,6 +55162,7 @@ export {
   mat4PerspectiveWebGPU,
   mat4TransformPoint,
   measureLayerLocalBounds,
+  mountBebouStage,
   mulberry32,
   needsGpuLayerPass,
   packAsciiUniforms,
@@ -53548,6 +55207,7 @@ export {
   springTo,
   srgbChannelToLinear,
   stack,
+  stripTypeScript,
   targetFadeIn,
   targetSpringStrengthScale,
   tokenizeCodeLine,

@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using s
 ## [Unreleased]
 
 ### Added
+- **Live `<15ms` TypeScript Runtime, `<BebouStage />` Embed SDK & v2 Stage MP4 Exporter (`src/liveTs.ts`, `src/embed.ts`, `src/stageExporter.ts`)**:
+  - `stripTypeScript()` & `compileLiveSceneTs()`: zero-dependency single-pass TypeScript stripper & module evaluator (`<2 ms` compile time, preserves strings, template literals, regexes, ternaries, comparisons, and line numbers) for instant browser hot-swapping.
+  - `mountBebouStage(target, sceneFn, opts)`: framework-free 0-KB `<video>` embed runtime with shared singleton `GPUDevice`, `ResizeObserver` HiDPI fit, `IntersectionObserver` off-screen GPU pause (`0%` idle GPU), normalized `stage.pointer` (`x`, `y`, `active`) & `stage.scroll` signals + `stage.onFrame()`, zero-teardown `hotSwap()` preserving playhead `t` and live springs (`advanceTime` + `renderNow`), `AbortSignal` cleanup, and graceful Canvas 2D fallback.
+  - `exportStageToMp4(stage, opts)`: deterministic v2 `Stage` -> `GpuStage3D` -> Mediabunny WebCodecs H.264 MP4 exporter with time-range slicing (`from`/`to`) and automatic `ParticleMorphField.deterministic` locking.
 - **Signature Art-Directed WebGPU Looks (`src/looks/`) & `GpuStage3D` Look Post-Pipeline**:
   - `spatialGlassLook()` (`src/looks/spatialGlass.ts`): physically grounded frosted glass (`ior`, `roughness`, `rimSpecular`, `tint`), resolution-adaptive Dual-Kawase HDR bloom (`bloomIntensity`, `bloomThreshold`, `bloomRadius`), radial edge chromatic dispersion, horizontal anamorphic streak, and midtone-preserving AgX/ACES tone-mapping.
   - `ditherLook()` (`src/looks/dither.ts`): resolution-locked ordered Bayer 2×2 / 4×4 / 8×8 and spatial blue-noise dithering with curated 2–4 color palettes (`mac1bit`, `risograph`, `blueprint`, `eink`, `amber`, `editorial`) and animatable `look.mix` `1 -> 0` peel.

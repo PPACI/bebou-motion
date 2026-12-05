@@ -109,6 +109,9 @@ export declare class Prop<T> {
     constructor(initial: T, kind?: PropKind);
     get value(): T;
     get isLive(): boolean;
+    get hasActiveLiveSpring(): boolean;
+    /** Advances the timeline read cursor without clearing active live overrides/springs. */
+    setTime(t: number): void;
     /** Pure deterministic evaluation f(t). Never reads or mutates live state. */
     at(t: number): T;
     private evalActiveSegment;

@@ -302,6 +302,13 @@ export class Prop {
     get isLive() {
         return this.liveMode;
     }
+    get hasActiveLiveSpring() {
+        return this.liveTarget !== null;
+    }
+    /** Advances the timeline read cursor without clearing active live overrides/springs. */
+    setTime(t) {
+        this.activeTime = t;
+    }
     /** Pure deterministic evaluation f(t). Never reads or mutates live state. */
     at(t) {
         if (this.segments.length === 0) {

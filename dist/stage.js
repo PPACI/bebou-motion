@@ -322,9 +322,14 @@ export class Stage {
     look;
     root;
     camera;
+    /** Normalized `[0..1]` pointer signals (excluded from `seek(t)` so live interaction persists). */
+    pointer;
+    /** Normalized `[0..1]` scroll progress signal (excluded from `seek(t)` so live scrolling persists). */
+    scroll;
     explicitDuration;
     compiledEnd = 0;
     _currentTime = 0;
+    frameCallbacks = [];
     soundtrackHandle = null;
     constructor(opts = {}) {
         this.width = opts.width ?? 1920;
@@ -335,6 +340,12 @@ export class Stage {
         this.look = opts.look;
         this.root = new Group3D({ id: 'stage-root' });
         this.camera = new Camera3D();
+        this.pointer = {
+            x: new Prop(0.5, 'number'),
+            y: new Prop(0.5, 'number'),
+            active: new Prop(false, 'discrete'),
+        };
+        this.scroll = new Prop(0, 'number');
     }
     get duration() {
         return this.explicitDuration ?? Math.max(0, this.getCompiledDuration());
@@ -388,6 +399,38 @@ export class Stage {
         });
         return props;
     }
+    /** Registers a per-frame live callback executed before `stepLive(dt)` and rendering. Returns an unsubscribe function. */
+    onFrame(fn) {
+        this.frameCallbacks.push(fn);
+        return () => {
+            const idx = this.frameCallbacks.indexOf(fn);
+            if (idx >= 0)
+                this.frameCallbacks.splice(idx, 1);
+        };
+    }
+    /** Runs all registered per-frame callbacks. */
+    runFrameCallbacks(t, dt) {
+        for (const fn of this.frameCallbacks) {
+            fn(t, dt);
+        }
+    }
+    /** Advances timeline time on all props without clearing active live springs/overrides. */
+    advanceTime(t) {
+        this._currentTime = t;
+        for (const p of this.allProps()) {
+            p.setTime(t);
+        }
+    }
+    /** Returns true if any prop on the stage has an unsettled live spring target. */
+    hasActiveLiveSprings() {
+        for (const p of this.allProps()) {
+            if (p.hasActiveLiveSpring)
+                return true;
+        }
+        return (this.pointer.x.hasActiveLiveSpring ||
+            this.pointer.y.hasActiveLiveSpring ||
+            this.scroll.hasActiveLiveSpring);
+    }
     /** Evaluates every reactive property in the stage deterministically at time `t` (clears live overrides). */
     seek(t) {
         this._currentTime = t;
@@ -400,12 +443,20 @@ export class Stage {
         for (const p of this.allProps()) {
             p.stepLive(dt);
         }
+        this.pointer.x.stepLive(dt);
+        this.pointer.y.stepLive(dt);
+        this.pointer.active.stepLive(dt);
+        this.scroll.stepLive(dt);
     }
     /** Clears live overrides across all props, returning cleanly to deterministic timeline values. */
     resetLive() {
         for (const p of this.allProps()) {
             p.resetLive();
         }
+        this.pointer.x.resetLive();
+        this.pointer.y.resetLive();
+        this.pointer.active.resetLive();
+        this.scroll.resetLive();
     }
     getCompiledDuration() {
         let maxEnd = this.compiledEnd;
