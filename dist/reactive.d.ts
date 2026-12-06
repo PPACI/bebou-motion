@@ -144,6 +144,9 @@ export declare class Prop<T> {
 }
 export declare function createDeferredAction(resolve: (startTime: number) => Action): Action;
 export declare function createAllAction(actions: Action[]): Action;
+export declare function createAtAction(timeSec: number, actions: Action[]): Action;
+export declare function createChainAction(actions: Action[]): Action;
+export declare function createWaitAction(durationSec: number): Action;
 /**
  * Runs a choreography builder callback and compiles all declared actions into deterministic `Prop<T>` tracks.
  * Supports both statement-style (`stage.act(({ chain }) => { chain(...); })`) and returning an `Action`.

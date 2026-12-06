@@ -5,6 +5,8 @@
  * string literals, template literals, regex literals, or comments, and evaluates
  * the resulting JavaScript with the full `bebou-motion` runtime injected in scope.
  */
+import * as beatsMod from './beats.js';
+import * as blocksMod from './blocks/index.js';
 import * as camera3dMod from './camera3d.js';
 import * as gpuStage3dMod from './gpuStage3d.js';
 import * as looksMod from './looks/index.js';
@@ -999,11 +1001,13 @@ function getDefaultRuntimeScope() {
         ...timelineMod,
         ...soundtrackMod,
         ...reactiveMod,
+        ...beatsMod,
         ...stageMod,
         ...camera3dMod,
         ...gpuStage3dMod,
         ...looksMod,
         ...nodesMod,
+        ...blocksMod,
         ...primitivesMod,
         ...webgpuMod,
     };

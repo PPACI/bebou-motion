@@ -63,12 +63,18 @@ export declare class GpuStage3D {
     private hdrView;
     private hdrW;
     private hdrH;
+    private refractTex;
+    private refractView;
+    private refractW;
+    private refractH;
     private floorPipeline;
     private floorUniformBuf;
     private floorBindGroup;
     private quadPipeline;
     private swapQuadPipeline;
     private morphPipeline;
+    private morphAdditivePipeline;
+    private liquidGlassPipeline;
     private convertPipeline;
     private downPipeline;
     private tonePipeline;
@@ -88,6 +94,7 @@ export declare class GpuStage3D {
     static create(canvas: HTMLCanvasElement, opts?: GpuStage3DOptions): Promise<GpuStage3D>;
     private initWebGPU;
     private ensureHdrTarget;
+    private ensureRefractTarget;
     resize(width: number, height: number, dpr?: number): void;
     /** Prepares async node assets (e.g. `HtmlSurface`, `VideoPlate`) before deterministic export frames. */
     prepareFrame(stage: Stage, t: number): Promise<void>;

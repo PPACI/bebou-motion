@@ -25,7 +25,18 @@ import {
 } from '../stage.js';
 import { parseHexRgb01, srgbChannelToLinear } from '../webgpu.js';
 
-export type MorphStyle = 'vortex' | 'shatter' | 'swirl' | 'pixelDust';
+export type MorphStyle =
+  | 'vortex'
+  | 'shatter'
+  | 'swirl'
+  | 'pixelDust'
+  | 'silkWave'
+  | 'crystalShards'
+  | 'magneticGrid'
+  | 'orbitalBloom'
+  | 'glassNeon'
+  | 'neonFilaments';
+export type MorphBlendMode = 'alpha' | 'additive';
 export type MorphParticleShape = 'spark' | 'dot' | 'square' | 'tri' | 'ring';
 export type MorphInteractiveMode = 'repel' | 'vortex' | 'attract';
 
@@ -41,6 +52,9 @@ export interface MorphToOptions {
   duration?: number;
   style?: MorphStyle;
   shape?: MorphParticleShape;
+  blend?: MorphBlendMode;
+  /** Lock sampling tightly onto high-contrast foreground strokes/edges & borders (default true for glassNeon/neonFilaments) */
+  contourOnly?: boolean;
   palette?: string[];
   delay?: number;
   seed?: number;
@@ -76,6 +90,12 @@ export const MORPH_STYLE_INDEX: Record<MorphStyle, number> = {
   shatter: 1,
   swirl: 2,
   pixelDust: 3,
+  silkWave: 4,
+  crystalShards: 5,
+  magneticGrid: 6,
+  orbitalBloom: 7,
+  glassNeon: 8,
+  neonFilaments: 9,
 };
 
 export const MORPH_SHAPE_INDEX: Record<MorphParticleShape, number> = {
@@ -145,7 +165,8 @@ export function sampleNodeParticles(
   node: Node3D,
   count: number,
   t: number,
-  seed: number
+  seed: number,
+  contourOnly = false
 ): Float32Array {
   const safeCount = Math.max(1, Math.floor(count));
   const w = Math.max(1, node.width.at(t) || node.width.initial || 320);
@@ -189,9 +210,9 @@ export function sampleNodeParticles(
             targetY: h * 0.5,
             targetW: w,
             targetH: -h,
-            edgeWeight: 3.5,
-            baseWeight: 0.35,
-            sampleThreshold: 0.04,
+            edgeWeight: contourOnly ? 14.0 : 3.5,
+            baseWeight: contourOnly ? 0.02 : 0.35,
+            sampleThreshold: contourOnly ? 0.16 : 0.04,
             keepBackground: false,
             stripBackground: true,
             sortCoherent: true,
@@ -297,6 +318,135 @@ function evaluateMorphPosition3D(
   const sinP = Math.sin(Math.PI * p);
   // sin^2(pi * p) has zero value and zero derivative at both p = 0 and p = 1
   const env = sinP * sinP;
+
+  if (style === 'glassNeon') {
+    // Element-to-element magnetic glass-neon streams reacting to a sweeping 3D energy vortex core
+    const xNorm = clamp((sx + 520) / 1040, 0, 1);
+    const staggerSpan = 0.34;
+    const pLocal = clamp((p - xNorm * staggerSpan) / (1 - staggerSpan), 0, 1);
+    const eLocal = quinticEase(pLocal);
+    const sLocal = Math.sin(Math.PI * pLocal);
+    const envLocal = sLocal * sLocal;
+    const bx0 = lerp(sx, dx, eLocal);
+    const by0 = lerp(sy, dy, eLocal);
+    const bz0 = lerp(sz, dz, eLocal);
+    const coreX = Math.sin((p - 0.5) * Math.PI * 1.4) * 320;
+    const coreY = Math.cos(p * Math.PI * 2.0) * 110;
+    const rx = bx0 - coreX;
+    const ry = by0 - coreY;
+    const dist = Math.hypot(rx, ry) + 1e-4;
+    const influence = Math.exp(-(dist * dist) / (240 * 240)) * envLocal;
+    const swirlX = (-ry / dist) * 145 * influence + (rx / dist) * 75 * influence;
+    const swirlY = (rx / dist) * 145 * influence + (ry / dist) * 75 * influence;
+    const ribbonZ = (Math.sin(sy * 0.012 + pLocal * Math.PI * 2.5) * 95 + 140 * influence) * envLocal;
+    return [bx0 + swirlX, by0 + swirlY, bz0 + ribbonZ];
+  }
+
+  if (style === 'neonFilaments') {
+    // High-velocity element-to-element glass-neon light filaments weaving cleanly across 3D space
+    const bandNorm = clamp((sy + 320) / 640, 0, 1);
+    const staggerSpan = 0.38;
+    const pLocal = clamp((p - (1 - bandNorm) * staggerSpan) / (1 - staggerSpan), 0, 1);
+    const eLocal = quinticEase(pLocal);
+    const sLocal = Math.sin(Math.PI * pLocal);
+    const envLocal = sLocal * sLocal;
+    const bx0 = lerp(sx, dx, eLocal);
+    const by0 = lerp(sy, dy, eLocal);
+    const bz0 = lerp(sz, dz, eLocal);
+    const arcY = Math.sin(sx * 0.008 + pLocal * Math.PI * 2.0) * 72 * envLocal;
+    const arcX = Math.cos(sy * 0.01 - pLocal * Math.PI * 1.6) * 44 * envLocal;
+    const arcZ = (110 + 95 * Math.cos(sx * 0.006 - sy * 0.006)) * envLocal;
+    return [bx0 + arcX, by0 + arcY, bz0 + arcZ];
+  }
+
+  if (style === 'silkWave') {
+    // Coherent left-to-right laminar silk ribbon wave (Apple / Refik Anadol aesthetic)
+    const xNorm = clamp((sx + 520) / 1040, 0, 1);
+    const staggerSpan = 0.44;
+    const pLocal = clamp((p - xNorm * staggerSpan) / (1 - staggerSpan), 0, 1);
+    const eLocal = quinticEase(pLocal);
+    const sLocal = Math.sin(Math.PI * pLocal);
+    const envLocal = sLocal * sLocal;
+    const bx0 = lerp(sx, dx, eLocal);
+    const by0 = lerp(sy, dy, eLocal);
+    const bz0 = lerp(sz, dz, eLocal);
+    const ribbonPhase = sy * 0.011 + pLocal * Math.PI * 2.2;
+    const flowY = Math.sin(ribbonPhase) * (46 + 18 * rand) * envLocal;
+    const flowX = Math.cos(sy * 0.008 - pLocal * Math.PI * 1.5) * 28 * envLocal;
+    const crestZ = (90 + 75 * Math.sin(sx * 0.008 + sy * 0.006)) * envLocal;
+    return [bx0 + flowX, by0 + flowY, bz0 + crestZ];
+  }
+
+  if (style === 'crystalShards') {
+    // Spatial Voronoi-like faceted glass shards tumbling coherently in 3D
+    const cellX = Math.floor((sx + 1000) / 92);
+    const cellY = Math.floor((sy + 1000) / 92);
+    const cid = ((cellX * 73856093) ^ (cellY * 19349663)) >>> 0;
+    const h0 = hash01(0x51a7d101, cid);
+    const h1 = hash01(0x51a7d202, cid);
+    const h2 = hash01(0x51a7d303, cid);
+    const staggerSpan = 0.32;
+    const pLocal = clamp((p - h0 * staggerSpan) / (1 - staggerSpan), 0, 1);
+    const eLocal = quinticEase(pLocal);
+    const sLocal = Math.sin(Math.PI * pLocal);
+    const envLocal = sLocal * sLocal;
+    const bx0 = lerp(sx, dx, eLocal);
+    const by0 = lerp(sy, dy, eLocal);
+    const bz0 = lerp(sz, dz, eLocal);
+    const ang = h1 * TAU;
+    const dist = (65 + 150 * h2) * envLocal;
+    const localCx = cellX * 92 - 1000 + 46;
+    const localCy = cellY * 92 - 1000 + 46;
+    const spin = (h2 - 0.5) * 1.6 * envLocal;
+    const relX = sx - localCx;
+    const relY = sy - localCy;
+    const rotDx = (relX * Math.cos(spin) - relY * Math.sin(spin) - relX) * envLocal;
+    const rotDy = (relX * Math.sin(spin) + relY * Math.cos(spin) - relY) * envLocal;
+    return [
+      bx0 + Math.cos(ang) * dist + rotDx,
+      by0 + Math.sin(ang) * dist + rotDy,
+      bz0 + (40 + 185 * (h0 - 0.35)) * envLocal,
+    ];
+  }
+
+  if (style === 'magneticGrid') {
+    // Swiss precision kinetic matrix: crisp 20px architectural grid with diagonal Z ripple
+    const diagNorm = clamp((sx * 0.72 - sy * 0.48 + 520) / 1040, 0, 1);
+    const staggerSpan = 0.42;
+    const pLocal = clamp((p - diagNorm * staggerSpan) / (1 - staggerSpan), 0, 1);
+    const eLocal = quinticEase(pLocal);
+    const sLocal = Math.sin(Math.PI * pLocal);
+    const envLocal = sLocal * sLocal;
+    const bx0 = lerp(sx, dx, eLocal);
+    const by0 = lerp(sy, dy, eLocal);
+    const bz0 = lerp(sz, dz, eLocal);
+    const grid = 22;
+    const gx = Math.round(bx0 / grid) * grid;
+    const gy = Math.round(by0 / grid) * grid;
+    const snap = Math.min(1, envLocal * 1.45);
+    const liftZ = (115 + 32 * Math.sin(gx * 0.025 + gy * 0.025)) * envLocal;
+    return [lerp(bx0, gx, snap), lerp(by0, gy, snap), bz0 + liftZ];
+  }
+
+  if (style === 'orbitalBloom') {
+    // Minimalist radial peel into a sleek 3D elliptical Saturn-like luminous arc
+    const rNorm = clamp(Math.hypot(sx, sy) / 420, 0, 1);
+    const staggerSpan = 0.36;
+    const pLocal = clamp((p - rNorm * staggerSpan) / (1 - staggerSpan), 0, 1);
+    const eLocal = quinticEase(pLocal);
+    const sLocal = Math.sin(Math.PI * pLocal);
+    const envLocal = sLocal * sLocal;
+    const bx0 = lerp(sx, dx, eLocal);
+    const by0 = lerp(sy, dy, eLocal);
+    const bz0 = lerp(sz, dz, eLocal);
+    const baseAng = Math.atan2(sy, sx);
+    const sweepAng = baseAng + eLocal * Math.PI * 1.35;
+    const ringR = lerp(Math.hypot(sx, sy), 340 + 70 * (rand - 0.5), envLocal);
+    const arcX = Math.cos(sweepAng) * ringR;
+    const arcY = Math.sin(sweepAng) * ringR * 0.36;
+    const arcZ = Math.sin(sweepAng) * ringR * 0.55;
+    return [lerp(bx0, arcX, envLocal * 0.78), lerp(by0, arcY, envLocal * 0.78), bz0 + arcZ * envLocal];
+  }
 
   if (style === 'pixelDust') {
     const staggerSpan = 0.35;
@@ -431,6 +581,129 @@ fn evalMorphWorldPos(pt: MorphParticle, pRaw: f32, styleIdx: u32) -> vec3<f32> {
   let sinP = sin(PI_F * p);
   let env = sinP * sinP;
 
+  if (styleIdx == 8u) {
+    // glassNeon: element-to-element magnetic glass-neon streams reacting to a sweeping 3D energy core
+    let xNorm = clamp((src.x + 520.0) / 1040.0, 0.0, 1.0);
+    let staggerSpan = 0.34;
+    let pLocal = clamp((p - xNorm * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
+    let eLocal = quinticEase(pLocal);
+    let sLocal = sin(PI_F * pLocal);
+    let envLocal = sLocal * sLocal;
+    let base = mix(src, dst, eLocal);
+    let coreX = sin((p - 0.5) * PI_F * 1.4) * 320.0;
+    let coreY = cos(p * PI_F * 2.0) * 110.0;
+    let rel = base.xy - vec2<f32>(coreX, coreY);
+    let dist = length(rel) + 1e-4;
+    let influence = exp(-(dist * dist) / (240.0 * 240.0)) * envLocal;
+    let tang = vec2<f32>(-rel.y / dist, rel.x / dist);
+    let rad = rel / dist;
+    let disp = (tang * 145.0 + rad * 75.0) * influence;
+    let ribbonZ = (sin(src.y * 0.012 + pLocal * PI_F * 2.5) * 95.0 + 140.0 * influence) * envLocal;
+    return vec3<f32>(base.x + disp.x, base.y + disp.y, base.z + ribbonZ);
+  }
+
+  if (styleIdx == 9u) {
+    // neonFilaments: razor-sharp element-to-element light-emissive glass-neon weaving
+    let bandNorm = clamp((src.y + 320.0) / 640.0, 0.0, 1.0);
+    let staggerSpan = 0.38;
+    let pLocal = clamp((p - (1.0 - bandNorm) * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
+    let eLocal = quinticEase(pLocal);
+    let sLocal = sin(PI_F * pLocal);
+    let envLocal = sLocal * sLocal;
+    let base = mix(src, dst, eLocal);
+    let arcY = sin(src.x * 0.008 + pLocal * PI_F * 2.0) * 72.0 * envLocal;
+    let arcX = cos(src.y * 0.010 - pLocal * PI_F * 1.6) * 44.0 * envLocal;
+    let arcZ = (110.0 + 95.0 * cos(src.x * 0.006 - src.y * 0.006)) * envLocal;
+    return vec3<f32>(base.x + arcX, base.y + arcY, base.z + arcZ);
+  }
+
+  if (styleIdx == 4u) {
+    // silkWave: coherent left-to-right laminar fluid-silk ribbon wave
+    let xNorm = clamp((src.x + 520.0) / 1040.0, 0.0, 1.0);
+    let staggerSpan = 0.44;
+    let pLocal = clamp((p - xNorm * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
+    let eLocal = quinticEase(pLocal);
+    let sLocal = sin(PI_F * pLocal);
+    let envLocal = sLocal * sLocal;
+    let base = mix(src, dst, eLocal);
+    let ribbonPhase = src.y * 0.011 + pLocal * PI_F * 2.2;
+    let flowY = sin(ribbonPhase) * (46.0 + 18.0 * rand) * envLocal;
+    let flowX = cos(src.y * 0.008 - pLocal * PI_F * 1.5) * 28.0 * envLocal;
+    let crestZ = (90.0 + 75.0 * sin(src.x * 0.008 + src.y * 0.006)) * envLocal;
+    return vec3<f32>(base.x + flowX, base.y + flowY, base.z + crestZ);
+  }
+
+  if (styleIdx == 5u) {
+    // crystalShards: coherent 3D Voronoi-like faceted glass chunks tumbling in space
+    let cellX = i32(floor((src.x + 1000.0) / 92.0));
+    let cellY = i32(floor((src.y + 1000.0) / 92.0));
+    let cid = u32((cellX * 73856093) ^ (cellY * 19349663));
+    let h0 = hash01_u(cid ^ 0x51a7d101u);
+    let h1 = hash01_u(cid ^ 0x51a7d202u);
+    let h2 = hash01_u(cid ^ 0x51a7d303u);
+    let staggerSpan = 0.32;
+    let pLocal = clamp((p - h0 * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
+    let eLocal = quinticEase(pLocal);
+    let sLocal = sin(PI_F * pLocal);
+    let envLocal = sLocal * sLocal;
+    let base = mix(src, dst, eLocal);
+    let ang = h1 * TAU_F;
+    let dist = (65.0 + 150.0 * h2) * envLocal;
+    let localCx = f32(cellX) * 92.0 - 1000.0 + 46.0;
+    let localCy = f32(cellY) * 92.0 - 1000.0 + 46.0;
+    let spin = (h2 - 0.5) * 1.6 * envLocal;
+    let cs = cos(spin);
+    let sn = sin(spin);
+    let relX = src.x - localCx;
+    let relY = src.y - localCy;
+    let rotDx = (relX * cs - relY * sn - relX) * envLocal;
+    let rotDy = (relX * sn + relY * cs - relY) * envLocal;
+    return vec3<f32>(
+      base.x + cos(ang) * dist + rotDx,
+      base.y + sin(ang) * dist + rotDy,
+      base.z + (40.0 + 185.0 * (h0 - 0.35)) * envLocal
+    );
+  }
+
+  if (styleIdx == 6u) {
+    // magneticGrid: Swiss architectural 22px 3D matrix with diagonal Z wave
+    let diagNorm = clamp((src.x * 0.72 - src.y * 0.48 + 520.0) / 1040.0, 0.0, 1.0);
+    let staggerSpan = 0.42;
+    let pLocal = clamp((p - diagNorm * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
+    let eLocal = quinticEase(pLocal);
+    let sLocal = sin(PI_F * pLocal);
+    let envLocal = sLocal * sLocal;
+    let base = mix(src, dst, eLocal);
+    let grid = 22.0;
+    let gx = round(base.x / grid) * grid;
+    let gy = round(base.y / grid) * grid;
+    let snap = min(1.0, envLocal * 1.45);
+    let liftZ = (115.0 + 32.0 * sin(gx * 0.025 + gy * 0.025)) * envLocal;
+    return vec3<f32>(mix(base.x, gx, snap), mix(base.y, gy, snap), base.z + liftZ);
+  }
+
+  if (styleIdx == 7u) {
+    // orbitalBloom: minimalist radial peel into sleek 3D elliptical light arc
+    let rNorm = clamp(length(src.xy) / 420.0, 0.0, 1.0);
+    let staggerSpan = 0.36;
+    let pLocal = clamp((p - rNorm * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
+    let eLocal = quinticEase(pLocal);
+    let sLocal = sin(PI_F * pLocal);
+    let envLocal = sLocal * sLocal;
+    let base = mix(src, dst, eLocal);
+    let baseAng = atan2(src.y, src.x);
+    let sweepAng = baseAng + eLocal * PI_F * 1.35;
+    let ringR = mix(length(src.xy), 340.0 + 70.0 * (rand - 0.5), envLocal);
+    let arcX = cos(sweepAng) * ringR;
+    let arcY = sin(sweepAng) * ringR * 0.36;
+    let arcZ = sin(sweepAng) * ringR * 0.55;
+    return vec3<f32>(
+      mix(base.x, arcX, envLocal * 0.78),
+      mix(base.y, arcY, envLocal * 0.78),
+      base.z + arcZ * envLocal
+    );
+  }
+
   if (styleIdx == 3u) {
     // pixelDust: quantized grid lift + staggered wave by particle rank
     let staggerSpan = 0.35;
@@ -550,23 +823,44 @@ fn vs_morph(
   var axisX = vec2<f32>(1.0, 0.0);
   var axisY = vec2<f32>(0.0, 1.0);
   var stretch = 1.0;
-  if (shapeIdx == 0u && speedPx > 0.25) {
+  let isNeon = styleIdx == 8u || styleIdx == 9u;
+  if ((shapeIdx == 0u || isNeon) && speedPx > 0.2) {
     axisX = velPx / speedPx;
     axisY = vec2<f32>(-axisX.y, axisX.x);
-    stretch = clamp(1.0 + speedPx * 0.14, 1.0, 4.5);
+    let maxStretch = select(4.5, select(5.5, 8.2, styleIdx == 9u), isNeon);
+    let stretchGain = select(0.14, select(0.24, 0.38, styleIdx == 9u), isNeon);
+    stretch = clamp(1.0 + speedPx * stretchGain, 1.0, maxStretch);
   }
 
   let offsetPx = axisX * (corner.x * baseSize * stretch) + axisY * (corner.y * baseSize);
-  let ndcOffset = (offsetPx / (0.5 * viewport)) * max(clipCurr.w, 1e-3);
 
-  let rgb = mix(pt.colorSeed.rgb, pt.misc.rgb, quinticEase(p));
+  let rgbBase = mix(pt.colorSeed.rgb, pt.misc.rgb, quinticEase(p));
+  // Mutual velocity-driven plasma flare + iridescent glass shift for additive glass-neon modes
+  let glint = select(0.0, clamp(speedPx * 0.055, 0.0, 1.25), styleIdx >= 4u);
+  let neonEnergy = select(1.0, select(0.24 + glint * 0.38, 0.28 + glint * 0.45, styleIdx == 9u), isNeon);
+  let rgb = select(
+    rgbBase * (1.0 + glint * 0.65) + vec3<f32>(glint * 0.22),
+    (rgbBase * 1.15 + vec3<f32>(0.18, 0.24, 0.32) * glint) * neonEnergy,
+    isNeon
+  );
   let emissive = max(1.0, u.u1.w);
+  let sizeScale = select(
+    1.0,
+    select(
+      select(0.72, 0.92, styleIdx == 5u || styleIdx == 6u),
+      select(1.65, 1.25, styleIdx == 9u),
+      isNeon
+    ),
+    styleIdx >= 4u
+  );
+  let adjOffsetPx = offsetPx * sizeScale;
+  let adjNdcOffset = (adjOffsetPx / (0.5 * viewport)) * max(clipCurr.w, 1e-3);
 
   var out: VsOut;
-  out.pos = vec4<f32>(clipCurr.x + ndcOffset.x, clipCurr.y + ndcOffset.y, clipCurr.z, clipCurr.w);
+  out.pos = vec4<f32>(clipCurr.x + adjNdcOffset.x, clipCurr.y + adjNdcOffset.y, clipCurr.z, clipCurr.w);
   out.localUv = corner;
-  out.color = vec4<f32>(rgb * emissive, pAlpha);
-  out.shapeAndStretch = vec2<f32>(f32(shapeIdx), stretch);
+  out.color = vec4<f32>(rgb * emissive, pAlpha * select(1.0, 0.86, styleIdx == 7u));
+  out.shapeAndStretch = vec2<f32>(select(f32(shapeIdx), select(8.0, 9.0, styleIdx == 9u), isNeon), stretch);
   return out;
 }
 
@@ -594,7 +888,17 @@ fn fs_morph(inp: VsOut) -> @location(0) vec4<f32> {
   let aa = 0.14;
   var cov = 0.0;
 
-  if (shapeIdx == 0u) {
+  if (shapeIdx == 8u || shapeIdx == 9u) {
+    // Optical HDR additive glass-neon bead/filament: soft outer glass corona + hot neon core + specular bead glint
+    let r2 = dot(uv, uv);
+    if (r2 >= 1.0) { discard; }
+    let corona = exp(-r2 * 4.2) * 0.28;
+    let core = exp(-r2 * 22.0) * 0.85;
+    let glassGlint = (1.0 - smoothstep(0.0, 0.32, length(uv - vec2<f32>(-0.22, 0.22)))) * 0.45;
+    let energy = (corona + core) * inp.color.a;
+    let outRgb = inp.color.rgb * energy + vec3<f32>(glassGlint * inp.color.a * 0.35);
+    return vec4<f32>(outRgb, clamp(energy, 0.0, 1.0));
+  } else if (shapeIdx == 0u) {
     // spark: velocity-elongated luminous streak with hot core
     let d = length(vec2<f32>(uv.x * 0.85, uv.y * 1.25));
     let outer = 1.0 - smoothstep(0.25, 1.0, d);
@@ -645,6 +949,8 @@ export class ParticleMorphField extends Node3D {
   public readonly count: number;
   public readonly style: MorphStyle;
   public readonly shape: MorphParticleShape;
+  public readonly blend: MorphBlendMode;
+  public readonly contourOnly: boolean;
   public readonly palette: string[];
   public readonly seed: number;
   public readonly interactive: Required<MorphInteractiveOptions>;
@@ -674,6 +980,9 @@ export class ParticleMorphField extends Node3D {
     this.count = clampParticleCount(opts.particles);
     this.style = opts.style ?? 'vortex';
     this.shape = opts.shape ?? 'spark';
+    const isNeonDefault = this.style === 'glassNeon' || this.style === 'neonFilaments';
+    this.blend = opts.blend ?? (isNeonDefault ? 'additive' : 'alpha');
+    this.contourOnly = opts.contourOnly ?? isNeonDefault;
     this.palette = opts.palette ? [...opts.palette] : [];
     this.seed = (opts.seed ?? 1337) >>> 0;
     this.interactive = {
@@ -740,13 +1049,15 @@ export class ParticleMorphField extends Node3D {
       this.sourceNode,
       this.count,
       this.startTime,
-      this.seed
+      this.seed,
+      this.contourOnly
     );
     this.cachedDstSamples = sampleNodeParticles(
       this.targetNode,
       this.count,
       this.endTime,
-      (this.seed ^ 0x9e3779b9) >>> 0
+      (this.seed ^ 0x9e3779b9) >>> 0,
+      this.contourOnly
     );
     this.cachedWindowKey = key;
     this.cachedGpuBuffer = null;
@@ -869,13 +1180,38 @@ export class ParticleMorphField extends Node3D {
       let dbl = srgbChannelToLinear(dst[sb + 6]);
 
       if (hasPalette) {
-        const pal = parsedPalette[i % parsedPalette.length];
-        sr = lerp(sr, pal[0], 0.72);
-        sg = lerp(sg, pal[1], 0.72);
-        sbl = lerp(sbl, pal[2], 0.72);
-        dr = lerp(dr, pal[0], 0.72);
-        dg = lerp(dg, pal[1], 0.72);
-        dbl = lerp(dbl, pal[2], 0.72);
+        const isSpatialStyle =
+          this.style === 'silkWave' ||
+          this.style === 'crystalShards' ||
+          this.style === 'magneticGrid' ||
+          this.style === 'orbitalBloom' ||
+          this.style === 'glassNeon' ||
+          this.style === 'neonFilaments';
+        let pr: number;
+        let pg: number;
+        let pb: number;
+        if (isSpatialStyle && parsedPalette.length > 1) {
+          // Smooth spatial gradient across the object instead of per-index rainbow confetti
+          const uSpatial = clamp((sx + 480) / 960 + (sy * 0.00035), 0, 1);
+          const scaled = uSpatial * (parsedPalette.length - 1);
+          const i0 = Math.min(parsedPalette.length - 1, Math.floor(scaled));
+          const i1 = Math.min(parsedPalette.length - 1, i0 + 1);
+          const f = scaled - i0;
+          pr = lerp(parsedPalette[i0][0], parsedPalette[i1][0], f);
+          pg = lerp(parsedPalette[i0][1], parsedPalette[i1][1], f);
+          pb = lerp(parsedPalette[i0][2], parsedPalette[i1][2], f);
+        } else {
+          const pal = parsedPalette[i % parsedPalette.length];
+          pr = pal[0];
+          pg = pal[1];
+          pb = pal[2];
+        }
+        sr = lerp(sr, pr, 0.72);
+        sg = lerp(sg, pg, 0.72);
+        sbl = lerp(sbl, pb, 0.72);
+        dr = lerp(dr, pr, 0.72);
+        dg = lerp(dg, pg, 0.72);
+        dbl = lerp(dbl, pb, 0.72);
       }
 
       // srcPos: vec4<f32>

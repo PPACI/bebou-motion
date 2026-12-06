@@ -1,3 +1,4 @@
+import { type BeatGrid, type BeatGridOptions } from './beats.js';
 import { Camera3D } from './camera3d.js';
 import type { BaseStageLook, NodeGlassOptions } from './looks/types.js';
 import type { MorphToOptions } from './nodes/particleMorph.js';
@@ -17,6 +18,11 @@ export declare function mat4Multiply(a: Mat4, b: Mat4): Mat4;
 export declare function mat4FromTRS(tx: number, ty: number, tz: number, rotXDeg: number, rotYDeg: number, rotZDeg: number, sx: number, sy: number, sz: number): Mat4;
 /** Transforms a 3D point `(x, y, z, 1)` by column-major `Mat4`, returning `[x, y, z, w]`. */
 export declare function mat4TransformPoint(m: Mat4, x: number, y: number, z: number): [number, number, number, number];
+/**
+ * Exact column-major 4x4 cofactor matrix inverse.
+ * Returns identity if `m` is singular (`|det| < 1e-12`) or non-finite.
+ */
+export declare function mat4Invert(m: Mat4): Mat4;
 export declare function unpackVec3(v: Vec3): [number, number, number];
 export interface Vec3PropProxy {
     readonly value: [number, number, number];
@@ -177,6 +183,8 @@ export declare class Stage {
     /** Attaches an already-decoded `Soundtrack` or `SoundtrackHandle` without re-running FFT, or `null` to clear. */
     useSoundtrack(track: Soundtrack | SoundtrackHandle | null): SoundtrackHandle | null;
     getSoundtrack(): SoundtrackHandle | null;
+    /** Creates a deterministic musical `BeatGrid` at `bpm` beats per minute. */
+    beats(bpm: number, opts?: BeatGridOptions): BeatGrid;
     act(fn: (helpers: ActHelpers) => Action | Action[] | void): this;
     traverse(visitor: (node: Node3D) => void): void;
     private allProps;

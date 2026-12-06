@@ -855,7 +855,10 @@ __export(reactive_exports, {
   Prop: () => Prop,
   compileAct: () => compileAct,
   createAllAction: () => createAllAction,
+  createAtAction: () => createAtAction,
+  createChainAction: () => createChainAction,
   createDeferredAction: () => createDeferredAction,
+  createWaitAction: () => createWaitAction,
   estimateSpringDuration: () => estimateSpringDuration,
   inferPropKind: () => inferPropKind,
   lerpColorOKLab: () => lerpColorOKLab,
@@ -1456,6 +1459,18 @@ function createAllAction(actions) {
   consumeChildren(actions);
   return registerAction({ kind: "all", actions });
 }
+function createAtAction(timeSec, actions) {
+  consumeChildren(actions);
+  const inner = actions.length === 1 ? actions[0] : { kind: "all", actions };
+  return registerAction({ kind: "at", time: timeSec, action: inner });
+}
+function createChainAction(actions) {
+  consumeChildren(actions);
+  return registerAction({ kind: "chain", actions });
+}
+function createWaitAction(durationSec) {
+  return registerAction({ kind: "wait", duration: durationSec });
+}
 function compileAct(fn, startTime = 0) {
   const collector = { roots: /* @__PURE__ */ new Set() };
   const prevCollector = activeCollector;
@@ -1506,6 +1521,100 @@ function compileAct(fn, startTime = 0) {
   return maxEnd;
 }
 
+// dist/beats.js
+var beats_exports = {};
+__export(beats_exports, {
+  BeatGrid: () => BeatGrid,
+  createBeatGrid: () => createBeatGrid
+});
+var BeatGrid = class {
+  bpm;
+  offset;
+  beatsPerBar;
+  secPerBeat;
+  secPerBar;
+  constructor(bpm, opts = {}) {
+    if (!Number.isFinite(bpm) || bpm <= 0) {
+      throw new RangeError(`BeatGrid requires a positive finite BPM (received ${String(bpm)}).`);
+    }
+    const offset = opts.offset ?? 0;
+    if (!Number.isFinite(offset)) {
+      throw new RangeError(`BeatGrid offset must be a finite number (received ${String(offset)}).`);
+    }
+    const beatsPerBar = opts.beatsPerBar ?? 4;
+    if (!Number.isFinite(beatsPerBar) || beatsPerBar <= 0) {
+      throw new RangeError(`BeatGrid beatsPerBar must be a positive finite number (received ${String(beatsPerBar)}).`);
+    }
+    this.bpm = bpm;
+    this.offset = offset;
+    this.beatsPerBar = beatsPerBar;
+    this.secPerBeat = 60 / bpm;
+    this.secPerBar = this.secPerBeat * beatsPerBar;
+  }
+  /** Converts a beat index (supports fractional beats such as `2.5`) into seconds. */
+  at(beat) {
+    return this.offset + beat * this.secPerBeat;
+  }
+  /** Converts a beat span into a non-negative duration in seconds. */
+  dur(beats) {
+    return Math.max(0, beats) * this.secPerBeat;
+  }
+  /** Converts a 0-based musical bar index and optional sub-beat offset into seconds. */
+  bar(barIndex, subBeat = 0) {
+    return this.at(barIndex * this.beatsPerBar + subBeat);
+  }
+  /** Returns start, end, and duration in seconds for `[startBeat, endBeat]`. */
+  range(startBeat, endBeat) {
+    const start = this.at(startBeat);
+    const end = this.at(endBeat);
+    return {
+      start,
+      end,
+      duration: Math.max(0, end - start)
+    };
+  }
+  /** Schedules one or more actions at exact beat `beat`. */
+  on(beat, ...actions) {
+    return createAtAction(this.at(beat), actions);
+  }
+  /**
+   * Schedules a sequence of actions or action factories spaced evenly by `stepBeats`,
+   * starting at `startBeat`.
+   */
+  sequence(startBeat, stepBeats, items) {
+    const stepDur = this.dur(stepBeats);
+    const scheduled = [];
+    for (let i = 0; i < items.length; i++) {
+      const beat = startBeat + i * stepBeats;
+      const t = this.at(beat);
+      const item = items[i];
+      const action = typeof item === "function" ? item(t, stepDur, i) : item;
+      scheduled.push(createAtAction(t, [action]));
+    }
+    return createAllAction(scheduled);
+  }
+  /**
+   * Deterministic `[0..1]` exponential pulse peaking at `1.0` on every beat/subdivision.
+   * Returns `0` for `t < offset`.
+   */
+  pulse(t, opts = {}) {
+    if (!Number.isFinite(t) || t < this.offset)
+      return 0;
+    const decay = opts.decay ?? 6;
+    const subdivisions = Math.max(1, opts.subdivisions ?? 1);
+    const subDur = this.secPerBeat / subdivisions;
+    const rawPhase = (t - this.offset) / subDur % 1;
+    let phase = rawPhase < 0 ? rawPhase + 1 : rawPhase;
+    if (phase > 1 - 1e-9 || phase < 1e-12) {
+      phase = 0;
+    }
+    return Math.exp(-decay * phase);
+  }
+};
+function createBeatGrid(bpm, opts) {
+  return new BeatGrid(bpm, opts);
+}
+
 // dist/stage.js
 var stage_exports = {};
 __export(stage_exports, {
@@ -1517,6 +1626,7 @@ __export(stage_exports, {
   createVec3Proxy: () => createVec3Proxy,
   mat4FromTRS: () => mat4FromTRS,
   mat4Identity: () => mat4Identity,
+  mat4Invert: () => mat4Invert,
   mat4Multiply: () => mat4Multiply,
   mat4TransformPoint: () => mat4TransformPoint,
   registerMorphActionFactory: () => registerMorphActionFactory,
@@ -1990,6 +2100,47 @@ function mat4TransformPoint(m, x, y, z) {
     m[3] * x + m[7] * y + m[11] * z + m[15]
   ];
 }
+function mat4Invert(m) {
+  const a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3];
+  const a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
+  const a20 = m[8], a21 = m[9], a22 = m[10], a23 = m[11];
+  const a30 = m[12], a31 = m[13], a32 = m[14], a33 = m[15];
+  const b00 = a00 * a11 - a01 * a10;
+  const b01 = a00 * a12 - a02 * a10;
+  const b02 = a00 * a13 - a03 * a10;
+  const b03 = a01 * a12 - a02 * a11;
+  const b04 = a01 * a13 - a03 * a11;
+  const b05 = a02 * a13 - a03 * a12;
+  const b06 = a20 * a31 - a21 * a30;
+  const b07 = a20 * a32 - a22 * a30;
+  const b08 = a20 * a33 - a23 * a30;
+  const b09 = a21 * a32 - a22 * a31;
+  const b10 = a21 * a33 - a23 * a31;
+  const b11 = a22 * a33 - a23 * a32;
+  const det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) {
+    return mat4Identity();
+  }
+  const invDet = 1 / det;
+  const out = new Float32Array(16);
+  out[0] = (a11 * b11 - a12 * b10 + a13 * b09) * invDet;
+  out[1] = (a02 * b10 - a01 * b11 - a03 * b09) * invDet;
+  out[2] = (a31 * b05 - a32 * b04 + a33 * b03) * invDet;
+  out[3] = (a22 * b04 - a21 * b05 - a23 * b03) * invDet;
+  out[4] = (a12 * b08 - a10 * b11 - a13 * b07) * invDet;
+  out[5] = (a00 * b11 - a02 * b08 + a03 * b07) * invDet;
+  out[6] = (a32 * b02 - a30 * b05 - a33 * b01) * invDet;
+  out[7] = (a20 * b05 - a22 * b02 + a23 * b01) * invDet;
+  out[8] = (a10 * b10 - a11 * b08 + a13 * b06) * invDet;
+  out[9] = (a01 * b08 - a00 * b10 - a03 * b06) * invDet;
+  out[10] = (a30 * b04 - a31 * b02 + a33 * b00) * invDet;
+  out[11] = (a21 * b02 - a20 * b04 - a23 * b00) * invDet;
+  out[12] = (a11 * b07 - a10 * b09 - a12 * b06) * invDet;
+  out[13] = (a00 * b09 - a01 * b07 + a02 * b06) * invDet;
+  out[14] = (a31 * b01 - a30 * b03 - a32 * b00) * invDet;
+  out[15] = (a20 * b03 - a21 * b01 + a22 * b00) * invDet;
+  return out;
+}
 function unpackVec3(v) {
   return Array.isArray(v) ? [v[0], v[1], v[2]] : [v.x, v.y, v.z];
 }
@@ -2298,6 +2449,10 @@ var Stage = class {
   getSoundtrack() {
     return this.soundtrackHandle;
   }
+  /** Creates a deterministic musical `BeatGrid` at `bpm` beats per minute. */
+  beats(bpm, opts) {
+    return createBeatGrid(bpm, opts);
+  }
   act(fn) {
     const end = compileAct(fn, 0);
     if (end > this.compiledEnd) {
@@ -2504,60 +2659,6 @@ var gpuStage3d_exports = {};
 __export(gpuStage3d_exports, {
   GpuStage3D: () => GpuStage3D
 });
-
-// dist/looks/index.js
-var looks_exports = {};
-__export(looks_exports, {
-  ASCII_COLOR_MODE_INDEX: () => ASCII_COLOR_MODE_INDEX,
-  ASCII_POST_WGSL: () => ASCII_POST_WGSL,
-  AsciiLook: () => AsciiLook,
-  DITHER_MODE_INDEX: () => DITHER_MODE_INDEX,
-  DITHER_PALETTES: () => DITHER_PALETTES,
-  DITHER_POST_WGSL: () => DITHER_POST_WGSL,
-  DitherLook: () => DitherLook,
-  HALFTONE_COLOR_MODE_INDEX: () => HALFTONE_COLOR_MODE_INDEX,
-  HALFTONE_POST_WGSL: () => HALFTONE_POST_WGSL,
-  HalftoneLook: () => HalftoneLook,
-  PIXEL_PALETTES: () => PIXEL_PALETTES,
-  PIXEL_PALETTE_PRESET_INDEX: () => PIXEL_PALETTE_PRESET_INDEX,
-  PIXEL_POST_WGSL: () => PIXEL_POST_WGSL,
-  PixelLook: () => PixelLook,
-  SPATIAL_GLASS_POST_WGSL: () => SPATIAL_GLASS_POST_WGSL,
-  SpatialGlassLook: () => SpatialGlassLook,
-  asciiLook: () => asciiLook,
-  ditherLook: () => ditherLook,
-  evalLookProp: () => evalLookProp,
-  evaluateDitherPixel: () => evaluateDitherPixel,
-  evaluateDitherThreshold: () => evaluateDitherThreshold,
-  halftoneLook: () => halftoneLook,
-  mapLuminancePalette: () => mapLuminancePalette,
-  packAsciiUniforms: () => packAsciiUniforms,
-  packDitherUniforms: () => packDitherUniforms,
-  packHalftoneUniforms: () => packHalftoneUniforms,
-  packPixelUniforms: () => packPixelUniforms,
-  packSpatialGlassUniforms: () => packSpatialGlassUniforms,
-  pixelLook: () => pixelLook,
-  resolveLookColorProp: () => resolveLookColorProp,
-  resolveLookProp: () => resolveLookProp,
-  spatialGlassLook: () => spatialGlassLook
-});
-
-// dist/looks/types.js
-function resolveLookProp(val, fallback) {
-  if (val instanceof Prop) {
-    return val;
-  }
-  return new Prop(val ?? fallback, "number");
-}
-function resolveLookColorProp(val, fallback) {
-  if (val instanceof Prop) {
-    return val;
-  }
-  return new Prop(val ?? fallback, "color");
-}
-function evalLookProp(prop, t) {
-  return prop.isLive ? prop.value : prop.at(t);
-}
 
 // dist/webgpu.js
 var webgpu_exports = {};
@@ -4591,6 +4692,967 @@ var WebGPUPostProcessor = class _WebGPUPostProcessor {
   }
 };
 
+// dist/blocks/utils.js
+var DISPLAY_FONT_STACK = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif';
+var TEXT_FONT_STACK = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif';
+var MONO_FONT_STACK = 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace';
+function fnv1a32(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+function traceRoundedRect(ctx, x, y, w, h, r) {
+  const rad = clamp(r, 0, Math.min(w, h) * 0.5);
+  ctx.beginPath();
+  if (rad <= 0) {
+    ctx.rect(x, y, w, h);
+    return;
+  }
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+function safeMeasureWidth(ctx, text, fontSize) {
+  if (text.length === 0)
+    return 0;
+  if (typeof ctx.measureText === "function") {
+    const m = ctx.measureText(text);
+    if (m && Number.isFinite(m.width))
+      return m.width;
+  }
+  return text.length * fontSize * 0.58;
+}
+function measureTrackedTextWidth(ctx, text, fontSize, letterSpacingPx) {
+  if (text.length === 0)
+    return 0;
+  if (Math.abs(letterSpacingPx) < 0.05) {
+    return safeMeasureWidth(ctx, text, fontSize);
+  }
+  const chars = Array.from(text);
+  let total = 0;
+  for (let i = 0; i < chars.length; i++) {
+    total += safeMeasureWidth(ctx, chars[i], fontSize);
+    if (i < chars.length - 1)
+      total += letterSpacingPx;
+  }
+  return Math.max(0, total);
+}
+function drawTrackedText(ctx, text, x, y, fontSize, letterSpacingPx, align = "center") {
+  if (text.length === 0)
+    return 0;
+  if (Math.abs(letterSpacingPx) < 0.05) {
+    ctx.textAlign = align;
+    ctx.fillText(text, x, y);
+    return safeMeasureWidth(ctx, text, fontSize);
+  }
+  const chars = Array.from(text);
+  const widths = chars.map((ch) => safeMeasureWidth(ctx, ch, fontSize));
+  const total = widths.reduce((acc, cw) => acc + cw, 0) + letterSpacingPx * Math.max(0, chars.length - 1);
+  let cursorX = x;
+  if (align === "center")
+    cursorX = x - total * 0.5;
+  else if (align === "right")
+    cursorX = x - total;
+  ctx.textAlign = "left";
+  for (let i = 0; i < chars.length; i++) {
+    ctx.fillText(chars[i], cursorX, y);
+    cursorX += widths[i] + letterSpacingPx;
+  }
+  return total;
+}
+function createHorizontalGradient(ctx, x0, x1, stops) {
+  if (stops.length === 0)
+    return "#FFFFFF";
+  if (stops.length === 1)
+    return stops[0];
+  const grad = ctx.createLinearGradient(x0, 0, Math.max(x0 + 1, x1), 0);
+  const denom = Math.max(1, stops.length - 1);
+  for (let i = 0; i < stops.length; i++) {
+    grad.addColorStop(i / denom, stops[i]);
+  }
+  return grad;
+}
+function drawAccentIcon(ctx, kind, cx, cy, size, color) {
+  const s = size * 0.5;
+  ctx.save();
+  ctx.translate(cx, cy);
+  switch (kind) {
+    case "bolt": {
+      ctx.beginPath();
+      ctx.moveTo(s * 0.14, -s * 0.96);
+      ctx.lineTo(-s * 0.68, s * 0.08);
+      ctx.lineTo(-s * 0.06, s * 0.08);
+      ctx.lineTo(-s * 0.18, s * 0.96);
+      ctx.lineTo(s * 0.68, -s * 0.1);
+      ctx.lineTo(s * 0.06, -s * 0.1);
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+      break;
+    }
+    case "spark": {
+      const outer = s * 0.96;
+      const inner = s * 0.24;
+      ctx.beginPath();
+      ctx.moveTo(0, -outer);
+      ctx.quadraticCurveTo(inner * 0.5, -inner * 0.5, outer, 0);
+      ctx.quadraticCurveTo(inner * 0.5, inner * 0.5, 0, outer);
+      ctx.quadraticCurveTo(-inner * 0.5, inner * 0.5, -outer, 0);
+      ctx.quadraticCurveTo(-inner * 0.5, -inner * 0.5, 0, -outer);
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+      break;
+    }
+    case "arrow": {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(2.5, size * 0.13);
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.72, 0);
+      ctx.lineTo(s * 0.66, 0);
+      ctx.moveTo(s * 0.12, -s * 0.54);
+      ctx.lineTo(s * 0.68, 0);
+      ctx.lineTo(s * 0.12, s * 0.54);
+      ctx.stroke();
+      break;
+    }
+    case "check": {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(2.5, size * 0.14);
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.66, s * 0.04);
+      ctx.lineTo(-s * 0.16, s * 0.54);
+      ctx.lineTo(s * 0.7, -s * 0.52);
+      ctx.stroke();
+      break;
+    }
+  }
+  ctx.restore();
+}
+
+// dist/blocks/liquidGlass3d.js
+var LIQUID_GLASS_MATERIAL_INDEX = {
+  liquidGlass: 0,
+  frostedCrystal: 1,
+  obsidianGlass: 2,
+  titaniumGlass: 3
+};
+var LIQUID_GLASS_UNIFORM_FLOATS = 72;
+var LIQUID_GLASS_UNIFORM_BYTES = LIQUID_GLASS_UNIFORM_FLOATS * 4;
+function defaultTintForMaterial(material) {
+  switch (material) {
+    case "frostedCrystal":
+      return "#FFFFFF";
+    case "obsidianGlass":
+      return "#18181F";
+    case "titaniumGlass":
+      return "#E5E7EB";
+    case "liquidGlass":
+    default:
+      return "#EEF6FF";
+  }
+}
+function defaultThemeForMaterial(material) {
+  return material === "titaniumGlass" ? "dark" : "light";
+}
+function hexToRgba(hex, alpha) {
+  const [r, g, b] = parseHexRgb01(hex);
+  return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${clamp(alpha, 0, 1).toFixed(3)})`;
+}
+var LIQUID_GLASS_3D_WGSL = (
+  /* wgsl */
+  `
+struct LiquidGlassUniforms {
+  invVP: mat4x4<f32>,
+  invModel: mat4x4<f32>,
+  model: mat4x4<f32>,
+  // (camX, camY, camZ, timeSec)
+  camPosTime: vec4<f32>,
+  // (halfW, halfH, halfD, cornerRadius)
+  boxDims: vec4<f32>,
+  // (bevel, ior, dispersion, frost)
+  optics0: vec4<f32>,
+  // (refractionStrength, opacity, emissiveGain, materialIndex)
+  optics1: vec4<f32>,
+  // (tintLinR, tintLinG, tintLinB, frameIndex)
+  tintRgba: vec4<f32>,
+  // (accentLinR, accentLinG, accentLinB, viewportAspect)
+  accentRgba: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var refractTex: texture_2d<f32>;
+@group(0) @binding(2) var labelTex: texture_2d<f32>;
+@group(0) @binding(3) var<uniform> u: LiquidGlassUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_glass(@builtin(vertex_index) vid: u32) -> VsOut {
+  var pts = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let p = pts[vid];
+  var out: VsOut;
+  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+fn ignGlass(px: vec2<f32>, frame: f32) -> f32 {
+  let p = px + vec2<f32>(frame * 5.588238, frame * 2.138923);
+  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+/**
+ * Exact C1-continuous 3D sculpted rounded hardware slab SDF with 3D Euclidean fillet
+ * and subtle convex Liquid Glass cushion dome across front/back faces.
+ */
+fn sdLiquidSlab(
+  p: vec3<f32>,
+  halfW: f32,
+  halfH: f32,
+  halfD: f32,
+  cornerR: f32,
+  bevel: f32
+) -> f32 {
+  let bev = clamp(bevel, 1.0, min(min(halfW, halfH) * 0.45, halfD * 0.92));
+  let rInner = clamp(cornerR - bev, 1.0, max(1.0, min(halfW, halfH) - bev - 1.0));
+  let innerXY = max(vec2<f32>(halfW - bev, halfH - bev) - vec2<f32>(rInner), vec2<f32>(1.0));
+  let q2 = abs(p.xy) - innerXY;
+  let d2 = length(max(q2, vec2<f32>(0.0))) + min(max(q2.x, q2.y), 0.0) - rInner;
+
+  // Subtle organic convex cushion (~4 world units) so reflections curve like sculpted glass
+  let uNorm = p.xy / max(vec2<f32>(halfW, halfH), vec2<f32>(1.0));
+  let rSq = clamp(dot(uNorm, uNorm), 0.0, 1.5);
+  let dome = (1.0 - smoothstep(0.0, 1.15, rSq)) * min(4.2, halfD * 0.14);
+
+  let dz = abs(p.z) - max(1.0, halfD - bev + dome);
+  let w2 = vec2<f32>(d2, dz);
+  return length(max(w2, vec2<f32>(0.0))) + min(max(w2.x, w2.y), 0.0) - bev;
+}
+
+fn calcSlabNormal(
+  p: vec3<f32>,
+  halfW: f32,
+  halfH: f32,
+  halfD: f32,
+  cornerR: f32,
+  bevel: f32
+) -> vec3<f32> {
+  let e = 0.6;
+  let k0 = vec3<f32>( 1.0, -1.0, -1.0);
+  let k1 = vec3<f32>(-1.0, -1.0,  1.0);
+  let k2 = vec3<f32>(-1.0,  1.0, -1.0);
+  let k3 = vec3<f32>( 1.0,  1.0,  1.0);
+  let g =
+    k0 * sdLiquidSlab(p + k0 * e, halfW, halfH, halfD, cornerR, bevel) +
+    k1 * sdLiquidSlab(p + k1 * e, halfW, halfH, halfD, cornerR, bevel) +
+    k2 * sdLiquidSlab(p + k2 * e, halfW, halfH, halfD, cornerR, bevel) +
+    k3 * sdLiquidSlab(p + k3 * e, halfW, halfH, halfD, cornerR, bevel);
+  return g / max(length(g), 1e-6);
+}
+
+fn studioEnvReflection(R: vec3<f32>, accent: vec3<f32>) -> vec3<f32> {
+  // Overhead architectural studio softbox
+  let topStrip = smoothstep(0.32, 0.86, R.y) * (1.0 - smoothstep(0.45, 0.95, abs(R.x)));
+  // Crisp side rim softboxes
+  let sideStrip = smoothstep(0.48, 0.92, abs(R.x)) * (1.0 - smoothstep(0.55, 0.95, abs(R.y)));
+  // Warm lower floor/accent bounce
+  let floorBounce = smoothstep(-0.85, -0.25, R.y) * (1.0 - smoothstep(0.0, 0.35, R.y));
+  let skyGrad = mix(vec3<f32>(0.06, 0.07, 0.10), vec3<f32>(0.24, 0.28, 0.35), clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
+  return skyGrad
+    + vec3<f32>(1.15, 1.12, 1.08) * topStrip * 0.72
+    + vec3<f32>(0.78, 0.92, 1.14) * sideStrip * 0.52
+    + mix(vec3<f32>(0.22, 0.24, 0.28), accent, 0.42) * floorBounce * 0.28;
+}
+
+@fragment
+fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
+  let halfW = max(2.0, u.boxDims.x);
+  let halfH = max(2.0, u.boxDims.y);
+  let halfD = max(2.0, u.boxDims.z);
+  let cornerR = u.boxDims.w;
+  let bevel = u.optics0.x;
+  let ior = u.optics0.y;
+  let dispersion = u.optics0.z;
+  let frost = u.optics0.w;
+  let refrStrength = u.optics1.x;
+  let nodeOpacity = u.optics1.y;
+  let emissiveGain = u.optics1.z;
+  let matIdx = u.optics1.w;
+  let tintCol = u.tintRgba.rgb;
+  let frameIndex = u.tintRgba.w;
+  let accentCol = u.accentRgba.rgb;
+  let aspect = max(u.accentRgba.w, 0.5);
+
+  if (nodeOpacity <= 1e-4) {
+    discard;
+  }
+
+  // Unproject screen pixel into world-space camera ray
+  let ndc = vec2<f32>(inp.uv.x * 2.0 - 1.0, 1.0 - inp.uv.y * 2.0);
+  let nearW = u.invVP * vec4<f32>(ndc, 0.0, 1.0);
+  let farW = u.invVP * vec4<f32>(ndc, 1.0, 1.0);
+  let nearSign = select(1.0, -1.0, nearW.w < 0.0);
+  let farSign = select(1.0, -1.0, farW.w < 0.0);
+  let pNear = nearW.xyz / (max(abs(nearW.w), 1e-6) * nearSign);
+  let pFar = farW.xyz / (max(abs(farW.w), 1e-6) * farSign);
+  let roWorld = pNear;
+  let rayDelta = pFar - pNear;
+  let rdWorld = rayDelta / max(length(rayDelta), 1e-6);
+
+  // Transform world ray into slab-local 3D coordinates
+  let ro = (u.invModel * vec4<f32>(roWorld, 1.0)).xyz;
+  let rdRaw = (u.invModel * vec4<f32>(rdWorld, 0.0)).xyz;
+  let rd = rdRaw / max(length(rdRaw), 1e-6);
+
+  // Fast exact ray-AABB rejection against padded slab bounds
+  let aabbHalf = vec3<f32>(halfW + 6.0, halfH + 6.0, halfD + 10.0);
+  let rdSafe = vec3<f32>(
+    select(rd.x, 1e-6, abs(rd.x) < 1e-6),
+    select(rd.y, 1e-6, abs(rd.y) < 1e-6),
+    select(rd.z, 1e-6, abs(rd.z) < 1e-6)
+  );
+  let invRd = vec3<f32>(1.0) / rdSafe;
+  let t0 = (-aabbHalf - ro) * invRd;
+  let t1 = ( aabbHalf - ro) * invRd;
+  let tMinV = min(t0, t1);
+  let tMaxV = max(t0, t1);
+  let tEnter = max(max(tMinV.x, tMinV.y), tMinV.z);
+  let tExit = min(min(tMaxV.x, tMaxV.y), tMaxV.z);
+
+  if (tExit < 0.0 || tEnter > tExit) {
+    discard;
+  }
+
+  // Analytical sphere trace (max 40 steps, hit threshold 0.15 world units)
+  var t = max(0.0, tEnter);
+  var hit = false;
+  var minDist = 1e6;
+  var tClosest = t;
+
+  for (var i: i32 = 0; i < 40; i = i + 1) {
+    if (t > tExit) {
+      break;
+    }
+    let p = ro + rd * t;
+    let d = sdLiquidSlab(p, halfW, halfH, halfD, cornerR, bevel);
+    if (d < minDist) {
+      minDist = d;
+      tClosest = t;
+    }
+    if (d < 0.15) {
+      hit = true;
+      break;
+    }
+    t = t + d * 0.92;
+  }
+
+  if (!hit && minDist > 1.35) {
+    discard;
+  }
+
+  let edgeAA = select(1.0 - smoothstep(0.0, 1.35, minDist), 1.0, hit);
+  if (edgeAA <= 1e-4) {
+    discard;
+  }
+
+  let pLocal = ro + rd * select(tClosest, t, hit);
+  let nLocal = calcSlabNormal(pLocal, halfW, halfH, halfD, cornerR, bevel);
+
+  // Transform local normal to world space via inverse-transpose of model matrix
+  let nWorldRaw = vec3<f32>(
+    dot(u.invModel[0].xyz, nLocal),
+    dot(u.invModel[1].xyz, nLocal),
+    dot(u.invModel[2].xyz, nLocal)
+  );
+  let N = nWorldRaw / max(length(nWorldRaw), 1e-6);
+  let V = -rdWorld;
+  let ndv = clamp(dot(N, V), 0.0, 1.0);
+  let fresnel = pow(max(1.0 - ndv, 0.0), 3.8);
+  let fresnelSoft = pow(max(1.0 - ndv, 0.0), 2.1);
+
+  // Curved 3D bevel perimeter and thick side-wall masks (monotonic smoothstep)
+  let bevelMask = 1.0 - smoothstep(0.25, 0.96, abs(nLocal.z));
+  let sideWallMask = 1.0 - smoothstep(0.05, 0.35, abs(nLocal.z));
+
+  // Real-time Snell's law screen-space refraction with bevel magnification & RGB prism dispersion
+  let baseShift = vec2<f32>(-N.x, N.y) * (ior - 1.0) * refrStrength * (0.045 + bevelMask * 0.125);
+  let disp = dispersion * (0.35 + bevelMask * 1.25);
+  let uvMin = vec2<f32>(0.002);
+  let uvMax = vec2<f32>(0.998);
+  let uvR = clamp(inp.uv + baseShift * (1.0 - disp * 0.42), uvMin, uvMax);
+  let uvG = clamp(inp.uv + baseShift, uvMin, uvMax);
+  let uvB = clamp(inp.uv + baseShift * (1.0 + disp * 0.42), uvMin, uvMax);
+
+  // Frosted glass center blur (12-tap Vogel circular disk); thick curved bevels stay crystal-clear
+  let frostBlur = frost * (1.0 - bevelMask * 0.72);
+  var refrCol = vec3<f32>(0.0);
+  if (frostBlur > 0.005) {
+    let n = ignGlass(inp.pos.xy, frameIndex);
+    let baseAngle = n * 6.2831853;
+    let radUv = vec2<f32>(frostBlur * 0.020 / aspect, frostBlur * 0.020);
+    var acc = vec3<f32>(0.0);
+    for (var k: i32 = 0; k < 12; k = k + 1) {
+      let fk = f32(k);
+      let r = sqrt((fk + 0.5) / 12.0);
+      let theta = fk * 2.3999632 + baseAngle;
+      let off = vec2<f32>(cos(theta), sin(theta)) * r * radUv;
+      let sr = textureSampleLevel(refractTex, samp, clamp(uvR + off, uvMin, uvMax), 0.0).r;
+      let sg = textureSampleLevel(refractTex, samp, clamp(uvG + off, uvMin, uvMax), 0.0).g;
+      let sb = textureSampleLevel(refractTex, samp, clamp(uvB + off, uvMin, uvMax), 0.0).b;
+      acc = acc + vec3<f32>(sr, sg, sb);
+    }
+    refrCol = acc / 12.0;
+  } else {
+    let sr = textureSampleLevel(refractTex, samp, uvR, 0.0).r;
+    let sg = textureSampleLevel(refractTex, samp, uvG, 0.0).g;
+    let sb = textureSampleLevel(refractTex, samp, uvB, 0.0).b;
+    refrCol = vec3<f32>(sr, sg, sb);
+  }
+
+  // Beer-Lambert optical glass body tint & material presets
+  let envR = reflect(-V, N);
+  let envCol = studioEnvReflection(envR, accentCol);
+  var bodyCol = mix(refrCol, refrCol * tintCol, 0.22 + bevelMask * 0.35);
+
+  if (matIdx >= 0.5 && matIdx < 1.5) {
+    // frostedCrystal: luminous frosted milky crystal core with crystal-clear beveled edges
+    let scatter = tintCol * (0.10 + frostBlur * 0.22) * (1.0 - bevelMask * 0.65);
+    bodyCol = mix(refrCol, refrCol * tintCol * 0.94 + scatter, 0.32 + (1.0 - bevelMask) * 0.22);
+  } else if (matIdx >= 1.5 && matIdx < 2.5) {
+    // obsidianGlass: deep dark smoked glass with anodized metallic reflection & bright edges
+    let smoked = refrCol * 0.30 * mix(vec3<f32>(1.0), tintCol, 0.45) + tintCol * 0.14;
+    let metalMix = 0.56 * (1.0 - bevelMask * 0.35);
+    bodyCol = mix(smoked, envCol * (tintCol * 0.75 + vec3<f32>(0.18)), metalMix);
+  } else if (matIdx >= 2.5) {
+    // titaniumGlass: brushed silver anodized titanium core + liquid crystal chamfered edges
+    let brush = 0.96 + 0.04 * sin(pLocal.y * 0.75 + pLocal.x * 0.04);
+    let metalBase = (tintCol * 0.46 + envCol * 0.58) * brush;
+    let glassEdge = mix(refrCol * tintCol, envCol * 1.15, 0.45);
+    bodyCol = mix(metalBase, glassEdge, bevelMask * 0.62);
+  }
+
+  // Internal glass wall bounce & caustic rim sheen along thick 3D bevels/sides
+  let internalBounce = smoothstep(0.12, 0.88, bevelMask);
+  let zBand = 1.0 - smoothstep(0.0, 0.75, abs(pLocal.z) / max(halfD, 1.0));
+  let sideCaustic = sideWallMask * (0.26 + 0.34 * zBand);
+  let phase = (1.0 - ndv) * 4.4 + N.x * 0.75 + N.y * 0.55 + u.camPosTime.w * 0.35;
+  let irid = vec3<f32>(
+    0.5 + 0.5 * cos(phase),
+    0.5 + 0.5 * cos(phase + 2.094395),
+    0.5 + 0.5 * cos(phase + 4.18879)
+  );
+  let rimTint = mix(vec3<f32>(1.0), irid, clamp(dispersion * 0.45, 0.0, 0.45));
+  bodyCol = bodyCol + (envCol * 0.42 + tintCol * 0.18) * (internalBounce * 0.48 + sideCaustic * 0.55);
+
+  // Floating etched front-face artwork suspended slightly recessed inside the liquid glass
+  if (nLocal.z > 0.15) {
+    let pInner = pLocal - rd * 10.0;
+    let lu = pInner.x / (2.0 * halfW) + 0.5;
+    let lv = 0.5 - pInner.y / (2.0 * halfH);
+    if (lu >= 0.0 && lu <= 1.0 && lv >= 0.0 && lv <= 1.0) {
+      let lbl = textureSampleLevel(labelTex, samp, vec2<f32>(lu, lv), 0.0);
+      let frontMask = smoothstep(0.15, 0.55, nLocal.z);
+      let lblA = clamp(lbl.a * frontMask, 0.0, 1.0);
+      bodyCol = bodyCol * (1.0 - lblA * 0.90) + lbl.rgb * frontMask;
+    }
+  }
+
+  // Studio 3-point PBR lighting (key overhead-left, cool right rim, accent bottom-left bounce)
+  let L1 = normalize(vec3<f32>(-0.45, 0.72, 0.55));
+  let L2 = normalize(vec3<f32>( 0.75, 0.25, 0.45));
+  let L3 = normalize(vec3<f32>(-0.50, -0.65, 0.40));
+  let H1 = normalize(L1 + V);
+  let H2 = normalize(L2 + V);
+  let H3 = normalize(L3 + V);
+
+  let specSharp1 = pow(max(dot(N, H1), 0.0), 140.0);
+  let specSharp2 = pow(max(dot(N, H2), 0.0), 110.0);
+  let specSharp3 = pow(max(dot(N, H3), 0.0), 72.0);
+  let specBroad1 = pow(max(dot(N, H1), 0.0), 22.0);
+  let specBroad2 = pow(max(dot(N, H2), 0.0), 20.0);
+
+  let clearCoat =
+    vec3<f32>(1.08, 1.03, 0.96) * (specSharp1 * (0.42 + bevelMask * 1.45) + specBroad1 * (0.035 + bevelMask * 0.22)) +
+    vec3<f32>(0.78, 0.92, 1.14) * (specSharp2 * (0.38 + bevelMask * 1.15) + specBroad2 * (0.025 + bevelMask * 0.18)) +
+    mix(vec3<f32>(1.0), accentCol, 0.65) * (specSharp3 * (0.35 + bevelMask * 0.65) + max(dot(N, L3), 0.0) * bevelMask * 0.30);
+
+  // Physical Schlick Fresnel studio glaze: crystal-clear flat center, blazing luminous 3D glass rims
+  let f0 = select(0.04, 0.16, matIdx >= 1.5);
+  let schlick = f0 + (1.0 - f0) * fresnel;
+  let fresnelGlaze =
+    envCol * (schlick * (0.42 + bevelMask * 0.68)) +
+    rimTint * (0.64 * fresnel + 0.30 * fresnelSoft * bevelMask);
+
+  let finalCol = bodyCol + clearCoat + fresnelGlaze;
+  let finalAlpha = clamp(edgeAA * nodeOpacity, 0.0, 1.0);
+  if (finalAlpha <= 1e-4) {
+    discard;
+  }
+
+  return vec4<f32>(finalCol * finalAlpha * emissiveGain, finalAlpha);
+}
+`
+);
+var LiquidGlass3D = class extends Node3D {
+  type = "liquidGlass3d";
+  material;
+  cornerRadius;
+  bevel;
+  refractionStrength;
+  tint;
+  accent;
+  kicker;
+  title;
+  subtitle;
+  pills;
+  backFace;
+  theme;
+  depth;
+  ior;
+  frost;
+  dispersion;
+  faceIndex;
+  constructor(opts = {}) {
+    const material = opts.material ?? "liquidGlass";
+    super({
+      ...opts,
+      width: opts.width ?? 540,
+      height: opts.height ?? 540,
+      castShadow: opts.castShadow ?? true,
+      dpr: opts.dpr ?? 2
+    });
+    this.material = material;
+    this.cornerRadius = Math.max(0, opts.cornerRadius ?? 92);
+    this.bevel = Math.max(1, opts.bevel ?? 24);
+    this.refractionStrength = clamp(opts.refractionStrength ?? 1.15, 0, 2);
+    this.tint = opts.tint ?? defaultTintForMaterial(material);
+    this.accent = opts.accent ?? "#F97316";
+    this.kicker = opts.kicker;
+    this.title = opts.title;
+    this.subtitle = opts.subtitle;
+    this.pills = opts.pills;
+    this.backFace = opts.backFace;
+    this.theme = opts.theme ?? defaultThemeForMaterial(material);
+    this.depth = new Prop(clamp(opts.depth ?? 88, 4, 400), "number");
+    this.ior = new Prop(clamp(opts.ior ?? 1.52, 1.05, 2.2), "number");
+    this.frost = new Prop(clamp(opts.frost ?? 0.22, 0, 1), "number");
+    this.dispersion = new Prop(clamp(opts.dispersion ?? 0.45, 0, 1), "number");
+    this.faceIndex = new Prop(0, "discrete");
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [...super.getProps(), this.depth, this.ior, this.frost, this.dispersion, this.faceIndex];
+  }
+  /**
+   * Physically reshapes and spins this exact 3D Liquid Glass monolith into a new silhouette
+   * and etched face (swapping face content invisibly at the edge-on spin midpoint — zero dissolve).
+   */
+  flipTo(target, opts = {}) {
+    const duration = Math.max(0.25, opts.duration ?? 1.1);
+    const ease = opts.ease ?? "easeInOutCubic";
+    const delay = opts.delay;
+    if (target.title !== void 0 || target.kicker !== void 0 || target.subtitle !== void 0 || target.pills !== void 0) {
+      this.backFace = {
+        kicker: target.kicker,
+        title: target.title,
+        subtitle: target.subtitle,
+        pills: target.pills,
+        accent: target.accent ?? this.accent,
+        layout: target.layout ?? "card"
+      };
+    }
+    const turns = target.turns ?? 1;
+    const endRotY = (target.rotY ?? 0) + turns * 360;
+    const swapAt = duration * 0.36;
+    const tween = { duration, ease, delay };
+    const actions = [
+      this.rotY.to(endRotY, tween),
+      this.rotX.to(target.rotX ?? 0, tween),
+      createChainAction([
+        ...delay && delay > 0 ? [createWaitAction(delay)] : [],
+        createWaitAction(swapAt),
+        this.faceIndex.to(1, { duration: 0 })
+      ])
+    ];
+    if (target.width !== void 0)
+      actions.push(this.width.to(target.width, tween));
+    if (target.height !== void 0)
+      actions.push(this.height.to(target.height, tween));
+    if (target.depth !== void 0)
+      actions.push(this.depth.to(target.depth, tween));
+    if (target.x !== void 0)
+      actions.push(this.x.to(target.x, tween));
+    if (target.y !== void 0)
+      actions.push(this.y.to(target.y, tween));
+    if (target.z !== void 0)
+      actions.push(this.z.to(target.z, tween));
+    return createAllAction(actions);
+  }
+  /** Crisp 3D spring reveal into the slab's initial pose. */
+  reveal(opts = {}) {
+    const fromZ = opts.fromZ ?? -120;
+    const fromRotY = opts.fromRotY ?? -22;
+    const fromRotX = opts.fromRotX ?? 10;
+    const fromScale = opts.fromScale ?? 0.84;
+    const delay = opts.delay;
+    const tween = {
+      duration: opts.duration,
+      ease: opts.ease ?? spring.snappy,
+      delay
+    };
+    const fadeDur = opts.duration !== void 0 ? Math.min(0.28, opts.duration * 0.52) : 0.24;
+    return createAllAction([
+      this.opacity.fromTo(0, 1, { duration: fadeDur, ease: "easeOutCubic", delay }),
+      this.scale.fromTo(fromScale, 1, tween),
+      this.rotY.fromTo(fromRotY, this.rotY.initial, tween),
+      this.rotX.fromTo(fromRotX, this.rotX.initial, tween),
+      this.z.fromTo(fromZ, this.z.initial, tween)
+    ]);
+  }
+  getDirtyHash(t) {
+    const w = Math.round(this.width.at(t));
+    const h = Math.round(this.height.at(t));
+    const fIdx = Math.round(this.faceIndex.at(t));
+    const face = fIdx >= 1 && this.backFace ? this.backFace : null;
+    const sig = [
+      this.material,
+      this.theme,
+      String(fIdx),
+      String(this.cornerRadius),
+      String(this.bevel),
+      face?.accent ?? this.accent,
+      face?.kicker ?? this.kicker ?? "",
+      face?.title ?? this.title ?? "",
+      face?.subtitle ?? this.subtitle ?? "",
+      (face?.pills ?? this.pills ?? []).join("|")
+    ].join("::");
+    return `lglass:${w}x${h}:${fnv1a32(sig)}`;
+  }
+  /**
+   * Renders ONLY the crisp etched front-face artwork on a 100% transparent background.
+   * Used as `labelTex` inside the WebGPU raymarched glass shader, for `morphTo()` particle
+   * importance sampling, and as the etched foreground in Canvas 2D fallback.
+   */
+  renderSurface(ctx, w, h, t) {
+    ctx.clearRect(0, 0, w, h);
+    const isLightInk = this.theme === "light";
+    const minDim = Math.min(w, h);
+    const fIdx = Math.round(this.faceIndex.at(t));
+    const face = fIdx >= 1 && this.backFace ? this.backFace : null;
+    const layout = face?.layout ?? (this.pills && this.pills.length > 0 ? "card" : "die");
+    const accent = face?.accent ?? this.accent;
+    const kicker = face ? face.kicker : this.kicker;
+    const title = face ? face.title : this.title;
+    const subtitle = face ? face.subtitle : this.subtitle;
+    const pills = face ? face.pills : this.pills;
+    const effCornerR = Math.min(this.cornerRadius, minDim * 0.17);
+    const inset = Math.round(Math.max(this.bevel * 1.15, minDim * 0.068));
+    const innerR = Math.max(12, effCornerR - inset * 0.55);
+    ctx.save();
+    traceRoundedRect(ctx, inset, inset, w - inset * 2, h - inset * 2, innerR);
+    const frameGrad = ctx.createLinearGradient(inset, inset, w - inset, h - inset);
+    if (isLightInk) {
+      frameGrad.addColorStop(0, "rgba(255,255,255,0.34)");
+      frameGrad.addColorStop(0.5, "rgba(255,255,255,0.16)");
+      frameGrad.addColorStop(1, "rgba(255,255,255,0.26)");
+    } else {
+      frameGrad.addColorStop(0, "rgba(18,18,24,0.30)");
+      frameGrad.addColorStop(0.5, "rgba(18,18,24,0.14)");
+      frameGrad.addColorStop(1, "rgba(18,18,24,0.22)");
+    }
+    ctx.strokeStyle = frameGrad;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    if (layout === "card") {
+      const pad = Math.round(Math.max(inset + 34, minDim * 0.14));
+      const contentW = w - pad * 2;
+      ctx.textBaseline = "top";
+      let cursorY = pad;
+      if (kicker) {
+        const kSize = 19;
+        ctx.font = `700 ${kSize}px ${TEXT_FONT_STACK}`;
+        ctx.fillStyle = accent;
+        drawTrackedText(ctx, kicker.toUpperCase(), pad, cursorY, kSize, kSize * 0.15, "left");
+        cursorY += kSize + 18;
+      }
+      if (title) {
+        let titleFs = Math.min(84, Math.round(h * 0.21));
+        ctx.font = `800 ${titleFs}px ${DISPLAY_FONT_STACK}`;
+        const measured = measureTrackedTextWidth(ctx, title, titleFs, -titleFs * 0.04);
+        if (measured > contentW && measured > 0) {
+          titleFs = Math.max(28, Math.floor(titleFs * (contentW / measured)));
+          ctx.font = `800 ${titleFs}px ${DISPLAY_FONT_STACK}`;
+        }
+        ctx.fillStyle = isLightInk ? "rgba(255,255,255,0.97)" : "rgba(15,15,20,0.94)";
+        drawTrackedText(ctx, title, pad, cursorY, titleFs, -titleFs * 0.04, "left");
+        cursorY += titleFs + 16;
+      }
+      if (subtitle) {
+        const subFs = 26;
+        ctx.font = `500 ${subFs}px ${TEXT_FONT_STACK}`;
+        ctx.fillStyle = isLightInk ? "rgba(244,244,245,0.82)" : "rgba(24,24,30,0.75)";
+        ctx.textAlign = "left";
+        ctx.fillText(subtitle, pad, cursorY, contentW);
+      }
+      if (pills && pills.length > 0) {
+        const pillFs = 18;
+        const pillH = 42;
+        const pillPadX = 20;
+        const pillGap = 12;
+        const pillY = h - pad - pillH;
+        let px = pad;
+        ctx.font = `600 ${pillFs}px ${TEXT_FONT_STACK}`;
+        ctx.textBaseline = "middle";
+        for (const label of pills) {
+          const textW = safeMeasureWidth(ctx, label, pillFs);
+          const pillW = textW + pillPadX * 2;
+          if (px + pillW > w - pad + 4)
+            break;
+          traceRoundedRect(ctx, px, pillY, pillW, pillH, pillH * 0.5);
+          ctx.fillStyle = isLightInk ? "rgba(255,255,255,0.12)" : "rgba(18,18,24,0.08)";
+          ctx.fill();
+          ctx.strokeStyle = isLightInk ? "rgba(255,255,255,0.26)" : "rgba(18,18,24,0.16)";
+          ctx.lineWidth = 1.25;
+          ctx.stroke();
+          ctx.fillStyle = isLightInk ? "#FFFFFF" : "#18181B";
+          ctx.textAlign = "center";
+          ctx.fillText(label, px + pillW * 0.5, pillY + pillH * 0.5 + 0.5);
+          px += pillW + pillGap;
+        }
+      }
+      ctx.restore();
+      return;
+    }
+    const dotOffset = inset + Math.round(minDim * 0.044);
+    const dotColor = isLightInk ? "rgba(255,255,255,0.34)" : "rgba(18,18,24,0.30)";
+    const corners = [
+      [dotOffset, dotOffset],
+      [w - dotOffset, dotOffset],
+      [dotOffset, h - dotOffset],
+      [w - dotOffset, h - dotOffset]
+    ];
+    for (const [dx, dy] of corners) {
+      ctx.beginPath();
+      ctx.arc(dx, dy, 2.6, 0, Math.PI * 2);
+      ctx.fillStyle = dotColor;
+      ctx.fill();
+    }
+    const hasCopy = Boolean(kicker || title || subtitle);
+    const emblemSize = minDim * (hasCopy ? 0.145 : 0.22);
+    const emblemCx = w * 0.5;
+    const emblemCy = hasCopy ? h * 0.275 : h * 0.48;
+    const glowR = emblemSize * 0.72;
+    const glow = ctx.createRadialGradient(emblemCx, emblemCy, emblemSize * 0.08, emblemCx, emblemCy, glowR);
+    glow.addColorStop(0, hexToRgba(accent, 0.42));
+    glow.addColorStop(0.55, hexToRgba(accent, 0.14));
+    glow.addColorStop(1, hexToRgba(accent, 0));
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(emblemCx, emblemCy, glowR, 0, Math.PI * 2);
+    ctx.fill();
+    traceRoundedRect(ctx, emblemCx - emblemSize * 0.5, emblemCy - emblemSize * 0.5, emblemSize, emblemSize, emblemSize * 0.24);
+    ctx.strokeStyle = isLightInk ? "rgba(255,255,255,0.58)" : "rgba(18,18,24,0.52)";
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+    const midSize = emblemSize * 0.72;
+    traceRoundedRect(ctx, emblemCx - midSize * 0.5, emblemCy - midSize * 0.5, midSize, midSize, midSize * 0.22);
+    ctx.strokeStyle = isLightInk ? "rgba(255,255,255,0.22)" : "rgba(18,18,24,0.20)";
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    const pinLen = Math.max(8, emblemSize * 0.13);
+    ctx.strokeStyle = isLightInk ? "rgba(255,255,255,0.40)" : "rgba(18,18,24,0.36)";
+    ctx.lineWidth = 1.8;
+    ctx.lineCap = "round";
+    for (let i = -1; i <= 1; i++) {
+      const offset = i * emblemSize * 0.24;
+      ctx.beginPath();
+      ctx.moveTo(emblemCx + offset, emblemCy - emblemSize * 0.5);
+      ctx.lineTo(emblemCx + offset, emblemCy - emblemSize * 0.5 - pinLen);
+      ctx.moveTo(emblemCx + offset, emblemCy + emblemSize * 0.5);
+      ctx.lineTo(emblemCx + offset, emblemCy + emblemSize * 0.5 + pinLen);
+      ctx.moveTo(emblemCx - emblemSize * 0.5, emblemCy + offset);
+      ctx.lineTo(emblemCx - emblemSize * 0.5 - pinLen, emblemCy + offset);
+      ctx.moveTo(emblemCx + emblemSize * 0.5, emblemCy + offset);
+      ctx.lineTo(emblemCx + emblemSize * 0.5 + pinLen, emblemCy + offset);
+      ctx.stroke();
+    }
+    const coreSize = emblemSize * 0.44;
+    traceRoundedRect(ctx, emblemCx - coreSize * 0.5, emblemCy - coreSize * 0.5, coreSize, coreSize, coreSize * 0.25);
+    ctx.fillStyle = accent;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(emblemCx - coreSize * 0.16, emblemCy - coreSize * 0.16, coreSize * 0.11, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255,255,255,0.65)";
+    ctx.fill();
+    ctx.textBaseline = "middle";
+    if (kicker) {
+      const kSize = Math.max(14, Math.round(minDim * 0.034));
+      ctx.font = `700 ${kSize}px ${TEXT_FONT_STACK}`;
+      ctx.fillStyle = accent;
+      drawTrackedText(ctx, kicker.toUpperCase(), w * 0.5, h * 0.435, kSize, kSize * 0.2, "center");
+    }
+    if (title) {
+      let titleFs = Math.min(88, Math.round(w * 0.168));
+      ctx.font = `800 ${titleFs}px ${DISPLAY_FONT_STACK}`;
+      const maxTitleW = w * 0.78;
+      const measured = measureTrackedTextWidth(ctx, title, titleFs, -titleFs * 0.04);
+      if (measured > maxTitleW && measured > 0) {
+        titleFs = Math.max(28, Math.floor(titleFs * (maxTitleW / measured)));
+        ctx.font = `800 ${titleFs}px ${DISPLAY_FONT_STACK}`;
+      }
+      ctx.fillStyle = isLightInk ? "rgba(255,255,255,0.96)" : "rgba(15,15,20,0.94)";
+      drawTrackedText(ctx, title, w * 0.5, h * 0.57, titleFs, -titleFs * 0.04, "center");
+    }
+    if (subtitle) {
+      const subFs = Math.max(16, Math.round(minDim * 0.042));
+      ctx.font = `600 ${subFs}px ${TEXT_FONT_STACK}`;
+      ctx.fillStyle = isLightInk ? "rgba(255,255,255,0.74)" : "rgba(24,24,30,0.74)";
+      drawTrackedText(ctx, subtitle, w * 0.5, h * 0.715, subFs, 0.2, "center");
+    }
+    const stripW = w * 0.3;
+    const stripH = 4.5;
+    const stripX = (w - stripW) * 0.5;
+    const stripY = h - inset - Math.round(minDim * 0.052);
+    const barGlow = ctx.createLinearGradient(stripX, stripY, stripX + stripW, stripY);
+    barGlow.addColorStop(0, hexToRgba(accent, 0));
+    barGlow.addColorStop(0.2, hexToRgba(accent, 0.35));
+    barGlow.addColorStop(0.5, hexToRgba(accent, 0.5));
+    barGlow.addColorStop(0.8, hexToRgba(accent, 0.35));
+    barGlow.addColorStop(1, hexToRgba(accent, 0));
+    traceRoundedRect(ctx, stripX - 10, stripY - 4, stripW + 20, stripH + 8, 6);
+    ctx.fillStyle = barGlow;
+    ctx.fill();
+    traceRoundedRect(ctx, stripX, stripY, stripW, stripH, stripH * 0.5);
+    ctx.fillStyle = accent;
+    ctx.fill();
+    ctx.restore();
+  }
+};
+function packLiquidGlassUniforms(params) {
+  const { node, invVP, invModel, model, cameraPos, time } = params;
+  const useLive = params.useLive === true;
+  const evalNum = (p) => useLive ? p.value : p.at(time);
+  const w = Math.max(2, params.width ?? evalNum(node.width));
+  const h = Math.max(2, params.height ?? evalNum(node.height));
+  const halfW = w * 0.5;
+  const halfH = h * 0.5;
+  const depthVal = clamp(evalNum(node.depth), 4, 400);
+  const halfD = depthVal * 0.5;
+  const bevel = clamp(node.bevel, 1, Math.min(halfW * 0.45, halfH * 0.45, halfD * 0.92));
+  const effCornerR = Math.min(node.cornerRadius, Math.min(w, h) * 0.17);
+  const cornerRadius = clamp(effCornerR, bevel + 1, Math.max(bevel + 1, Math.min(halfW, halfH) - 1));
+  const ior = clamp(evalNum(node.ior), 1.05, 2.2);
+  const dispersion = clamp(evalNum(node.dispersion), 0, 1);
+  const frost = clamp(evalNum(node.frost), 0, 1);
+  const refractionStrength = clamp(node.refractionStrength, 0, 2);
+  const opacity = clamp(params.opacity ?? evalNum(node.opacity), 0, 1);
+  const emissiveGain = Math.max(0.1, params.emissiveGain ?? 1 + Math.max(0, evalNum(node.emissive)) + Math.max(0, evalNum(node.bloomBoost)) * 0.85);
+  const matIdx = LIQUID_GLASS_MATERIAL_INDEX[node.material] ?? 0;
+  const [tr, tg, tb] = parseHexRgb01(node.tint);
+  const [ar, ag, ab] = parseHexRgb01(node.accent);
+  const out = new Float32Array(LIQUID_GLASS_UNIFORM_FLOATS);
+  out.set(invVP, 0);
+  out.set(invModel, 16);
+  out.set(model, 32);
+  out[48] = Number.isFinite(cameraPos[0]) ? cameraPos[0] : 0;
+  out[49] = Number.isFinite(cameraPos[1]) ? cameraPos[1] : 0;
+  out[50] = Number.isFinite(cameraPos[2]) ? cameraPos[2] : 1e3;
+  out[51] = Number.isFinite(time) ? time : 0;
+  out[52] = halfW;
+  out[53] = halfH;
+  out[54] = halfD;
+  out[55] = cornerRadius;
+  out[56] = bevel;
+  out[57] = ior;
+  out[58] = dispersion;
+  out[59] = frost;
+  out[60] = refractionStrength;
+  out[61] = opacity;
+  out[62] = emissiveGain;
+  out[63] = matIdx;
+  out[64] = srgbChannelToLinear(tr);
+  out[65] = srgbChannelToLinear(tg);
+  out[66] = srgbChannelToLinear(tb);
+  out[67] = params.frameIndex ?? 0;
+  out[68] = srgbChannelToLinear(ar);
+  out[69] = srgbChannelToLinear(ag);
+  out[70] = srgbChannelToLinear(ab);
+  out[71] = Math.max(0.1, Number.isFinite(params.viewportAspect ?? 16 / 9) ? params.viewportAspect ?? 16 / 9 : 16 / 9);
+  return out;
+}
+
+// dist/looks/index.js
+var looks_exports = {};
+__export(looks_exports, {
+  ASCII_COLOR_MODE_INDEX: () => ASCII_COLOR_MODE_INDEX,
+  ASCII_POST_WGSL: () => ASCII_POST_WGSL,
+  AsciiLook: () => AsciiLook,
+  DITHER_MODE_INDEX: () => DITHER_MODE_INDEX,
+  DITHER_PALETTES: () => DITHER_PALETTES,
+  DITHER_POST_WGSL: () => DITHER_POST_WGSL,
+  DitherLook: () => DitherLook,
+  HALFTONE_COLOR_MODE_INDEX: () => HALFTONE_COLOR_MODE_INDEX,
+  HALFTONE_POST_WGSL: () => HALFTONE_POST_WGSL,
+  HalftoneLook: () => HalftoneLook,
+  PIXEL_PALETTES: () => PIXEL_PALETTES,
+  PIXEL_PALETTE_PRESET_INDEX: () => PIXEL_PALETTE_PRESET_INDEX,
+  PIXEL_POST_WGSL: () => PIXEL_POST_WGSL,
+  PixelLook: () => PixelLook,
+  SPATIAL_GLASS_POST_WGSL: () => SPATIAL_GLASS_POST_WGSL,
+  SpatialGlassLook: () => SpatialGlassLook,
+  asciiLook: () => asciiLook,
+  ditherLook: () => ditherLook,
+  evalLookProp: () => evalLookProp,
+  evaluateDitherPixel: () => evaluateDitherPixel,
+  evaluateDitherThreshold: () => evaluateDitherThreshold,
+  halftoneLook: () => halftoneLook,
+  mapLuminancePalette: () => mapLuminancePalette,
+  packAsciiUniforms: () => packAsciiUniforms,
+  packDitherUniforms: () => packDitherUniforms,
+  packHalftoneUniforms: () => packHalftoneUniforms,
+  packPixelUniforms: () => packPixelUniforms,
+  packSpatialGlassUniforms: () => packSpatialGlassUniforms,
+  pixelLook: () => pixelLook,
+  resolveLookColorProp: () => resolveLookColorProp,
+  resolveLookProp: () => resolveLookProp,
+  spatialGlassLook: () => spatialGlassLook
+});
+
+// dist/looks/types.js
+function resolveLookProp(val, fallback) {
+  if (val instanceof Prop) {
+    return val;
+  }
+  return new Prop(val ?? fallback, "number");
+}
+function resolveLookColorProp(val, fallback) {
+  if (val instanceof Prop) {
+    return val;
+  }
+  return new Prop(val ?? fallback, "color");
+}
+function evalLookProp(prop, t) {
+  return prop.isLive ? prop.value : prop.at(t);
+}
+
 // dist/looks/spatialGlass.js
 var SpatialGlassLook = class {
   kind = "spatialGlass";
@@ -5894,7 +6956,7 @@ async function prepareSceneFonts(scene) {
   }
   return cssBlocks.join("\n");
 }
-function fnv1a32(str) {
+function fnv1a322(str) {
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) {
     h ^= str.charCodeAt(i);
@@ -5912,7 +6974,7 @@ function gpuParticleHtmlCacheKey(layerId, target) {
   const dpr = Math.min(4, Math.max(1, target.dpr ?? 2));
   const html = target.html ?? "";
   const css = target.css ?? "";
-  const hash = fnv1a32(`${html}\0${css}`);
+  const hash = fnv1a322(`${html}\0${css}`);
   return `__gpup_html__:${layerId}:${w}x${h}@${dpr}:${hash}`;
 }
 var MAX_HTML_TEXTURE_DIM = 4096;
@@ -7690,7 +8752,13 @@ var MORPH_STYLE_INDEX = {
   vortex: 0,
   shatter: 1,
   swirl: 2,
-  pixelDust: 3
+  pixelDust: 3,
+  silkWave: 4,
+  crystalShards: 5,
+  magneticGrid: 6,
+  orbitalBloom: 7,
+  glassNeon: 8,
+  neonFilaments: 9
 };
 var MORPH_SHAPE_INDEX = {
   spark: 0,
@@ -7734,7 +8802,7 @@ function quinticEase(p) {
   const c = clamp(p, 0, 1);
   return c * c * c * (c * (6 * c - 15) + 10);
 }
-function sampleNodeParticles(node, count, t, seed) {
+function sampleNodeParticles(node, count, t, seed, contourOnly = false) {
   const safeCount = Math.max(1, Math.floor(count));
   const w = Math.max(1, node.width.at(t) || node.width.initial || 320);
   const h = Math.max(1, node.height.at(t) || node.height.initial || 200);
@@ -7773,9 +8841,9 @@ function sampleNodeParticles(node, count, t, seed) {
             targetY: h * 0.5,
             targetW: w,
             targetH: -h,
-            edgeWeight: 3.5,
-            baseWeight: 0.35,
-            sampleThreshold: 0.04,
+            edgeWeight: contourOnly ? 14 : 3.5,
+            baseWeight: contourOnly ? 0.02 : 0.35,
+            sampleThreshold: contourOnly ? 0.16 : 0.04,
             keepBackground: false,
             stripBackground: true,
             sortCoherent: true
@@ -7850,6 +8918,123 @@ function evaluateMorphPosition3D(sx, sy, sz, dx, dy, dz, rank, rand, pRaw, style
   const e = quinticEase(p);
   const sinP = Math.sin(Math.PI * p);
   const env = sinP * sinP;
+  if (style === "glassNeon") {
+    const xNorm = clamp((sx + 520) / 1040, 0, 1);
+    const staggerSpan = 0.34;
+    const pLocal = clamp((p - xNorm * staggerSpan) / (1 - staggerSpan), 0, 1);
+    const eLocal = quinticEase(pLocal);
+    const sLocal = Math.sin(Math.PI * pLocal);
+    const envLocal = sLocal * sLocal;
+    const bx0 = lerp(sx, dx, eLocal);
+    const by0 = lerp(sy, dy, eLocal);
+    const bz0 = lerp(sz, dz, eLocal);
+    const coreX = Math.sin((p - 0.5) * Math.PI * 1.4) * 320;
+    const coreY = Math.cos(p * Math.PI * 2) * 110;
+    const rx = bx0 - coreX;
+    const ry = by0 - coreY;
+    const dist = Math.hypot(rx, ry) + 1e-4;
+    const influence = Math.exp(-(dist * dist) / (240 * 240)) * envLocal;
+    const swirlX = -ry / dist * 145 * influence + rx / dist * 75 * influence;
+    const swirlY = rx / dist * 145 * influence + ry / dist * 75 * influence;
+    const ribbonZ = (Math.sin(sy * 0.012 + pLocal * Math.PI * 2.5) * 95 + 140 * influence) * envLocal;
+    return [bx0 + swirlX, by0 + swirlY, bz0 + ribbonZ];
+  }
+  if (style === "neonFilaments") {
+    const bandNorm = clamp((sy + 320) / 640, 0, 1);
+    const staggerSpan = 0.38;
+    const pLocal = clamp((p - (1 - bandNorm) * staggerSpan) / (1 - staggerSpan), 0, 1);
+    const eLocal = quinticEase(pLocal);
+    const sLocal = Math.sin(Math.PI * pLocal);
+    const envLocal = sLocal * sLocal;
+    const bx0 = lerp(sx, dx, eLocal);
+    const by0 = lerp(sy, dy, eLocal);
+    const bz0 = lerp(sz, dz, eLocal);
+    const arcY = Math.sin(sx * 8e-3 + pLocal * Math.PI * 2) * 72 * envLocal;
+    const arcX = Math.cos(sy * 0.01 - pLocal * Math.PI * 1.6) * 44 * envLocal;
+    const arcZ = (110 + 95 * Math.cos(sx * 6e-3 - sy * 6e-3)) * envLocal;
+    return [bx0 + arcX, by0 + arcY, bz0 + arcZ];
+  }
+  if (style === "silkWave") {
+    const xNorm = clamp((sx + 520) / 1040, 0, 1);
+    const staggerSpan = 0.44;
+    const pLocal = clamp((p - xNorm * staggerSpan) / (1 - staggerSpan), 0, 1);
+    const eLocal = quinticEase(pLocal);
+    const sLocal = Math.sin(Math.PI * pLocal);
+    const envLocal = sLocal * sLocal;
+    const bx0 = lerp(sx, dx, eLocal);
+    const by0 = lerp(sy, dy, eLocal);
+    const bz0 = lerp(sz, dz, eLocal);
+    const ribbonPhase = sy * 0.011 + pLocal * Math.PI * 2.2;
+    const flowY = Math.sin(ribbonPhase) * (46 + 18 * rand) * envLocal;
+    const flowX = Math.cos(sy * 8e-3 - pLocal * Math.PI * 1.5) * 28 * envLocal;
+    const crestZ = (90 + 75 * Math.sin(sx * 8e-3 + sy * 6e-3)) * envLocal;
+    return [bx0 + flowX, by0 + flowY, bz0 + crestZ];
+  }
+  if (style === "crystalShards") {
+    const cellX = Math.floor((sx + 1e3) / 92);
+    const cellY = Math.floor((sy + 1e3) / 92);
+    const cid = (cellX * 73856093 ^ cellY * 19349663) >>> 0;
+    const h0 = hash01(1369952513, cid);
+    const h1 = hash01(1369952770, cid);
+    const h2 = hash01(1369953027, cid);
+    const staggerSpan = 0.32;
+    const pLocal = clamp((p - h0 * staggerSpan) / (1 - staggerSpan), 0, 1);
+    const eLocal = quinticEase(pLocal);
+    const sLocal = Math.sin(Math.PI * pLocal);
+    const envLocal = sLocal * sLocal;
+    const bx0 = lerp(sx, dx, eLocal);
+    const by0 = lerp(sy, dy, eLocal);
+    const bz0 = lerp(sz, dz, eLocal);
+    const ang = h1 * TAU;
+    const dist = (65 + 150 * h2) * envLocal;
+    const localCx = cellX * 92 - 1e3 + 46;
+    const localCy = cellY * 92 - 1e3 + 46;
+    const spin = (h2 - 0.5) * 1.6 * envLocal;
+    const relX = sx - localCx;
+    const relY = sy - localCy;
+    const rotDx = (relX * Math.cos(spin) - relY * Math.sin(spin) - relX) * envLocal;
+    const rotDy = (relX * Math.sin(spin) + relY * Math.cos(spin) - relY) * envLocal;
+    return [
+      bx0 + Math.cos(ang) * dist + rotDx,
+      by0 + Math.sin(ang) * dist + rotDy,
+      bz0 + (40 + 185 * (h0 - 0.35)) * envLocal
+    ];
+  }
+  if (style === "magneticGrid") {
+    const diagNorm = clamp((sx * 0.72 - sy * 0.48 + 520) / 1040, 0, 1);
+    const staggerSpan = 0.42;
+    const pLocal = clamp((p - diagNorm * staggerSpan) / (1 - staggerSpan), 0, 1);
+    const eLocal = quinticEase(pLocal);
+    const sLocal = Math.sin(Math.PI * pLocal);
+    const envLocal = sLocal * sLocal;
+    const bx0 = lerp(sx, dx, eLocal);
+    const by0 = lerp(sy, dy, eLocal);
+    const bz0 = lerp(sz, dz, eLocal);
+    const grid = 22;
+    const gx = Math.round(bx0 / grid) * grid;
+    const gy = Math.round(by0 / grid) * grid;
+    const snap = Math.min(1, envLocal * 1.45);
+    const liftZ = (115 + 32 * Math.sin(gx * 0.025 + gy * 0.025)) * envLocal;
+    return [lerp(bx0, gx, snap), lerp(by0, gy, snap), bz0 + liftZ];
+  }
+  if (style === "orbitalBloom") {
+    const rNorm = clamp(Math.hypot(sx, sy) / 420, 0, 1);
+    const staggerSpan = 0.36;
+    const pLocal = clamp((p - rNorm * staggerSpan) / (1 - staggerSpan), 0, 1);
+    const eLocal = quinticEase(pLocal);
+    const sLocal = Math.sin(Math.PI * pLocal);
+    const envLocal = sLocal * sLocal;
+    const bx0 = lerp(sx, dx, eLocal);
+    const by0 = lerp(sy, dy, eLocal);
+    const bz0 = lerp(sz, dz, eLocal);
+    const baseAng = Math.atan2(sy, sx);
+    const sweepAng = baseAng + eLocal * Math.PI * 1.35;
+    const ringR = lerp(Math.hypot(sx, sy), 340 + 70 * (rand - 0.5), envLocal);
+    const arcX = Math.cos(sweepAng) * ringR;
+    const arcY = Math.sin(sweepAng) * ringR * 0.36;
+    const arcZ = Math.sin(sweepAng) * ringR * 0.55;
+    return [lerp(bx0, arcX, envLocal * 0.78), lerp(by0, arcY, envLocal * 0.78), bz0 + arcZ * envLocal];
+  }
   if (style === "pixelDust") {
     const staggerSpan = 0.35;
     const pLocal = clamp((p - rank * staggerSpan) / (1 - staggerSpan), 0, 1);
@@ -7972,6 +9157,129 @@ fn evalMorphWorldPos(pt: MorphParticle, pRaw: f32, styleIdx: u32) -> vec3<f32> {
   let sinP = sin(PI_F * p);
   let env = sinP * sinP;
 
+  if (styleIdx == 8u) {
+    // glassNeon: element-to-element magnetic glass-neon streams reacting to a sweeping 3D energy core
+    let xNorm = clamp((src.x + 520.0) / 1040.0, 0.0, 1.0);
+    let staggerSpan = 0.34;
+    let pLocal = clamp((p - xNorm * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
+    let eLocal = quinticEase(pLocal);
+    let sLocal = sin(PI_F * pLocal);
+    let envLocal = sLocal * sLocal;
+    let base = mix(src, dst, eLocal);
+    let coreX = sin((p - 0.5) * PI_F * 1.4) * 320.0;
+    let coreY = cos(p * PI_F * 2.0) * 110.0;
+    let rel = base.xy - vec2<f32>(coreX, coreY);
+    let dist = length(rel) + 1e-4;
+    let influence = exp(-(dist * dist) / (240.0 * 240.0)) * envLocal;
+    let tang = vec2<f32>(-rel.y / dist, rel.x / dist);
+    let rad = rel / dist;
+    let disp = (tang * 145.0 + rad * 75.0) * influence;
+    let ribbonZ = (sin(src.y * 0.012 + pLocal * PI_F * 2.5) * 95.0 + 140.0 * influence) * envLocal;
+    return vec3<f32>(base.x + disp.x, base.y + disp.y, base.z + ribbonZ);
+  }
+
+  if (styleIdx == 9u) {
+    // neonFilaments: razor-sharp element-to-element light-emissive glass-neon weaving
+    let bandNorm = clamp((src.y + 320.0) / 640.0, 0.0, 1.0);
+    let staggerSpan = 0.38;
+    let pLocal = clamp((p - (1.0 - bandNorm) * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
+    let eLocal = quinticEase(pLocal);
+    let sLocal = sin(PI_F * pLocal);
+    let envLocal = sLocal * sLocal;
+    let base = mix(src, dst, eLocal);
+    let arcY = sin(src.x * 0.008 + pLocal * PI_F * 2.0) * 72.0 * envLocal;
+    let arcX = cos(src.y * 0.010 - pLocal * PI_F * 1.6) * 44.0 * envLocal;
+    let arcZ = (110.0 + 95.0 * cos(src.x * 0.006 - src.y * 0.006)) * envLocal;
+    return vec3<f32>(base.x + arcX, base.y + arcY, base.z + arcZ);
+  }
+
+  if (styleIdx == 4u) {
+    // silkWave: coherent left-to-right laminar fluid-silk ribbon wave
+    let xNorm = clamp((src.x + 520.0) / 1040.0, 0.0, 1.0);
+    let staggerSpan = 0.44;
+    let pLocal = clamp((p - xNorm * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
+    let eLocal = quinticEase(pLocal);
+    let sLocal = sin(PI_F * pLocal);
+    let envLocal = sLocal * sLocal;
+    let base = mix(src, dst, eLocal);
+    let ribbonPhase = src.y * 0.011 + pLocal * PI_F * 2.2;
+    let flowY = sin(ribbonPhase) * (46.0 + 18.0 * rand) * envLocal;
+    let flowX = cos(src.y * 0.008 - pLocal * PI_F * 1.5) * 28.0 * envLocal;
+    let crestZ = (90.0 + 75.0 * sin(src.x * 0.008 + src.y * 0.006)) * envLocal;
+    return vec3<f32>(base.x + flowX, base.y + flowY, base.z + crestZ);
+  }
+
+  if (styleIdx == 5u) {
+    // crystalShards: coherent 3D Voronoi-like faceted glass chunks tumbling in space
+    let cellX = i32(floor((src.x + 1000.0) / 92.0));
+    let cellY = i32(floor((src.y + 1000.0) / 92.0));
+    let cid = u32((cellX * 73856093) ^ (cellY * 19349663));
+    let h0 = hash01_u(cid ^ 0x51a7d101u);
+    let h1 = hash01_u(cid ^ 0x51a7d202u);
+    let h2 = hash01_u(cid ^ 0x51a7d303u);
+    let staggerSpan = 0.32;
+    let pLocal = clamp((p - h0 * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
+    let eLocal = quinticEase(pLocal);
+    let sLocal = sin(PI_F * pLocal);
+    let envLocal = sLocal * sLocal;
+    let base = mix(src, dst, eLocal);
+    let ang = h1 * TAU_F;
+    let dist = (65.0 + 150.0 * h2) * envLocal;
+    let localCx = f32(cellX) * 92.0 - 1000.0 + 46.0;
+    let localCy = f32(cellY) * 92.0 - 1000.0 + 46.0;
+    let spin = (h2 - 0.5) * 1.6 * envLocal;
+    let cs = cos(spin);
+    let sn = sin(spin);
+    let relX = src.x - localCx;
+    let relY = src.y - localCy;
+    let rotDx = (relX * cs - relY * sn - relX) * envLocal;
+    let rotDy = (relX * sn + relY * cs - relY) * envLocal;
+    return vec3<f32>(
+      base.x + cos(ang) * dist + rotDx,
+      base.y + sin(ang) * dist + rotDy,
+      base.z + (40.0 + 185.0 * (h0 - 0.35)) * envLocal
+    );
+  }
+
+  if (styleIdx == 6u) {
+    // magneticGrid: Swiss architectural 22px 3D matrix with diagonal Z wave
+    let diagNorm = clamp((src.x * 0.72 - src.y * 0.48 + 520.0) / 1040.0, 0.0, 1.0);
+    let staggerSpan = 0.42;
+    let pLocal = clamp((p - diagNorm * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
+    let eLocal = quinticEase(pLocal);
+    let sLocal = sin(PI_F * pLocal);
+    let envLocal = sLocal * sLocal;
+    let base = mix(src, dst, eLocal);
+    let grid = 22.0;
+    let gx = round(base.x / grid) * grid;
+    let gy = round(base.y / grid) * grid;
+    let snap = min(1.0, envLocal * 1.45);
+    let liftZ = (115.0 + 32.0 * sin(gx * 0.025 + gy * 0.025)) * envLocal;
+    return vec3<f32>(mix(base.x, gx, snap), mix(base.y, gy, snap), base.z + liftZ);
+  }
+
+  if (styleIdx == 7u) {
+    // orbitalBloom: minimalist radial peel into sleek 3D elliptical light arc
+    let rNorm = clamp(length(src.xy) / 420.0, 0.0, 1.0);
+    let staggerSpan = 0.36;
+    let pLocal = clamp((p - rNorm * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
+    let eLocal = quinticEase(pLocal);
+    let sLocal = sin(PI_F * pLocal);
+    let envLocal = sLocal * sLocal;
+    let base = mix(src, dst, eLocal);
+    let baseAng = atan2(src.y, src.x);
+    let sweepAng = baseAng + eLocal * PI_F * 1.35;
+    let ringR = mix(length(src.xy), 340.0 + 70.0 * (rand - 0.5), envLocal);
+    let arcX = cos(sweepAng) * ringR;
+    let arcY = sin(sweepAng) * ringR * 0.36;
+    let arcZ = sin(sweepAng) * ringR * 0.55;
+    return vec3<f32>(
+      mix(base.x, arcX, envLocal * 0.78),
+      mix(base.y, arcY, envLocal * 0.78),
+      base.z + arcZ * envLocal
+    );
+  }
+
   if (styleIdx == 3u) {
     // pixelDust: quantized grid lift + staggered wave by particle rank
     let staggerSpan = 0.35;
@@ -8091,23 +9399,44 @@ fn vs_morph(
   var axisX = vec2<f32>(1.0, 0.0);
   var axisY = vec2<f32>(0.0, 1.0);
   var stretch = 1.0;
-  if (shapeIdx == 0u && speedPx > 0.25) {
+  let isNeon = styleIdx == 8u || styleIdx == 9u;
+  if ((shapeIdx == 0u || isNeon) && speedPx > 0.2) {
     axisX = velPx / speedPx;
     axisY = vec2<f32>(-axisX.y, axisX.x);
-    stretch = clamp(1.0 + speedPx * 0.14, 1.0, 4.5);
+    let maxStretch = select(4.5, select(5.5, 8.2, styleIdx == 9u), isNeon);
+    let stretchGain = select(0.14, select(0.24, 0.38, styleIdx == 9u), isNeon);
+    stretch = clamp(1.0 + speedPx * stretchGain, 1.0, maxStretch);
   }
 
   let offsetPx = axisX * (corner.x * baseSize * stretch) + axisY * (corner.y * baseSize);
-  let ndcOffset = (offsetPx / (0.5 * viewport)) * max(clipCurr.w, 1e-3);
 
-  let rgb = mix(pt.colorSeed.rgb, pt.misc.rgb, quinticEase(p));
+  let rgbBase = mix(pt.colorSeed.rgb, pt.misc.rgb, quinticEase(p));
+  // Mutual velocity-driven plasma flare + iridescent glass shift for additive glass-neon modes
+  let glint = select(0.0, clamp(speedPx * 0.055, 0.0, 1.25), styleIdx >= 4u);
+  let neonEnergy = select(1.0, select(0.24 + glint * 0.38, 0.28 + glint * 0.45, styleIdx == 9u), isNeon);
+  let rgb = select(
+    rgbBase * (1.0 + glint * 0.65) + vec3<f32>(glint * 0.22),
+    (rgbBase * 1.15 + vec3<f32>(0.18, 0.24, 0.32) * glint) * neonEnergy,
+    isNeon
+  );
   let emissive = max(1.0, u.u1.w);
+  let sizeScale = select(
+    1.0,
+    select(
+      select(0.72, 0.92, styleIdx == 5u || styleIdx == 6u),
+      select(1.65, 1.25, styleIdx == 9u),
+      isNeon
+    ),
+    styleIdx >= 4u
+  );
+  let adjOffsetPx = offsetPx * sizeScale;
+  let adjNdcOffset = (adjOffsetPx / (0.5 * viewport)) * max(clipCurr.w, 1e-3);
 
   var out: VsOut;
-  out.pos = vec4<f32>(clipCurr.x + ndcOffset.x, clipCurr.y + ndcOffset.y, clipCurr.z, clipCurr.w);
+  out.pos = vec4<f32>(clipCurr.x + adjNdcOffset.x, clipCurr.y + adjNdcOffset.y, clipCurr.z, clipCurr.w);
   out.localUv = corner;
-  out.color = vec4<f32>(rgb * emissive, pAlpha);
-  out.shapeAndStretch = vec2<f32>(f32(shapeIdx), stretch);
+  out.color = vec4<f32>(rgb * emissive, pAlpha * select(1.0, 0.86, styleIdx == 7u));
+  out.shapeAndStretch = vec2<f32>(select(f32(shapeIdx), select(8.0, 9.0, styleIdx == 9u), isNeon), stretch);
   return out;
 }
 
@@ -8135,7 +9464,17 @@ fn fs_morph(inp: VsOut) -> @location(0) vec4<f32> {
   let aa = 0.14;
   var cov = 0.0;
 
-  if (shapeIdx == 0u) {
+  if (shapeIdx == 8u || shapeIdx == 9u) {
+    // Optical HDR additive glass-neon bead/filament: soft outer glass corona + hot neon core + specular bead glint
+    let r2 = dot(uv, uv);
+    if (r2 >= 1.0) { discard; }
+    let corona = exp(-r2 * 4.2) * 0.28;
+    let core = exp(-r2 * 22.0) * 0.85;
+    let glassGlint = (1.0 - smoothstep(0.0, 0.32, length(uv - vec2<f32>(-0.22, 0.22)))) * 0.45;
+    let energy = (corona + core) * inp.color.a;
+    let outRgb = inp.color.rgb * energy + vec3<f32>(glassGlint * inp.color.a * 0.35);
+    return vec4<f32>(outRgb, clamp(energy, 0.0, 1.0));
+  } else if (shapeIdx == 0u) {
     // spark: velocity-elongated luminous streak with hot core
     let d = length(vec2<f32>(uv.x * 0.85, uv.y * 1.25));
     let outer = 1.0 - smoothstep(0.25, 1.0, d);
@@ -8176,6 +9515,8 @@ var ParticleMorphField = class extends Node3D {
   count;
   style;
   shape;
+  blend;
+  contourOnly;
   palette;
   seed;
   interactive;
@@ -8202,6 +9543,9 @@ var ParticleMorphField = class extends Node3D {
     this.count = clampParticleCount(opts.particles);
     this.style = opts.style ?? "vortex";
     this.shape = opts.shape ?? "spark";
+    const isNeonDefault = this.style === "glassNeon" || this.style === "neonFilaments";
+    this.blend = opts.blend ?? (isNeonDefault ? "additive" : "alpha");
+    this.contourOnly = opts.contourOnly ?? isNeonDefault;
     this.palette = opts.palette ? [...opts.palette] : [];
     this.seed = (opts.seed ?? 1337) >>> 0;
     this.interactive = {
@@ -8255,8 +9599,8 @@ var ParticleMorphField = class extends Node3D {
     if (this.cachedSrcSamples && this.cachedDstSamples && this.cachedWindowKey === key) {
       return { src: this.cachedSrcSamples, dst: this.cachedDstSamples };
     }
-    this.cachedSrcSamples = sampleNodeParticles(this.sourceNode, this.count, this.startTime, this.seed);
-    this.cachedDstSamples = sampleNodeParticles(this.targetNode, this.count, this.endTime, (this.seed ^ 2654435769) >>> 0);
+    this.cachedSrcSamples = sampleNodeParticles(this.sourceNode, this.count, this.startTime, this.seed, this.contourOnly);
+    this.cachedDstSamples = sampleNodeParticles(this.targetNode, this.count, this.endTime, (this.seed ^ 2654435769) >>> 0, this.contourOnly);
     this.cachedWindowKey = key;
     this.cachedGpuBuffer = null;
     return { src: this.cachedSrcSamples, dst: this.cachedDstSamples };
@@ -8356,13 +9700,31 @@ var ParticleMorphField = class extends Node3D {
       let dg = srgbChannelToLinear(dst[sb + 5]);
       let dbl = srgbChannelToLinear(dst[sb + 6]);
       if (hasPalette) {
-        const pal = parsedPalette[i % parsedPalette.length];
-        sr = lerp(sr, pal[0], 0.72);
-        sg = lerp(sg, pal[1], 0.72);
-        sbl = lerp(sbl, pal[2], 0.72);
-        dr = lerp(dr, pal[0], 0.72);
-        dg = lerp(dg, pal[1], 0.72);
-        dbl = lerp(dbl, pal[2], 0.72);
+        const isSpatialStyle = this.style === "silkWave" || this.style === "crystalShards" || this.style === "magneticGrid" || this.style === "orbitalBloom" || this.style === "glassNeon" || this.style === "neonFilaments";
+        let pr;
+        let pg;
+        let pb;
+        if (isSpatialStyle && parsedPalette.length > 1) {
+          const uSpatial = clamp((sx + 480) / 960 + sy * 35e-5, 0, 1);
+          const scaled = uSpatial * (parsedPalette.length - 1);
+          const i0 = Math.min(parsedPalette.length - 1, Math.floor(scaled));
+          const i1 = Math.min(parsedPalette.length - 1, i0 + 1);
+          const f = scaled - i0;
+          pr = lerp(parsedPalette[i0][0], parsedPalette[i1][0], f);
+          pg = lerp(parsedPalette[i0][1], parsedPalette[i1][1], f);
+          pb = lerp(parsedPalette[i0][2], parsedPalette[i1][2], f);
+        } else {
+          const pal = parsedPalette[i % parsedPalette.length];
+          pr = pal[0];
+          pg = pal[1];
+          pb = pal[2];
+        }
+        sr = lerp(sr, pr, 0.72);
+        sg = lerp(sg, pg, 0.72);
+        sbl = lerp(sbl, pb, 0.72);
+        dr = lerp(dr, pr, 0.72);
+        dg = lerp(dg, pg, 0.72);
+        dbl = lerp(dbl, pb, 0.72);
       }
       out[ob] = sx;
       out[ob + 1] = sy;
@@ -8547,6 +9909,7 @@ var MAX_SHADOW_CASTERS = 16;
 var BUF_UNIFORM = 64;
 var BUF_STORAGE = 128;
 var BUF_COPY_DST = 8;
+var TEX_COPY_SRC = 1;
 var TEX_COPY_DST = 2;
 var TEX_TEXTURE_BINDING = 4;
 var TEX_RENDER_ATTACHMENT = 16;
@@ -8911,6 +10274,12 @@ var GpuStage3D = class _GpuStage3D {
   hdrW = 0;
   hdrH = 0;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  refractTex = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  refractView = null;
+  refractW = 0;
+  refractH = 0;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   floorPipeline = null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   floorUniformBuf = null;
@@ -8922,6 +10291,10 @@ var GpuStage3D = class _GpuStage3D {
   swapQuadPipeline = null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   morphPipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  morphAdditivePipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  liquidGlassPipeline = null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   convertPipeline = null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -9090,6 +10463,43 @@ var GpuStage3D = class _GpuStage3D {
       },
       primitive: { topology: "triangle-list", cullMode: "none" }
     });
+    this.morphAdditivePipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: morphMod, entryPoint: "vs_morph" },
+      fragment: {
+        module: morphMod,
+        entryPoint: "fs_morph",
+        targets: [
+          {
+            format: this.stageFormat,
+            blend: {
+              color: { srcFactor: "one", dstFactor: "one", operation: "add" },
+              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" }
+            }
+          }
+        ]
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" }
+    });
+    const glassMod = dev.createShaderModule({ code: LIQUID_GLASS_3D_WGSL });
+    this.liquidGlassPipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: glassMod, entryPoint: "vs_glass" },
+      fragment: {
+        module: glassMod,
+        entryPoint: "fs_glass",
+        targets: [
+          {
+            format: this.stageFormat,
+            blend: {
+              color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" }
+            }
+          }
+        ]
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" }
+    });
     const toneMod = dev.createShaderModule({ code: TONEMAP_WGSL });
     this.tonePipeline = dev.createRenderPipeline({
       layout: "auto",
@@ -9137,11 +10547,18 @@ var GpuStage3D = class _GpuStage3D {
     this.hdrTex = this.device.createTexture({
       size: [w, h, 1],
       format: this.stageFormat,
-      usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING
+      usage: TEX_RENDER_ATTACHMENT | TEX_TEXTURE_BINDING | TEX_COPY_SRC
     });
     this.hdrView = this.hdrTex.createView();
     this.hdrW = w;
     this.hdrH = h;
+    if (this.refractTex && (this.refractW !== w || this.refractH !== h)) {
+      this.refractTex.destroy?.();
+      this.refractTex = null;
+      this.refractView = null;
+      this.refractW = 0;
+      this.refractH = 0;
+    }
     this.toneBindGroup = this.device.createBindGroup({
       layout: this.tonePipeline.getBindGroupLayout(0),
       entries: [
@@ -9160,6 +10577,19 @@ var GpuStage3D = class _GpuStage3D {
         ]
       });
     }
+  }
+  ensureRefractTarget(w, h) {
+    if (!this.device || this.refractW === w && this.refractH === h && this.refractTex)
+      return;
+    this.refractTex?.destroy?.();
+    this.refractTex = this.device.createTexture({
+      size: [w, h, 1],
+      format: this.stageFormat,
+      usage: TEX_TEXTURE_BINDING | TEX_COPY_DST
+    });
+    this.refractView = this.refractTex.createView();
+    this.refractW = w;
+    this.refractH = h;
   }
   resize(width, height, dpr = this.dpr) {
     this.width = Math.max(2, Math.round(width));
@@ -9227,7 +10657,14 @@ var GpuStage3D = class _GpuStage3D {
           const c1 = mat4TransformPoint(mv, hw, hh, 0);
           const c2 = mat4TransformPoint(mv, hw, -hh, 0);
           const c3 = mat4TransformPoint(mv, -hw, -hh, 0);
-          if (c0[2] <= -near || c1[2] <= -near || c2[2] <= -near || c3[2] <= -near) {
+          let inFrontOfNear = c0[2] <= -near || c1[2] <= -near || c2[2] <= -near || c3[2] <= -near;
+          if (!inFrontOfNear && node instanceof LiquidGlass3D) {
+            const hd = (useLive ? node.depth.value : node.depth.at(t)) * 0.5;
+            const frontPt = mat4TransformPoint(mv, 0, 0, hd);
+            const backPt = mat4TransformPoint(mv, 0, 0, -hd);
+            inFrontOfNear = frontPt[2] <= -near || backPt[2] <= -near;
+          }
+          if (inFrontOfNear) {
             const center = mat4TransformPoint(mv, 0, 0, 0);
             list.push({
               node,
@@ -9313,7 +10750,7 @@ var GpuStage3D = class _GpuStage3D {
     const bgR = srgbChannelToLinear(bgSr);
     const bgG = srgbChannelToLinear(bgSg);
     const bgB = srgbChannelToLinear(bgSb);
-    const stagePass = encoder.beginRenderPass({
+    let stagePass = encoder.beginRenderPass({
       colorAttachments: [
         {
           view: this.hdrView,
@@ -9329,19 +10766,83 @@ var GpuStage3D = class _GpuStage3D {
     const focusDist = stage.camera.getEffectiveFocusDistance(evalT);
     const aperture = useLive ? stage.camera.aperture.value : stage.camera.aperture.at(t);
     const velScale = shutterSec > 0 && !useLive ? 1 : 0;
-    stagePass.setPipeline(this.quadPipeline);
+    let quadPipelineBound = false;
+    let invVP = null;
+    let camPos = null;
     for (const item of stageItems) {
       const cache = this.gpuCache.get(item.node.id);
       if (!cache)
         continue;
+      if (item.node instanceof LiquidGlass3D && this.liquidGlassPipeline) {
+        stagePass.end();
+        this.ensureRefractTarget(targetW, targetH);
+        encoder.copyTextureToTexture({ texture: this.hdrTex }, { texture: this.refractTex }, [targetW, targetH, 1]);
+        invVP ??= mat4Invert(VP);
+        camPos ??= evalT !== void 0 ? stage.camera.position.at(evalT) : stage.camera.position.value;
+        const invModel = mat4Invert(item.worldMatrix);
+        const emissiveGain = 1 + item.emissive + item.bloomBoost * 0.85;
+        if (!cache.glassUniformBuf) {
+          cache.glassUniformBuf = dev.createBuffer({
+            size: LIQUID_GLASS_UNIFORM_BYTES,
+            usage: BUF_UNIFORM | BUF_COPY_DST
+          });
+        }
+        if (!cache.glassBindGroup || cache.glassBindRefractView !== this.refractView) {
+          cache.glassBindGroup = dev.createBindGroup({
+            layout: this.liquidGlassPipeline.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: this.sampler },
+              { binding: 1, resource: this.refractView },
+              { binding: 2, resource: cache.mipTex.createView() },
+              { binding: 3, resource: { buffer: cache.glassUniformBuf } }
+            ]
+          });
+          cache.glassBindRefractView = this.refractView;
+        }
+        const glassData = packLiquidGlassUniforms({
+          node: item.node,
+          invVP,
+          invModel,
+          model: item.worldMatrix,
+          cameraPos: camPos,
+          time: t,
+          width: item.width,
+          height: item.height,
+          opacity: item.worldOpacity,
+          emissiveGain,
+          frameIndex,
+          viewportAspect: targetW / Math.max(1, targetH),
+          useLive
+        });
+        dev.queue.writeBuffer(cache.glassUniformBuf, 0, glassData);
+        stagePass = encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view: this.hdrView,
+              loadOp: "load",
+              storeOp: "store"
+            }
+          ]
+        });
+        stagePass.setPipeline(this.liquidGlassPipeline);
+        stagePass.setBindGroup(0, cache.glassBindGroup);
+        stagePass.draw(3);
+        quadPipelineBound = false;
+        continue;
+      }
+      if (!quadPipelineBound) {
+        stagePass.setPipeline(this.quadPipeline);
+        quadPipelineBound = true;
+      }
       this.writeQuadUniforms(cache, item, VP, prevVP, V, focusDist, aperture, frameIndex, targetW, targetH, stage.camera.near, velScale);
       stagePass.setBindGroup(0, cache.quadBindGroup);
       stagePass.draw(6);
     }
     if (morphFields.length > 0 && this.morphPipeline) {
-      stagePass.setPipeline(this.morphPipeline);
       for (const mf of morphFields) {
-        this.encodeParticleMorph(stagePass, mf, VP, t, targetW, targetH);
+        const useAdditive = mf.field.blend === "additive" && this.morphAdditivePipeline;
+        stagePass.setPipeline(useAdditive ? this.morphAdditivePipeline : this.morphPipeline);
+        this.encodeParticleMorph(stagePass, mf, VP, t, targetW, targetH, Boolean(useAdditive));
       }
     }
     stagePass.end();
@@ -9428,11 +10929,13 @@ var GpuStage3D = class _GpuStage3D {
     uData[61] = velScale;
     this.device.queue.writeBuffer(cache.uniformBuf, 0, uData);
   }
-  encodeParticleMorph(pass, mf, VP, t, stageW, stageH) {
+  encodeParticleMorph(pass, mf, VP, t, stageW, stageH, useAdditive = false) {
     const dev = this.device;
     const { field, worldOpacity, emissive } = mf;
     const cpuData = field.buildGpuInstanceBuffer(t);
-    let entry = this.morphCache.get(field.id);
+    const cacheKey = `${field.id}:${useAdditive ? "add" : "alpha"}`;
+    let entry = this.morphCache.get(cacheKey);
+    const targetPipeline = useAdditive && this.morphAdditivePipeline ? this.morphAdditivePipeline : this.morphPipeline;
     if (!entry || entry.bufferRef !== cpuData || entry.count !== field.count) {
       entry?.storageBuf?.destroy?.();
       const storageBuf = dev.createBuffer({
@@ -9445,14 +10948,14 @@ var GpuStage3D = class _GpuStage3D {
         usage: BUF_UNIFORM | BUF_COPY_DST
       });
       const bindGroup = dev.createBindGroup({
-        layout: this.morphPipeline.getBindGroupLayout(0),
+        layout: targetPipeline.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: { buffer: uniformBuf } },
           { binding: 1, resource: { buffer: storageBuf } }
         ]
       });
       entry = { count: field.count, bufferRef: cpuData, storageBuf, uniformBuf, bindGroup };
-      this.morphCache.set(field.id, entry);
+      this.morphCache.set(cacheKey, entry);
     }
     const pointScale = clamp(stageH / 720, 0.4, 3);
     const uData = field.buildGpuUniformData(VP, t, stageW, stageH, pointScale, worldOpacity, emissive);
@@ -9552,7 +11055,8 @@ var GpuStage3D = class _GpuStage3D {
         mipTex,
         uniformBuf,
         quadBindGroup,
-        swapQuadBindGroup
+        swapQuadBindGroup,
+        glassUniformBuf: cache?.glassUniformBuf
       };
       this.gpuCache.set(node.id, cache);
     } else {
@@ -9642,7 +11146,7 @@ var GpuStage3D = class _GpuStage3D {
       data[off + 1] = Math.max(0, elev);
       data[off + 2] = cz;
       data[off + 3] = item.width * 0.5;
-      data[off + 4] = Math.max(40, item.height * 0.25);
+      data[off + 4] = Math.max(40, item.node instanceof LiquidGlass3D ? (evalT !== void 0 ? item.node.depth.at(evalT) : item.node.depth.value) * 0.5 : item.height * 0.25);
       data[off + 5] = item.worldOpacity;
       casterCount++;
     }
@@ -9715,6 +11219,30 @@ var GpuStage3D = class _GpuStage3D {
         }
         drawSource = entry.canvas;
       }
+      if (item.node instanceof LiquidGlass3D) {
+        const left = center.x - drawW * 0.5;
+        const top = center.y - drawH * 0.5;
+        const scaleRatio = drawW / Math.max(1, item.width);
+        const cr = clamp(item.node.cornerRadius * scaleRatio, 4, Math.min(drawW, drawH) * 0.5);
+        const [tr, tg, tb] = parseHexRgb01(item.node.tint);
+        const r255 = Math.round(tr * 255);
+        const g255 = Math.round(tg * 255);
+        const b255 = Math.round(tb * 255);
+        const baseAlpha = item.node.material === "obsidianGlass" ? 0.72 : item.node.material === "titaniumGlass" ? 0.82 : item.node.material === "frostedCrystal" ? 0.34 : 0.22;
+        ctx.save();
+        ctx.globalAlpha = item.worldOpacity;
+        traceRoundedRect(ctx, left, top, drawW, drawH, cr);
+        const grad = ctx.createLinearGradient(left, top, left + drawW, top + drawH);
+        grad.addColorStop(0, `rgba(${r255}, ${g255}, ${b255}, ${(baseAlpha + 0.14).toFixed(3)})`);
+        grad.addColorStop(0.5, `rgba(${r255}, ${g255}, ${b255}, ${baseAlpha.toFixed(3)})`);
+        grad.addColorStop(1, `rgba(${r255}, ${g255}, ${b255}, ${(baseAlpha + 0.08).toFixed(3)})`);
+        ctx.fillStyle = grad;
+        ctx.fill();
+        ctx.strokeStyle = item.node.material === "titaniumGlass" ? "rgba(255, 255, 255, 0.72)" : "rgba(255, 255, 255, 0.42)";
+        ctx.lineWidth = Math.max(1.5, 2.2 * scaleRatio);
+        ctx.stroke();
+        ctx.restore();
+      }
       if (drawSource) {
         ctx.save();
         ctx.globalAlpha = item.worldOpacity;
@@ -9732,6 +11260,11 @@ var GpuStage3D = class _GpuStage3D {
   }
   dispose() {
     this.hdrTex?.destroy?.();
+    this.refractTex?.destroy?.();
+    this.refractTex = null;
+    this.refractView = null;
+    this.refractW = 0;
+    this.refractH = 0;
     this.floorUniformBuf?.destroy?.();
     this.toneUniformBuf?.destroy?.();
     for (const buf of Object.values(this.lookUniformBufs)) {
@@ -9743,6 +11276,7 @@ var GpuStage3D = class _GpuStage3D {
       c.rgbaTex?.destroy?.();
       c.mipTex?.destroy?.();
       c.uniformBuf?.destroy?.();
+      c.glassUniformBuf?.destroy?.();
     }
     this.gpuCache.clear();
     for (const m of this.morphCache.values()) {
@@ -9800,7 +11334,7 @@ function isImageBitmapLike(src) {
   }
   return typeof src === "object" && src !== null && "close" in src && typeof src.close === "function" && "width" in src && "height" in src;
 }
-function traceRoundedRect(ctx, x, y, w, h, r) {
+function traceRoundedRect2(ctx, x, y, w, h, r) {
   const rad = clamp(r, 0, Math.min(w, h) * 0.5);
   ctx.beginPath();
   if (rad <= 0) {
@@ -9935,7 +11469,7 @@ var VideoPlate = class extends Node3D {
     const frame = this.resolveFrame(t);
     const halfBorder = this.borderWidth * 0.5;
     ctx.save();
-    traceRoundedRect(ctx, halfBorder, halfBorder, w - this.borderWidth, h - this.borderWidth, this.radius);
+    traceRoundedRect2(ctx, halfBorder, halfBorder, w - this.borderWidth, h - this.borderWidth, this.radius);
     ctx.clip();
     if (frame) {
       ctx.drawImage(frame, 0, 0, w, h);
@@ -9946,7 +11480,7 @@ var VideoPlate = class extends Node3D {
     ctx.restore();
     if (this.borderWidth > 0) {
       ctx.save();
-      traceRoundedRect(ctx, halfBorder, halfBorder, w - this.borderWidth, h - this.borderWidth, this.radius);
+      traceRoundedRect2(ctx, halfBorder, halfBorder, w - this.borderWidth, h - this.borderWidth, this.radius);
       ctx.strokeStyle = this.borderColor;
       ctx.lineWidth = this.borderWidth;
       ctx.stroke();
@@ -9957,7 +11491,7 @@ var VideoPlate = class extends Node3D {
 
 // dist/nodes/window3d.js
 var FONT_STACK = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif';
-function traceRoundedRect2(ctx, x, y, w, h, r) {
+function traceRoundedRect3(ctx, x, y, w, h, r) {
   const rad = clamp(r, 0, Math.min(w, h) * 0.5);
   ctx.beginPath();
   if (rad <= 0) {
@@ -10049,7 +11583,7 @@ var Window3D = class extends Node3D {
     const isDark = this.theme === "dark";
     const titleStr = this.title.at(t);
     ctx.save();
-    traceRoundedRect2(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
     ctx.fillStyle = this.fill;
     ctx.fill();
     ctx.clip();
@@ -10072,7 +11606,7 @@ var Window3D = class extends Node3D {
         const barH = Math.min(26, tbH - 12);
         const barX = (w - barW) * 0.5;
         const barY = (tbH - barH) * 0.5;
-        traceRoundedRect2(ctx, barX, barY, barW, barH, 7);
+        traceRoundedRect3(ctx, barX, barY, barW, barH, 7);
         ctx.fillStyle = isDark ? "#27272A" : "#FFFFFF";
         ctx.fill();
         ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.1)" : "rgba(24, 24, 27, 0.1)";
@@ -10117,13 +11651,13 @@ var Window3D = class extends Node3D {
       ctx.shadowOffsetX = 0;
       ctx.shadowOffsetY = offsetY;
       ctx.fillStyle = `rgba(0, 0, 0, ${(shadowAlpha * 0.4).toFixed(3)})`;
-      traceRoundedRect2(ctx, cx - cw * 0.5, cy - ch * 0.5, cw, ch, Math.min(12, cw * 0.1, ch * 0.1));
+      traceRoundedRect3(ctx, cx - cw * 0.5, cy - ch * 0.5, cw, ch, Math.min(12, cw * 0.1, ch * 0.1));
       ctx.fill();
       ctx.restore();
     }
     ctx.restore();
     ctx.save();
-    traceRoundedRect2(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
     ctx.strokeStyle = this.borderColor;
     ctx.lineWidth = 1;
     ctx.stroke();
@@ -10132,7 +11666,7 @@ var Window3D = class extends Node3D {
 };
 
 // dist/nodes/codeStream.js
-var MONO_FONT_STACK = 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace';
+var MONO_FONT_STACK2 = 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace';
 var TS_KEYWORDS = /* @__PURE__ */ new Set([
   "async",
   "await",
@@ -10226,7 +11760,7 @@ var WGSL_TYPES = /* @__PURE__ */ new Set([
   "texture_2d",
   "texture_storage_2d"
 ]);
-function fnv1a322(str) {
+function fnv1a323(str) {
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) {
     h ^= str.charCodeAt(i);
@@ -10234,7 +11768,7 @@ function fnv1a322(str) {
   }
   return (h >>> 0).toString(16).padStart(8, "0");
 }
-function traceRoundedRect3(ctx, x, y, w, h, r) {
+function traceRoundedRect4(ctx, x, y, w, h, r) {
   const rad = clamp(r, 0, Math.min(w, h) * 0.5);
   ctx.beginPath();
   if (rad <= 0) {
@@ -10447,7 +11981,7 @@ var CodeStream = class extends Node3D {
     const visChars = this.getVisibleCharCount(t);
     const cursorOn = this.isCursorVisibleAt(t, visChars) ? 1 : 0;
     const focusKey = this.focusLines?.join(",") ?? "";
-    return `code:${w}x${h}:${visChars}:${cursorOn}:${this.theme}:${this.language}:${this.fontSize}:${this.lineHeight}:${this.padding}:${this.lineNumbers ? 1 : 0}:${this.radius}:${focusKey}:${fnv1a322(this.code)}`;
+    return `code:${w}x${h}:${visChars}:${cursorOn}:${this.theme}:${this.language}:${this.fontSize}:${this.lineHeight}:${this.padding}:${this.lineNumbers ? 1 : 0}:${this.radius}:${focusKey}:${fnv1a323(this.code)}`;
   }
   renderSurface(ctx, w, h, t) {
     const pal = getCodePalette(this.theme);
@@ -10458,11 +11992,11 @@ var CodeStream = class extends Node3D {
     const lineStep = this.fontSize * this.lineHeight;
     const focusSet = this.focusLines && this.focusLines.length > 0 ? new Set(this.focusLines) : null;
     ctx.save();
-    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    traceRoundedRect4(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
     ctx.fillStyle = pal.bg;
     ctx.fill();
     ctx.clip();
-    ctx.font = `500 ${this.fontSize}px ${MONO_FONT_STACK}`;
+    ctx.font = `500 ${this.fontSize}px ${MONO_FONT_STACK2}`;
     ctx.textBaseline = "top";
     ctx.textAlign = "left";
     const gutterDigits = String(Math.max(1, allLineCount)).length;
@@ -10515,7 +12049,7 @@ var CodeStream = class extends Node3D {
     }
     ctx.restore();
     ctx.save();
-    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    traceRoundedRect4(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
     ctx.strokeStyle = pal.border;
     ctx.lineWidth = 1;
     ctx.stroke();
@@ -10586,7 +12120,7 @@ var Terminal3D = class extends Node3D {
     const totalChars = this.getTotalChars(norm);
     const visChars = Math.round(clamp(this.progress.at(t), 0, 1) * totalChars);
     const cursorOn = this.isCursorVisibleAt(t, visChars, totalChars) ? 1 : 0;
-    const contentKey = fnv1a322(norm.map((l) => `${l.kind}:${l.text}`).join("\n"));
+    const contentKey = fnv1a323(norm.map((l) => `${l.kind}:${l.text}`).join("\n"));
     return `term:${w}x${h}:${visChars}:${cursorOn}:${this.theme}:${this.prompt}:${this.fontSize}:${this.radius}:${contentKey}`;
   }
   renderSurface(ctx, w, h, t) {
@@ -10613,11 +12147,11 @@ var Terminal3D = class extends Node3D {
     const lineStep = this.fontSize * this.lineHeight;
     const charW = this.fontSize * 0.6;
     ctx.save();
-    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    traceRoundedRect4(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
     ctx.fillStyle = bg;
     ctx.fill();
     ctx.clip();
-    ctx.font = `500 ${this.fontSize}px ${MONO_FONT_STACK}`;
+    ctx.font = `500 ${this.fontSize}px ${MONO_FONT_STACK2}`;
     ctx.textBaseline = "top";
     ctx.textAlign = "left";
     let remaining = visChars;
@@ -10651,7 +12185,7 @@ var Terminal3D = class extends Node3D {
     }
     ctx.restore();
     ctx.save();
-    traceRoundedRect3(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
+    traceRoundedRect4(ctx, 0.5, 0.5, w - 1, h - 1, this.radius);
     ctx.strokeStyle = border;
     ctx.lineWidth = 1;
     ctx.stroke();
@@ -10806,7 +12340,7 @@ var Cursor3D = class extends Node3D {
 };
 
 // dist/nodes/htmlSurface.js
-function fnv1a323(str) {
+function fnv1a324(str) {
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) {
     h ^= str.charCodeAt(i);
@@ -10853,7 +12387,7 @@ var HtmlSurface = class extends Node3D {
     const w = Math.max(1, Math.round(this.width.at(t)));
     const h = Math.max(1, Math.round(this.height.at(t)));
     const dpr = clamp(this.dpr, 1, 4);
-    const hash = `html:${w}x${h}@${dpr}:${fnv1a323(`${html}\0${css}`)}`;
+    const hash = `html:${w}x${h}@${dpr}:${fnv1a324(`${html}\0${css}`)}`;
     return { html, css, hash };
   }
   touchCache(hash) {
@@ -11316,6 +12850,1336 @@ var AudioOrb3D = class extends Node3D {
     for (const pearl of frontPearls)
       drawPearl(pearl);
     ctx.globalCompositeOperation = prevComp;
+    ctx.restore();
+  }
+};
+
+// dist/blocks/index.js
+var blocks_exports = {};
+__export(blocks_exports, {
+  CommandPalette3D: () => CommandPalette3D,
+  EdgeGlowFrame: () => EdgeGlowFrame,
+  KineticWord: () => KineticWord,
+  LIQUID_GLASS_3D_WGSL: () => LIQUID_GLASS_3D_WGSL,
+  LIQUID_GLASS_MATERIAL_INDEX: () => LIQUID_GLASS_MATERIAL_INDEX,
+  LIQUID_GLASS_UNIFORM_BYTES: () => LIQUID_GLASS_UNIFORM_BYTES,
+  LIQUID_GLASS_UNIFORM_FLOATS: () => LIQUID_GLASS_UNIFORM_FLOATS,
+  LetterPortal: () => LetterPortal,
+  LiquidGlass3D: () => LiquidGlass3D,
+  MetricCounter: () => MetricCounter,
+  ProductCard3D: () => ProductCard3D,
+  SpecScrollWall: () => SpecScrollWall,
+  kineticSequence: () => kineticSequence,
+  packLiquidGlassUniforms: () => packLiquidGlassUniforms
+});
+
+// dist/blocks/kineticWord.js
+function autoKineticFontSize(charCount) {
+  if (charCount <= 1)
+    return 380;
+  if (charCount <= 8)
+    return 184;
+  if (charCount <= 14)
+    return 140;
+  if (charCount <= 22)
+    return 104;
+  return 80;
+}
+var KineticWord = class extends Node3D {
+  type = "kineticWord";
+  text;
+  segments;
+  theme;
+  color;
+  gradient;
+  kicker;
+  subtext;
+  nested;
+  fontSize;
+  accentIcon;
+  accentColor;
+  constructor(opts) {
+    super({
+      ...opts,
+      width: opts.width ?? 1380,
+      height: opts.height ?? 520,
+      castShadow: opts.castShadow ?? false,
+      dpr: opts.dpr ?? 2
+    });
+    this.text = opts.text;
+    this.segments = opts.segments;
+    this.theme = opts.theme ?? "dark";
+    this.color = opts.color;
+    this.gradient = opts.gradient;
+    this.kicker = opts.kicker;
+    this.subtext = opts.subtext;
+    this.nested = opts.nested;
+    this.fontSize = opts.fontSize;
+    this.accentIcon = opts.accentIcon;
+    this.accentColor = opts.accentColor;
+  }
+  getNormalizedSegments() {
+    if (this.segments && this.segments.length > 0) {
+      return this.segments.map((seg) => typeof seg === "string" ? { text: seg } : seg);
+    }
+    return [
+      {
+        text: this.text,
+        color: this.color,
+        gradient: this.gradient
+      }
+    ];
+  }
+  getEffectiveFontSize() {
+    if (this.fontSize !== void 0)
+      return this.fontSize;
+    const combined = this.segments ? this.segments.map((s) => typeof s === "string" ? s : s.text).join("") : this.text;
+    return autoKineticFontSize(Array.from(combined.trim()).length);
+  }
+  getDirtyHash(t) {
+    const w = Math.round(this.width.at(t));
+    const h = Math.round(this.height.at(t));
+    const segKey = this.segments ? this.segments.map((s) => typeof s === "string" ? s : `${s.text}|${s.color ?? ""}|${s.gradient?.join(",") ?? ""}|${s.icon ?? ""}|${s.iconColor ?? ""}`).join(";") : "";
+    const sig = [
+      this.text,
+      segKey,
+      this.theme,
+      this.color ?? "",
+      this.gradient?.join(",") ?? "",
+      this.kicker ?? "",
+      this.subtext ?? "",
+      this.nested ?? "",
+      String(this.fontSize ?? "auto"),
+      this.accentIcon ?? "",
+      this.accentColor ?? ""
+    ].join("::");
+    return `kword:${w}x${h}:${fnv1a32(sig)}`;
+  }
+  renderSurface(ctx, w, h, _t) {
+    const isDark = this.theme === "dark";
+    const defaultInk = isDark ? "#FFFFFF" : "#09090B";
+    const mutedInk = isDark ? "rgba(255, 255, 255, 0.56)" : "rgba(9, 9, 11, 0.52)";
+    const accentDefault = this.accentColor ?? "#FFD23F";
+    const segs = this.getNormalizedSegments();
+    let fontSize = this.getEffectiveFontSize();
+    const maxLineW = w * 0.92;
+    const measureTotalRow = (fs) => {
+      const tracking2 = -fs * 0.045;
+      ctx.font = `800 ${fs}px ${DISPLAY_FONT_STACK}`;
+      const iconSize = fs * 0.68;
+      const iconGap = fs * 0.22;
+      let totalW = 0;
+      for (const seg of segs) {
+        if (seg.icon) {
+          totalW += iconSize + (seg.text.length > 0 ? iconGap : 0);
+        }
+        if (seg.text.length > 0) {
+          totalW += measureTrackedTextWidth(ctx, seg.text, fs, tracking2);
+        }
+      }
+      if (this.accentIcon) {
+        totalW += iconGap + iconSize;
+      }
+      return { totalW, iconSize, iconGap };
+    };
+    let metrics = measureTotalRow(fontSize);
+    if (metrics.totalW > maxLineW && metrics.totalW > 0) {
+      const ratio = maxLineW / metrics.totalW;
+      fontSize = Math.max(28, Math.floor(fontSize * ratio));
+      metrics = measureTotalRow(fontSize);
+    }
+    const tracking = -fontSize * 0.045;
+    const hasKicker = Boolean(this.kicker && this.kicker.trim().length > 0);
+    const hasSubtext = Boolean(this.subtext && this.subtext.trim().length > 0);
+    const mainY = h * 0.5 + (hasKicker && !hasSubtext ? 18 : !hasKicker && hasSubtext ? -16 : 0);
+    ctx.save();
+    ctx.textBaseline = "middle";
+    if (hasKicker && this.kicker) {
+      const kickerSize = Math.max(16, Math.min(24, Math.round(fontSize * 0.16)));
+      const kickerY = Math.max(kickerSize + 10, mainY - fontSize * 0.62 - 14);
+      ctx.font = `700 ${kickerSize}px ${TEXT_FONT_STACK}`;
+      ctx.fillStyle = this.accentColor ?? mutedInk;
+      drawTrackedText(ctx, this.kicker.toUpperCase(), w * 0.5, kickerY, kickerSize, kickerSize * 0.18, "center");
+    }
+    ctx.font = `800 ${fontSize}px ${DISPLAY_FONT_STACK}`;
+    let cursorX = (w - metrics.totalW) * 0.5;
+    for (const seg of segs) {
+      if (seg.icon) {
+        const iconCx = cursorX + metrics.iconSize * 0.5;
+        drawAccentIcon(ctx, seg.icon, iconCx, mainY, metrics.iconSize, seg.iconColor ?? seg.color ?? accentDefault);
+        cursorX += metrics.iconSize + (seg.text.length > 0 ? metrics.iconGap : 0);
+      }
+      if (seg.text.length > 0) {
+        const segW = measureTrackedTextWidth(ctx, seg.text, fontSize, tracking);
+        if (seg.gradient && seg.gradient.length > 0) {
+          ctx.fillStyle = createHorizontalGradient(ctx, cursorX, cursorX + segW, seg.gradient);
+        } else {
+          ctx.fillStyle = seg.color ?? this.color ?? defaultInk;
+        }
+        drawTrackedText(ctx, seg.text, cursorX, mainY, fontSize, tracking, "left");
+        cursorX += segW;
+      }
+    }
+    if (this.accentIcon) {
+      cursorX += metrics.iconGap;
+      drawAccentIcon(ctx, this.accentIcon, cursorX + metrics.iconSize * 0.5, mainY, metrics.iconSize, accentDefault);
+    }
+    if (this.nested && this.nested.trim().length > 0) {
+      const nestedSize = Math.max(20, Math.round(fontSize * 0.16));
+      ctx.font = `800 ${nestedSize}px ${DISPLAY_FONT_STACK}`;
+      ctx.fillStyle = this.accentColor ?? (isDark ? "#FFD23F" : "#D3336A");
+      drawTrackedText(ctx, this.nested, w * 0.5 + fontSize * 0.03, mainY + fontSize * 0.11, nestedSize, -nestedSize * 0.03, "center");
+    }
+    if (hasSubtext && this.subtext) {
+      const subSize = Math.max(20, Math.min(30, Math.round(fontSize * 0.22)));
+      const subY = Math.min(h - subSize - 10, mainY + fontSize * 0.58 + 18);
+      ctx.font = `500 ${subSize}px ${TEXT_FONT_STACK}`;
+      ctx.fillStyle = mutedInk;
+      drawTrackedText(ctx, this.subtext, w * 0.5, subY, subSize, -subSize * 0.015, "center");
+    }
+    ctx.restore();
+  }
+};
+function kineticSequence(stage, beat, cues, opts = {}) {
+  const startBeat = opts.startBeat ?? 0;
+  const punchScale = opts.punchScale ?? 1.07;
+  const darkBg = opts.darkBg ?? "#09090B";
+  const lightBg = opts.lightBg ?? "#FFFFFF";
+  const words = cues.map((cue, idx) => {
+    const word = new KineticWord({
+      id: `kinetic-word-${idx}`,
+      text: cue.text,
+      segments: cue.segments,
+      theme: cue.theme ?? "dark",
+      color: cue.color,
+      gradient: cue.gradient,
+      kicker: cue.kicker,
+      subtext: cue.subtext,
+      nested: cue.nested,
+      fontSize: cue.fontSize,
+      accentIcon: cue.accentIcon,
+      accentColor: cue.accentColor,
+      scale: cue.scale ?? 1,
+      bloomBoost: cue.bloomBoost ?? 0,
+      opacity: 0
+    });
+    stage.add(word);
+    return word;
+  });
+  const scheduled = [];
+  let cursorBeat = startBeat;
+  for (let i = 0; i < cues.length; i++) {
+    const cue = cues[i];
+    const word = words[i];
+    const cueDur = beat.dur(cue.beats);
+    const theme = cue.theme ?? "dark";
+    const bg = cue.bg ?? (theme === "light" ? lightBg : darkBg);
+    const baseScale = cue.scale ?? 1;
+    const punchDur = Math.min(0.14, cueDur * 0.45);
+    const beatActions = [
+      stage.background.to(bg, { duration: 0 }),
+      word.opacity.to(1, { duration: 0 }),
+      word.scale.fromTo(punchScale * baseScale, baseScale, {
+        duration: punchDur,
+        ease: "easeOutCubic"
+      })
+    ];
+    if (i > 0) {
+      beatActions.push(words[i - 1].opacity.to(0, { duration: 0 }));
+    }
+    scheduled.push(beat.on(cursorBeat, ...beatActions));
+    cursorBeat += cue.beats;
+  }
+  if (words.length > 0) {
+    scheduled.push(beat.on(cursorBeat, words[words.length - 1].opacity.to(0, { duration: 0 })));
+  }
+  return createAllAction(scheduled);
+}
+
+// dist/blocks/letterPortal.js
+var PORTAL_CANDIDATES = /* @__PURE__ */ new Set(["o", "O", "e", "E", "a", "A", "0"]);
+function pickFocusIndex(word, explicit) {
+  const chars = Array.from(word);
+  if (chars.length === 0)
+    return 0;
+  if (explicit !== void 0 && Number.isFinite(explicit)) {
+    return clamp(Math.floor(explicit), 0, chars.length - 1);
+  }
+  for (let i = 0; i < chars.length; i++) {
+    if (PORTAL_CANDIDATES.has(chars[i]))
+      return i;
+  }
+  return Math.floor(chars.length / 2);
+}
+var LetterPortal = class extends Node3D {
+  type = "letterPortal";
+  word;
+  focusIndex;
+  theme;
+  accentColor;
+  fontSize;
+  constructor(opts = {}) {
+    super({
+      ...opts,
+      width: opts.width ?? 2400,
+      height: opts.height ?? 960,
+      opacity: opts.opacity ?? 0,
+      castShadow: opts.castShadow ?? false,
+      dpr: opts.dpr ?? 2
+    });
+    this.word = opts.word ?? "Motion";
+    this.focusIndex = pickFocusIndex(this.word, opts.focusIndex);
+    this.theme = opts.theme ?? "light";
+    this.accentColor = opts.accentColor;
+    this.fontSize = opts.fontSize ?? 290;
+  }
+  /** Measures exact optical offset `(dx, dy)` in world px from centered word origin to focus glyph counter. */
+  measureFocusOffset() {
+    const chars = Array.from(this.word);
+    if (chars.length === 0)
+      return [0, 0];
+    const focusIdx = clamp(this.focusIndex, 0, chars.length - 1);
+    const fs = this.fontSize;
+    const tracking = -fs * 0.04;
+    const focusChar = chars[focusIdx];
+    const isLowerCounter = focusChar >= "a" && focusChar <= "z";
+    let ctx = null;
+    if (typeof OffscreenCanvas !== "undefined") {
+      ctx = new OffscreenCanvas(16, 16).getContext("2d");
+    } else if (typeof document !== "undefined" && typeof document.createElement === "function") {
+      ctx = document.createElement("canvas").getContext("2d");
+    }
+    if (ctx) {
+      ctx.font = `800 ${fs}px ${DISPLAY_FONT_STACK}`;
+      const widths2 = chars.map((ch) => safeMeasureWidth(ctx, ch, fs));
+      const totalW2 = widths2.reduce((a, b) => a + b, 0) + tracking * Math.max(0, chars.length - 1);
+      let focusCenter2 = 0;
+      for (let i = 0; i < focusIdx; i++) {
+        focusCenter2 += widths2[i] + tracking;
+      }
+      focusCenter2 += widths2[focusIdx] * 0.5;
+      const dy = isLowerCounter ? -fs * 0.045 : 0;
+      return [focusCenter2 - totalW2 * 0.5, dy];
+    }
+    const charW = (ch) => {
+      if (ch === "i" || ch === "l" || ch === "I" || ch === "!" || ch === ".")
+        return fs * 0.28;
+      if (ch === "t" || ch === "f" || ch === "r" || ch === "j")
+        return fs * 0.38;
+      if (ch === "m" || ch === "w" || ch === "M" || ch === "W")
+        return fs * 0.86;
+      return ch >= "A" && ch <= "Z" ? fs * 0.72 : fs * 0.58;
+    };
+    const widths = chars.map(charW);
+    const totalW = widths.reduce((a, b) => a + b, 0) + tracking * Math.max(0, chars.length - 1);
+    let focusCenter = 0;
+    for (let i = 0; i < focusIdx; i++) {
+      focusCenter += widths[i] + tracking;
+    }
+    focusCenter += widths[focusIdx] * 0.5;
+    return [focusCenter - totalW * 0.5, isLowerCounter ? -fs * 0.045 : 0];
+  }
+  /**
+   * Executes the full typographic portal dive: holds the centered word briefly,
+   * accelerates `scale` exponentially (`1 -> 26`) while gliding the target glyph's counter
+   * straight into `(0, 0)`, flips `stage.background` to `nextBg`, and fades seamlessly at exit.
+   */
+  dive(stage, opts = {}) {
+    const duration = Math.max(0.05, opts.duration ?? 0.9);
+    const holdRatio = clamp(opts.holdRatio ?? 0.18, 0, 0.85);
+    const holdDur = duration * holdRatio;
+    const zoomDur = Math.max(0.01, duration - holdDur);
+    const bgFlipAt = duration * 0.92;
+    const maxScale = opts.maxScale ?? 26;
+    const portalBg = this.theme === "light" ? "#FFFFFF" : "#09090B";
+    const nextBg = opts.nextBg ?? "#09090B";
+    const [offsetX, offsetY] = this.measureFocusOffset();
+    const targetShiftX = -offsetX * maxScale;
+    const targetShiftY = -offsetY * maxScale;
+    return createAllAction([
+      stage.background.to(portalBg, { duration: 0 }),
+      createChainAction([
+        this.opacity.to(1, { duration: 0 }),
+        createWaitAction(Math.max(0, duration - 0.08)),
+        this.opacity.to(0, { duration: 0.08, ease: "easeInCubic" })
+      ]),
+      createChainAction([
+        this.x.to(0, { duration: 0 }),
+        createWaitAction(holdDur),
+        this.x.fromTo(0, targetShiftX, { duration: zoomDur, ease: "easeInExpo" })
+      ]),
+      createChainAction([
+        this.y.to(0, { duration: 0 }),
+        createWaitAction(holdDur),
+        this.y.fromTo(0, targetShiftY, { duration: zoomDur, ease: "easeInExpo" })
+      ]),
+      createChainAction([
+        this.scale.to(1, { duration: 0 }),
+        createWaitAction(holdDur),
+        this.scale.fromTo(1, maxScale, { duration: zoomDur, ease: "easeInExpo" })
+      ]),
+      createChainAction([
+        createWaitAction(bgFlipAt),
+        stage.background.to(nextBg, { duration: 0 })
+      ])
+    ]);
+  }
+  getDirtyHash(t) {
+    const w = Math.round(this.width.at(t));
+    const h = Math.round(this.height.at(t));
+    const sig = `${this.word}:${this.focusIndex}:${this.theme}:${this.accentColor ?? ""}:${this.fontSize}`;
+    return `lportal:${w}x${h}:${fnv1a32(sig)}`;
+  }
+  renderSurface(ctx, w, h, _t) {
+    const chars = Array.from(this.word);
+    if (chars.length === 0)
+      return;
+    const focusIdx = clamp(this.focusIndex, 0, chars.length - 1);
+    const ink = this.theme === "light" ? "#09090B" : "#FFFFFF";
+    const fs = this.fontSize;
+    const tracking = -fs * 0.04;
+    ctx.save();
+    ctx.font = `800 ${fs}px ${DISPLAY_FONT_STACK}`;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    const widths = chars.map((ch) => safeMeasureWidth(ctx, ch, fs));
+    const totalW = widths.reduce((a, b) => a + b, 0) + tracking * Math.max(0, chars.length - 1);
+    const startX = (w - totalW) * 0.5;
+    const focusChar = chars[focusIdx];
+    const isLowerCounter = focusChar >= "a" && focusChar <= "z";
+    const baselineY = h * 0.5 - (isLowerCounter ? fs * 0.04 : 0);
+    let cursorX = startX;
+    for (let i = 0; i < chars.length; i++) {
+      ctx.fillStyle = i === focusIdx && this.accentColor ? this.accentColor : ink;
+      ctx.fillText(chars[i], cursorX, baselineY);
+      cursorX += widths[i] + tracking;
+    }
+    ctx.restore();
+  }
+};
+
+// dist/blocks/edgeGlowFrame.js
+var DEFAULT_PALETTE = ["#FF6B35", "#EC4899", "#A855F7", "#38BDF8", "#FFD23F"];
+var EdgeGlowFrame = class extends Node3D {
+  type = "edgeGlowFrame";
+  palette;
+  thickness;
+  cornerRadius;
+  speed;
+  intensity;
+  constructor(opts = {}) {
+    super({
+      ...opts,
+      width: opts.width ?? 1480,
+      height: opts.height ?? 836,
+      z: opts.z ?? 6,
+      stylize: opts.stylize ?? false,
+      bloomBoost: opts.bloomBoost ?? 0.65,
+      renderOrder: opts.renderOrder ?? 50,
+      castShadow: opts.castShadow ?? false,
+      dpr: opts.dpr ?? 1
+    });
+    this.palette = opts.palette && opts.palette.length > 0 ? [...opts.palette] : [...DEFAULT_PALETTE];
+    this.thickness = Math.max(8, opts.thickness ?? 56);
+    this.cornerRadius = Math.max(0, opts.cornerRadius ?? 28);
+    this.speed = opts.speed ?? 1.4;
+    this.intensity = new Prop(opts.intensity ?? 1, "number");
+  }
+  /** Smoothly illuminates the chromatic edge aura (`opacity -> 1`, `intensity -> 1`). */
+  ignite(opts = {}) {
+    const tween = {
+      duration: 0.45,
+      ease: "easeOutCubic",
+      ...opts
+    };
+    return createAllAction([this.opacity.to(1, tween), this.intensity.to(1, tween)]);
+  }
+  /** Smoothly fades out the edge aura (`opacity -> 0`). */
+  extinguish(opts = {}) {
+    return this.opacity.to(0, {
+      duration: 0.35,
+      ease: "easeInCubic",
+      ...opts
+    });
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [...super.getProps(), this.intensity];
+  }
+  getDirtyHash(t) {
+    const w = Math.round(this.width.at(t));
+    const h = Math.round(this.height.at(t));
+    const qTime = Math.round(t * 60);
+    const qIntensity = Math.round(clamp(this.intensity.at(t), 0, 2) * 100);
+    const palKey = fnv1a32(this.palette.join(","));
+    return `eglow:${w}x${h}:${qTime}:${qIntensity}:${this.thickness}:${this.cornerRadius}:${this.speed}:${palKey}`;
+  }
+  renderSurface(ctx, w, h, t) {
+    const inten = clamp(this.intensity.at(t), 0, 2);
+    if (inten <= 5e-3)
+      return;
+    const pal = this.palette.length > 0 ? this.palette : DEFAULT_PALETTE;
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const diag = Math.hypot(w, h) * 0.52;
+    const angle = t * this.speed;
+    const buildRotatingGrad = (ang) => {
+      const dx = Math.cos(ang) * diag;
+      const dy = Math.sin(ang) * diag;
+      const grad = ctx.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy);
+      const count = pal.length;
+      for (let i = 0; i <= count; i++) {
+        grad.addColorStop(i / count, pal[i % count]);
+      }
+      return grad;
+    };
+    const primaryGrad = buildRotatingGrad(angle);
+    const secondaryGrad = buildRotatingGrad(-angle * 0.72 + Math.PI * 0.5);
+    const th = this.thickness;
+    const r = this.cornerRadius;
+    ctx.save();
+    traceRoundedRect(ctx, 0, 0, w, h, r);
+    ctx.clip();
+    const hasFilter = typeof ctx.filter === "string";
+    const blurWide = Math.round(clamp(th * 0.85, 18, 64));
+    const blurTight = Math.round(clamp(th * 0.28, 8, 24));
+    if (hasFilter) {
+      ctx.save();
+      ctx.filter = `blur(${blurWide}px)`;
+      ctx.globalAlpha = clamp(0.72 * inten, 0, 0.95);
+      ctx.strokeStyle = primaryGrad;
+      ctx.lineWidth = th * 1.45;
+      traceRoundedRect(ctx, 0, 0, w, h, r);
+      ctx.stroke();
+      ctx.restore();
+      ctx.save();
+      ctx.filter = `blur(${Math.round(blurWide * 0.65)}px)`;
+      ctx.globalAlpha = clamp(0.55 * inten, 0, 0.88);
+      ctx.strokeStyle = secondaryGrad;
+      ctx.lineWidth = th * 0.88;
+      traceRoundedRect(ctx, 0, 0, w, h, r);
+      ctx.stroke();
+      ctx.restore();
+      ctx.save();
+      ctx.filter = `blur(${blurTight}px)`;
+      ctx.globalAlpha = clamp(0.85 * inten, 0, 1);
+      ctx.strokeStyle = primaryGrad;
+      ctx.lineWidth = Math.max(8, th * 0.34);
+      traceRoundedRect(ctx, 0, 0, w, h, r);
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      ctx.save();
+      ctx.globalAlpha = clamp(0.45 * inten, 0, 0.85);
+      ctx.strokeStyle = primaryGrad;
+      ctx.lineWidth = th * 0.9;
+      traceRoundedRect(ctx, 0, 0, w, h, r);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.globalAlpha = clamp(0.75 * inten, 0, 0.95);
+    ctx.strokeStyle = primaryGrad;
+    ctx.lineWidth = 4;
+    traceRoundedRect(ctx, 1, 1, w - 2, h - 2, Math.max(0, r - 1));
+    ctx.stroke();
+    ctx.restore();
+    ctx.restore();
+  }
+};
+
+// dist/blocks/productCard3d.js
+function defaultCardDimensions(variant) {
+  switch (variant) {
+    case "silicon":
+      return [520, 520, 36];
+    case "glass":
+      return [680, 380, 28];
+    case "bento":
+    default:
+      return [780, 360, 28];
+  }
+}
+var ProductCard3D = class extends Node3D {
+  type = "productCard3d";
+  variant;
+  theme;
+  kicker;
+  title;
+  subtitle;
+  accent;
+  pills;
+  radius;
+  constructor(opts) {
+    const variant = opts.variant ?? "bento";
+    const [defW, defH, defR] = defaultCardDimensions(variant);
+    super({
+      ...opts,
+      width: opts.width ?? defW,
+      height: opts.height ?? defH,
+      castShadow: opts.castShadow ?? true,
+      dpr: opts.dpr ?? 2,
+      glass: opts.glass ?? (variant === "glass" ? { ior: 1.14, roughness: 0.24, rimSpecular: 0.78 } : void 0)
+    });
+    this.variant = variant;
+    this.theme = opts.theme ?? "dark";
+    this.kicker = opts.kicker;
+    this.title = opts.title;
+    this.subtitle = opts.subtitle;
+    this.accent = opts.accent ?? "#FFD23F";
+    this.pills = opts.pills;
+    this.radius = Math.max(0, opts.radius ?? defR);
+  }
+  /** Crisp 3D spring reveal (`opacity 0->1`, `scale 0.86->1`, `rotY -14->0`, `z -80->initial`). */
+  reveal(opts = {}) {
+    const fromZ = opts.fromZ ?? -80;
+    const fromRotY = opts.fromRotY ?? -14;
+    const fromScale = opts.fromScale ?? 0.86;
+    const delay = opts.delay;
+    const tween = {
+      duration: opts.duration,
+      ease: opts.ease ?? spring.snappy,
+      delay
+    };
+    const fadeDur = opts.duration !== void 0 ? Math.min(0.28, opts.duration * 0.55) : 0.24;
+    return createAllAction([
+      this.opacity.fromTo(0, 1, { duration: fadeDur, ease: "easeOutCubic", delay }),
+      this.scale.fromTo(fromScale, 1, tween),
+      this.rotY.fromTo(fromRotY, 0, tween),
+      this.z.fromTo(fromZ, this.z.initial, tween)
+    ]);
+  }
+  getDirtyHash(t) {
+    const w = Math.round(this.width.at(t));
+    const h = Math.round(this.height.at(t));
+    const sig = [
+      this.variant,
+      this.theme,
+      this.kicker ?? "",
+      this.title,
+      this.subtitle ?? "",
+      this.accent,
+      this.pills?.join("|") ?? "",
+      String(this.radius)
+    ].join("::");
+    return `pcard:${w}x${h}:${fnv1a32(sig)}`;
+  }
+  renderSurface(ctx, w, h, _t) {
+    if (this.variant === "silicon") {
+      this.renderSilicon(ctx, w, h);
+    } else if (this.variant === "glass") {
+      this.renderGlass(ctx, w, h);
+    } else {
+      this.renderBento(ctx, w, h);
+    }
+  }
+  renderSilicon(ctx, w, h) {
+    const isDark = this.theme === "dark";
+    const r = this.radius;
+    ctx.save();
+    traceRoundedRect(ctx, 1, 1, w - 2, h - 2, r);
+    const bodyGrad = ctx.createLinearGradient(0, 0, w, h);
+    if (isDark) {
+      bodyGrad.addColorStop(0, "#2B2B31");
+      bodyGrad.addColorStop(0.32, "#1A1A1F");
+      bodyGrad.addColorStop(0.68, "#26262C");
+      bodyGrad.addColorStop(1, "#121216");
+    } else {
+      bodyGrad.addColorStop(0, "#F6F6F9");
+      bodyGrad.addColorStop(0.35, "#E4E4EA");
+      bodyGrad.addColorStop(0.7, "#F2F2F6");
+      bodyGrad.addColorStop(1, "#D7D7E0");
+    }
+    ctx.fillStyle = bodyGrad;
+    ctx.fill();
+    ctx.clip();
+    const sheen = ctx.createLinearGradient(0, 0, w * 0.85, h * 0.85);
+    sheen.addColorStop(0, isDark ? "rgba(255,255,255,0.09)" : "rgba(255,255,255,0.65)");
+    sheen.addColorStop(0.45, "rgba(255,255,255,0)");
+    sheen.addColorStop(1, isDark ? "rgba(0,0,0,0.28)" : "rgba(0,0,0,0.06)");
+    ctx.fillStyle = sheen;
+    ctx.fillRect(0, 0, w, h);
+    const inset = Math.round(Math.min(w, h) * 0.055);
+    traceRoundedRect(ctx, inset, inset, w - inset * 2, h - inset * 2, Math.max(8, r - inset * 0.45));
+    ctx.strokeStyle = isDark ? "rgba(255,255,255,0.1)" : "rgba(24,24,27,0.12)";
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    const dotOffset = inset + 16;
+    const dotColor = isDark ? "rgba(255,255,255,0.22)" : "rgba(24,24,27,0.22)";
+    const corners = [
+      [dotOffset, dotOffset],
+      [w - dotOffset, dotOffset],
+      [dotOffset, h - dotOffset],
+      [w - dotOffset, h - dotOffset]
+    ];
+    for (const [dx, dy] of corners) {
+      ctx.beginPath();
+      ctx.arc(dx, dy, 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = dotColor;
+      ctx.fill();
+    }
+    const emblemSize = Math.min(w, h) * 0.14;
+    const emblemCx = w * 0.5;
+    const emblemCy = h * 0.29;
+    traceRoundedRect(ctx, emblemCx - emblemSize * 0.5, emblemCy - emblemSize * 0.5, emblemSize, emblemSize, emblemSize * 0.24);
+    ctx.strokeStyle = isDark ? "rgba(255,255,255,0.34)" : "rgba(24,24,27,0.34)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    const coreSize = emblemSize * 0.46;
+    traceRoundedRect(ctx, emblemCx - coreSize * 0.5, emblemCy - coreSize * 0.5, coreSize, coreSize, coreSize * 0.24);
+    ctx.fillStyle = this.accent;
+    ctx.fill();
+    ctx.strokeStyle = isDark ? "rgba(255,255,255,0.24)" : "rgba(24,24,27,0.24)";
+    ctx.lineWidth = 1.6;
+    for (let i = -1; i <= 1; i++) {
+      const offset = i * emblemSize * 0.24;
+      ctx.beginPath();
+      ctx.moveTo(emblemCx + offset, emblemCy - emblemSize * 0.5);
+      ctx.lineTo(emblemCx + offset, emblemCy - emblemSize * 0.5 - 9);
+      ctx.moveTo(emblemCx + offset, emblemCy + emblemSize * 0.5);
+      ctx.lineTo(emblemCx + offset, emblemCy + emblemSize * 0.5 + 9);
+      ctx.moveTo(emblemCx - emblemSize * 0.5, emblemCy + offset);
+      ctx.lineTo(emblemCx - emblemSize * 0.5 - 9, emblemCy + offset);
+      ctx.moveTo(emblemCx + emblemSize * 0.5, emblemCy + offset);
+      ctx.lineTo(emblemCx + emblemSize * 0.5 + 9, emblemCy + offset);
+      ctx.stroke();
+    }
+    ctx.textBaseline = "middle";
+    if (this.kicker) {
+      const kSize = 18;
+      ctx.font = `700 ${kSize}px ${TEXT_FONT_STACK}`;
+      ctx.fillStyle = isDark ? this.accent : "#18181B";
+      drawTrackedText(ctx, this.kicker.toUpperCase(), w * 0.5, h * 0.44, kSize, kSize * 0.18, "center");
+    }
+    let titleFs = Math.min(86, Math.round(w * 0.165));
+    ctx.font = `800 ${titleFs}px ${DISPLAY_FONT_STACK}`;
+    const measured = measureTrackedTextWidth(ctx, this.title, titleFs, -titleFs * 0.04);
+    if (measured > w * 0.8 && measured > 0) {
+      titleFs = Math.max(30, Math.floor(titleFs * (w * 0.8 / measured)));
+      ctx.font = `800 ${titleFs}px ${DISPLAY_FONT_STACK}`;
+    }
+    ctx.fillStyle = isDark ? "#FFFFFF" : "#09090B";
+    drawTrackedText(ctx, this.title, w * 0.5, h * 0.57, titleFs, -titleFs * 0.04, "center");
+    if (this.subtitle) {
+      const subFs = 23;
+      ctx.font = `600 ${subFs}px ${TEXT_FONT_STACK}`;
+      ctx.fillStyle = isDark ? "rgba(255,255,255,0.72)" : "rgba(9,9,11,0.72)";
+      drawTrackedText(ctx, this.subtitle, w * 0.5, h * 0.72, subFs, 0.2, "center");
+    }
+    const stripW = w * 0.34;
+    const stripH = 4;
+    traceRoundedRect(ctx, (w - stripW) * 0.5, h - inset - 22, stripW, stripH, 2);
+    ctx.fillStyle = this.accent;
+    ctx.fill();
+    ctx.restore();
+    ctx.save();
+    traceRoundedRect(ctx, 1, 1, w - 2, h - 2, r);
+    const bevelGrad = ctx.createLinearGradient(0, 0, w, h);
+    bevelGrad.addColorStop(0, isDark ? "rgba(255,255,255,0.34)" : "rgba(255,255,255,0.9)");
+    bevelGrad.addColorStop(0.5, isDark ? "rgba(255,255,255,0.1)" : "rgba(24,24,27,0.14)");
+    bevelGrad.addColorStop(1, isDark ? "rgba(255,255,255,0.18)" : "rgba(24,24,27,0.22)");
+    ctx.strokeStyle = bevelGrad;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+  }
+  renderBento(ctx, w, h) {
+    const isDark = this.theme === "dark";
+    const r = this.radius;
+    const pad = Math.round(Math.min(w, h) * 0.125);
+    ctx.save();
+    traceRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r);
+    ctx.fillStyle = isDark ? "#18181B" : "#FFFFFF";
+    ctx.fill();
+    ctx.clip();
+    if (isDark) {
+      ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+      ctx.fillRect(0, 0, w, 1.5);
+    }
+    this.renderCardCopyAndPills(ctx, w, h, pad, isDark);
+    ctx.restore();
+    ctx.save();
+    traceRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r);
+    ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.22)" : "rgba(24, 24, 27, 0.14)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+  }
+  renderGlass(ctx, w, h) {
+    const isDark = this.theme === "dark";
+    const r = this.radius;
+    const pad = Math.round(Math.min(w, h) * 0.12);
+    ctx.save();
+    traceRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r);
+    const glassGrad = ctx.createLinearGradient(0, 0, w * 0.4, h);
+    if (isDark) {
+      glassGrad.addColorStop(0, "rgba(38, 38, 44, 0.78)");
+      glassGrad.addColorStop(1, "rgba(20, 20, 24, 0.66)");
+    } else {
+      glassGrad.addColorStop(0, "rgba(255, 255, 255, 0.84)");
+      glassGrad.addColorStop(1, "rgba(244, 244, 248, 0.68)");
+    }
+    ctx.fillStyle = glassGrad;
+    ctx.fill();
+    ctx.clip();
+    const sheen = ctx.createLinearGradient(0, 0, w, h * 0.7);
+    sheen.addColorStop(0, isDark ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.55)");
+    sheen.addColorStop(0.45, "rgba(255,255,255,0)");
+    ctx.fillStyle = sheen;
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = isDark ? "rgba(255,255,255,0.28)" : "rgba(255,255,255,0.92)";
+    ctx.fillRect(r * 0.6, 0.75, w - r * 1.2, 1.5);
+    this.renderCardCopyAndPills(ctx, w, h, pad, isDark);
+    ctx.restore();
+    ctx.save();
+    traceRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r);
+    ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.24)" : "rgba(24, 24, 27, 0.14)";
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    ctx.restore();
+  }
+  renderCardCopyAndPills(ctx, w, h, pad, isDark) {
+    const contentW = w - pad * 2;
+    ctx.textBaseline = "top";
+    let cursorY = pad;
+    if (this.kicker) {
+      const kSize = 19;
+      ctx.font = `700 ${kSize}px ${TEXT_FONT_STACK}`;
+      ctx.fillStyle = this.accent;
+      drawTrackedText(ctx, this.kicker.toUpperCase(), pad, cursorY, kSize, kSize * 0.15, "left");
+      cursorY += kSize + 18;
+    }
+    let titleFs = Math.min(82, Math.round(h * 0.21));
+    ctx.font = `800 ${titleFs}px ${DISPLAY_FONT_STACK}`;
+    const measuredTitle = measureTrackedTextWidth(ctx, this.title, titleFs, -titleFs * 0.04);
+    if (measuredTitle > contentW && measuredTitle > 0) {
+      titleFs = Math.max(28, Math.floor(titleFs * (contentW / measuredTitle)));
+      ctx.font = `800 ${titleFs}px ${DISPLAY_FONT_STACK}`;
+    }
+    ctx.fillStyle = isDark ? "#FFFFFF" : "#18181B";
+    drawTrackedText(ctx, this.title, pad, cursorY, titleFs, -titleFs * 0.04, "left");
+    cursorY += titleFs + 16;
+    if (this.subtitle) {
+      const subFs = 26;
+      ctx.font = `500 ${subFs}px ${TEXT_FONT_STACK}`;
+      ctx.fillStyle = isDark ? "rgba(244, 244, 245, 0.78)" : "#52525B";
+      ctx.textAlign = "left";
+      ctx.fillText(this.subtitle, pad, cursorY, contentW);
+    }
+    if (this.pills && this.pills.length > 0) {
+      const pillFs = 18;
+      const pillH = 42;
+      const pillPadX = 20;
+      const pillGap = 12;
+      const pillY = h - pad - pillH;
+      let px = pad;
+      ctx.font = `600 ${pillFs}px ${TEXT_FONT_STACK}`;
+      ctx.textBaseline = "middle";
+      for (const label of this.pills) {
+        const textW = safeMeasureWidth(ctx, label, pillFs);
+        const pillW = textW + pillPadX * 2;
+        if (px + pillW > w - pad + 4)
+          break;
+        traceRoundedRect(ctx, px, pillY, pillW, pillH, pillH * 0.5);
+        ctx.fillStyle = isDark ? "rgba(255, 255, 255, 0.11)" : "#F5F5F7";
+        ctx.fill();
+        ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.2)" : "rgba(24, 24, 27, 0.12)";
+        ctx.lineWidth = 1.25;
+        ctx.stroke();
+        ctx.fillStyle = isDark ? "#FFFFFF" : "#18181B";
+        ctx.textAlign = "center";
+        ctx.fillText(label, px + pillW * 0.5, pillY + pillH * 0.5 + 0.5);
+        px += pillW + pillGap;
+      }
+    }
+  }
+};
+
+// dist/blocks/specScrollWall.js
+var SpecScrollWall = class extends Node3D {
+  type = "specScrollWall";
+  lines;
+  theme;
+  highlightIndex;
+  accent;
+  fontSize;
+  lineHeight;
+  progress;
+  constructor(opts) {
+    super({
+      ...opts,
+      width: opts.width ?? 1380,
+      height: opts.height ?? 820,
+      castShadow: opts.castShadow ?? false,
+      dpr: opts.dpr ?? 2
+    });
+    this.lines = opts.lines;
+    this.theme = opts.theme ?? "dark";
+    this.highlightIndex = opts.highlightIndex;
+    this.accent = opts.accent ?? "#FFD23F";
+    this.fontSize = opts.fontSize ?? 54;
+    this.lineHeight = opts.lineHeight ?? 1.28;
+    this.progress = new Prop(opts.progress ?? 0, "number");
+  }
+  /** Reveals the wall, scrolls `progress` from `0 -> 1`, and optionally snaps `opacity` to `0` at end. */
+  scroll(opts = {}) {
+    const duration = Math.max(0.05, opts.duration ?? 1.8);
+    const ease = opts.ease ?? "easeInOutCubic";
+    const fadeOut = opts.fadeOut ?? true;
+    const steps = [];
+    if (opts.delay && opts.delay > 0) {
+      steps.push(createWaitAction(opts.delay));
+    }
+    steps.push(this.opacity.to(1, { duration: 0 }));
+    steps.push(this.progress.fromTo(0, 1, { duration, ease }));
+    if (fadeOut) {
+      steps.push(this.opacity.to(0, { duration: 0 }));
+    }
+    return createChainAction(steps);
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [...super.getProps(), this.progress];
+  }
+  getDirtyHash(t) {
+    const w = Math.round(this.width.at(t));
+    const h = Math.round(this.height.at(t));
+    const qProg = Math.round(clamp(this.progress.at(t), 0, 1) * 1e3);
+    const sig = `${this.theme}:${this.highlightIndex ?? -1}:${this.accent}:${this.fontSize}:${this.lineHeight}:${this.lines.join("\n")}`;
+    return `specwall:${w}x${h}:${qProg}:${fnv1a32(sig)}`;
+  }
+  renderSurface(ctx, w, h, t) {
+    if (this.lines.length === 0)
+      return;
+    const isDark = this.theme === "dark";
+    const baseInk = isDark ? "#FFFFFF" : "#09090B";
+    const p = clamp(this.progress.at(t), 0, 1);
+    const fs = this.fontSize;
+    const step = fs * this.lineHeight;
+    const totalH = Math.max(0, (this.lines.length - 1) * step);
+    const startY = h * 0.82;
+    const endY = h * 0.18 - totalH;
+    const baseY = lerp(startY, endY, p);
+    const maxLineW = w * 0.9;
+    ctx.save();
+    ctx.textBaseline = "middle";
+    for (let i = 0; i < this.lines.length; i++) {
+      const y = baseY + i * step;
+      if (y < -step || y > h + step)
+        continue;
+      const text = this.lines[i];
+      const isHighlight = this.highlightIndex === i;
+      let lineFs = fs;
+      const tracking = -lineFs * 0.035;
+      ctx.font = `800 ${lineFs}px ${DISPLAY_FONT_STACK}`;
+      const measured = measureTrackedTextWidth(ctx, text, lineFs, tracking);
+      if (measured > maxLineW && measured > 0) {
+        lineFs = Math.max(22, Math.floor(lineFs * (maxLineW / measured)));
+        ctx.font = `800 ${lineFs}px ${DISPLAY_FONT_STACK}`;
+      }
+      const distNorm = Math.abs(y - h * 0.5) / (h * 0.5);
+      const focusAlpha = isHighlight ? 1 : clamp(1 - distNorm * 0.28, 0.58, 1);
+      ctx.save();
+      ctx.globalAlpha = focusAlpha;
+      ctx.fillStyle = isHighlight ? this.accent : baseInk;
+      drawTrackedText(ctx, text, w * 0.5, y, lineFs, -lineFs * 0.035, "center");
+      ctx.restore();
+    }
+    ctx.globalCompositeOperation = "destination-in";
+    const maskGrad = ctx.createLinearGradient(0, 0, 0, h);
+    maskGrad.addColorStop(0, "rgba(0, 0, 0, 0)");
+    maskGrad.addColorStop(0.16, "rgba(0, 0, 0, 1)");
+    maskGrad.addColorStop(0.84, "rgba(0, 0, 0, 1)");
+    maskGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = maskGrad;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  }
+};
+
+// dist/blocks/commandPalette3d.js
+var CommandPalette3D = class extends Node3D {
+  type = "commandPalette3d";
+  query;
+  placeholder;
+  items;
+  progress;
+  activeIndex;
+  theme;
+  accent;
+  radius;
+  constructor(opts) {
+    super({
+      ...opts,
+      width: opts.width ?? 780,
+      height: opts.height ?? 410,
+      castShadow: opts.castShadow ?? true,
+      dpr: opts.dpr ?? 2,
+      glass: opts.glass ?? { ior: 1.12, roughness: 0.25, rimSpecular: 0.7 }
+    });
+    this.query = opts.query;
+    this.placeholder = opts.placeholder ?? "Type a command or search...";
+    this.items = opts.items;
+    this.progress = new Prop(opts.progress ?? 0, "number");
+    this.activeIndex = new Prop(opts.activeIndex ?? 0, "number");
+    this.theme = opts.theme ?? "dark";
+    this.accent = opts.accent ?? "#FFD23F";
+    this.radius = Math.max(0, opts.radius ?? 20);
+  }
+  /** Progressively types `query` from `0 -> 1`. */
+  typeQuery(opts = {}) {
+    return this.progress.fromTo(0, 1, {
+      duration: 0.9,
+      ease: "linear",
+      ...opts
+    });
+  }
+  /** Alias for `typeQuery()` — progressively types `query` from `0 -> 1`. */
+  search(opts = {}) {
+    return this.typeQuery(opts);
+  }
+  /** Smoothly glides the active selection highlight to `index`. */
+  select(index, opts = {}) {
+    return this.activeIndex.to(index, {
+      duration: 0.24,
+      ease: spring.snappy,
+      ...opts
+    });
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [...super.getProps(), this.progress, this.activeIndex];
+  }
+  getVisibleChars(t) {
+    return Math.round(clamp(this.progress.at(t), 0, 1) * this.query.length);
+  }
+  isCaretOn(t, visChars) {
+    if (visChars < this.query.length)
+      return true;
+    return Math.floor(Math.max(0, t) * 2) % 2 === 0;
+  }
+  getDirtyHash(t) {
+    const w = Math.round(this.width.at(t));
+    const h = Math.round(this.height.at(t));
+    const visChars = this.getVisibleChars(t);
+    const caretOn = this.isCaretOn(t, visChars) ? 1 : 0;
+    const qActive = Math.round(this.activeIndex.at(t) * 100);
+    const itemsSig = this.items.map((it) => `${it.label}|${it.shortcut ?? ""}|${it.category ?? ""}|${it.accent ?? ""}`).join(";");
+    const sig = `${this.query}:${this.placeholder}:${this.theme}:${this.accent}:${this.radius}:${itemsSig}`;
+    return `cmdp:${w}x${h}:${visChars}:${caretOn}:${qActive}:${fnv1a32(sig)}`;
+  }
+  renderSurface(ctx, w, h, t) {
+    const isDark = this.theme === "dark";
+    const r = this.radius;
+    const bg = isDark ? "#141418" : "#FFFFFF";
+    const border = isDark ? "rgba(255, 255, 255, 0.14)" : "rgba(24, 24, 27, 0.12)";
+    const divider = isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(24, 24, 27, 0.08)";
+    const ink = isDark ? "#F4F4F5" : "#18181B";
+    const muted = isDark ? "#71717A" : "#71717A";
+    const rowHighlightBg = isDark ? "rgba(255, 255, 255, 0.09)" : "#F5F5F7";
+    const keycapBg = isDark ? "rgba(255, 255, 255, 0.08)" : "#F5F5F7";
+    const keycapBorder = isDark ? "rgba(255, 255, 255, 0.14)" : "rgba(24, 24, 27, 0.12)";
+    const headerH = 74;
+    const footerH = 38;
+    const padX = 24;
+    const visChars = this.getVisibleChars(t);
+    const typed = this.query.slice(0, visChars);
+    ctx.save();
+    traceRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r);
+    ctx.fillStyle = bg;
+    ctx.fill();
+    ctx.clip();
+    if (isDark) {
+      ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
+      ctx.fillRect(0, 0, w, 1.25);
+    }
+    const iconCx = padX + 12;
+    const iconCy = headerH * 0.5;
+    ctx.save();
+    ctx.strokeStyle = muted;
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(iconCx - 2, iconCy - 2, 8.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(iconCx + 4.5, iconCy + 4.5);
+    ctx.lineTo(iconCx + 10, iconCy + 10);
+    ctx.stroke();
+    ctx.restore();
+    const queryX = padX + 38;
+    const queryFs = 23;
+    ctx.font = `500 ${queryFs}px ${TEXT_FONT_STACK}`;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    if (typed.length > 0) {
+      ctx.fillStyle = ink;
+      ctx.fillText(typed, queryX, headerH * 0.5);
+    } else {
+      ctx.fillStyle = muted;
+      ctx.fillText(this.placeholder, queryX, headerH * 0.5);
+    }
+    if (this.isCaretOn(t, visChars)) {
+      const typedW = typed.length > 0 ? safeMeasureWidth(ctx, typed, queryFs) : 0;
+      ctx.fillStyle = this.accent;
+      traceRoundedRect(ctx, queryX + typedW + 2, headerH * 0.5 - 13, 2.5, 26, 1.25);
+      ctx.fill();
+    }
+    const escW = 44;
+    const escH = 26;
+    const escX = w - padX - escW;
+    const escY = (headerH - escH) * 0.5;
+    traceRoundedRect(ctx, escX, escY, escW, escH, 6);
+    ctx.fillStyle = keycapBg;
+    ctx.fill();
+    ctx.strokeStyle = keycapBorder;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.font = `600 11px ${MONO_FONT_STACK}`;
+    ctx.fillStyle = muted;
+    ctx.textAlign = "center";
+    ctx.fillText("ESC", escX + escW * 0.5, escY + escH * 0.5 + 0.5);
+    ctx.fillStyle = divider;
+    ctx.fillRect(0, headerH, w, 1);
+    const listTop = headerH + 12;
+    const availH = Math.max(40, h - headerH - footerH - 24);
+    const maxVisible = Math.max(1, Math.min(this.items.length, Math.floor(availH / 52)));
+    const rowH = Math.min(56, Math.floor(availH / Math.max(1, maxVisible)));
+    const activeFloat = this.items.length > 0 ? clamp(this.activeIndex.at(t), 0, this.items.length - 1) : 0;
+    const nearestActive = Math.round(activeFloat);
+    if (this.items.length > 0 && activeFloat < maxVisible) {
+      const pillY = listTop + activeFloat * rowH;
+      const activeAccent = this.items[nearestActive]?.accent ?? this.accent;
+      traceRoundedRect(ctx, 12, pillY, w - 24, rowH - 4, 12);
+      ctx.fillStyle = rowHighlightBg;
+      ctx.fill();
+      traceRoundedRect(ctx, 12, pillY + 10, 3.5, Math.max(12, rowH - 24), 2);
+      ctx.fillStyle = activeAccent;
+      ctx.fill();
+    }
+    for (let i = 0; i < maxVisible; i++) {
+      const item = this.items[i];
+      const ry = listTop + i * rowH;
+      const cy = ry + (rowH - 4) * 0.5;
+      const isSelected = i === nearestActive;
+      const itemAccent = item.accent ?? this.accent;
+      ctx.beginPath();
+      ctx.arc(padX + 10, cy, isSelected ? 4.5 : 3, 0, Math.PI * 2);
+      ctx.fillStyle = isSelected ? itemAccent : isDark ? "rgba(255,255,255,0.22)" : "rgba(24,24,27,0.2)";
+      ctx.fill();
+      ctx.font = `${isSelected ? 600 : 500} 18px ${TEXT_FONT_STACK}`;
+      ctx.fillStyle = isSelected ? ink : isDark ? "#D4D4D8" : "#3F3F46";
+      ctx.textAlign = "left";
+      ctx.fillText(item.label, padX + 28, cy);
+      let rightX = w - padX;
+      if (item.shortcut) {
+        const scFs = 13;
+        ctx.font = `600 ${scFs}px ${MONO_FONT_STACK}`;
+        const scW = safeMeasureWidth(ctx, item.shortcut, scFs) + 16;
+        const scH = 26;
+        rightX -= scW;
+        traceRoundedRect(ctx, rightX, cy - scH * 0.5, scW, scH, 6);
+        ctx.fillStyle = keycapBg;
+        ctx.fill();
+        ctx.strokeStyle = keycapBorder;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = isSelected ? ink : muted;
+        ctx.textAlign = "center";
+        ctx.fillText(item.shortcut, rightX + scW * 0.5, cy + 0.5);
+        rightX -= 12;
+      }
+      if (item.category) {
+        ctx.font = `500 13px ${TEXT_FONT_STACK}`;
+        ctx.fillStyle = muted;
+        ctx.textAlign = "right";
+        ctx.fillText(item.category, rightX, cy);
+      }
+    }
+    const footerY = h - footerH;
+    ctx.fillStyle = isDark ? "rgba(255, 255, 255, 0.03)" : "#F5F5F7";
+    ctx.fillRect(0, footerY, w, footerH);
+    ctx.fillStyle = divider;
+    ctx.fillRect(0, footerY, w, 1);
+    ctx.font = `500 12px ${TEXT_FONT_STACK}`;
+    ctx.fillStyle = muted;
+    ctx.textAlign = "left";
+    ctx.fillText("\u2191\u2193 Navigate   \u21B5 Select", padX, footerY + footerH * 0.5);
+    ctx.font = `600 12px ${MONO_FONT_STACK}`;
+    ctx.textAlign = "right";
+    ctx.fillText("\u2318K", w - padX, footerY + footerH * 0.5);
+    ctx.restore();
+    ctx.save();
+    traceRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r);
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+};
+
+// dist/blocks/metricCounter.js
+var MetricCounter = class extends Node3D {
+  type = "metricCounter";
+  value;
+  initialFrom;
+  targetTo;
+  decimals;
+  prefix;
+  suffix;
+  kicker;
+  label;
+  compareFrom;
+  theme;
+  accent;
+  radius;
+  constructor(opts) {
+    super({
+      ...opts,
+      width: opts.width ?? 620,
+      height: opts.height ?? 300,
+      castShadow: opts.castShadow ?? true,
+      dpr: opts.dpr ?? 2
+    });
+    this.initialFrom = opts.from ?? 0;
+    this.targetTo = opts.to;
+    this.value = new Prop(this.initialFrom, "number");
+    this.decimals = Math.max(0, Math.floor(opts.decimals ?? 0));
+    this.prefix = opts.prefix ?? "";
+    this.suffix = opts.suffix ?? "";
+    this.kicker = opts.kicker;
+    this.label = opts.label;
+    this.compareFrom = opts.compareFrom;
+    this.theme = opts.theme ?? "dark";
+    this.accent = opts.accent ?? "#FFD23F";
+    this.radius = Math.max(0, opts.radius ?? 24);
+  }
+  /** Animates `value` smoothly from `from` to `to` (defaults to constructor `from` and `to`). */
+  count(opts = {}) {
+    const from = opts.from ?? this.initialFrom;
+    const to = opts.to ?? this.targetTo;
+    return this.value.fromTo(from, to, {
+      duration: opts.duration ?? 0.9,
+      ease: opts.ease ?? "easeOutExpo",
+      delay: opts.delay
+    });
+  }
+  /** Formats a numeric value using fixed decimal places. */
+  formatValue(v) {
+    const safe = Number.isFinite(v) ? v : 0;
+    return safe.toFixed(this.decimals);
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [...super.getProps(), this.value];
+  }
+  getDirtyHash(t) {
+    const w = Math.round(this.width.at(t));
+    const h = Math.round(this.height.at(t));
+    const formatted = this.formatValue(this.value.at(t));
+    const sig = [
+      formatted,
+      this.prefix,
+      this.suffix,
+      this.kicker ?? "",
+      this.label ?? "",
+      this.compareFrom ?? "",
+      this.theme,
+      this.accent,
+      String(this.radius)
+    ].join("::");
+    return `metric:${w}x${h}:${fnv1a32(sig)}`;
+  }
+  renderSurface(ctx, w, h, t) {
+    const isDark = this.theme === "dark";
+    const r = this.radius;
+    const pad = Math.round(Math.min(w, h) * 0.13);
+    const bg = isDark ? "#18181B" : "#FFFFFF";
+    const border = isDark ? "rgba(255, 255, 255, 0.14)" : "rgba(24, 24, 27, 0.12)";
+    const ink = isDark ? "#FFFFFF" : "#18181B";
+    const muted = isDark ? "rgba(244, 244, 245, 0.58)" : "#52525B";
+    const numText = this.formatValue(this.value.at(t));
+    ctx.save();
+    traceRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r);
+    ctx.fillStyle = bg;
+    ctx.fill();
+    ctx.clip();
+    if (isDark) {
+      ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+      ctx.fillRect(0, 0, w, 1.5);
+    }
+    const topY = pad + 8;
+    ctx.textBaseline = "middle";
+    if (this.kicker) {
+      const kFs = 15;
+      ctx.font = `700 ${kFs}px ${TEXT_FONT_STACK}`;
+      ctx.fillStyle = this.accent;
+      drawTrackedText(ctx, this.kicker.toUpperCase(), pad, topY, kFs, kFs * 0.16, "left");
+    }
+    if (this.compareFrom) {
+      const cFs = 15;
+      ctx.font = `600 ${cFs}px ${TEXT_FONT_STACK}`;
+      const cTextW = safeMeasureWidth(ctx, this.compareFrom, cFs);
+      const pillPadX = 12;
+      const pillH = 28;
+      const pillW = cTextW + pillPadX * 2;
+      const pillX = w - pad - pillW;
+      const pillY = topY - pillH * 0.5;
+      traceRoundedRect(ctx, pillX, pillY, pillW, pillH, pillH * 0.5);
+      ctx.fillStyle = isDark ? "rgba(255, 255, 255, 0.07)" : "#F5F5F7";
+      ctx.fill();
+      ctx.fillStyle = muted;
+      ctx.textAlign = "center";
+      ctx.fillText(this.compareFrom, pillX + pillW * 0.5, topY + 0.5);
+      ctx.strokeStyle = isDark ? "rgba(244, 244, 245, 0.55)" : "rgba(82, 82, 91, 0.58)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(pillX + pillPadX - 2, topY + 0.5);
+      ctx.lineTo(pillX + pillW - pillPadX + 2, topY + 0.5);
+      ctx.stroke();
+    }
+    const numFs = Math.min(104, Math.round(h * 0.34));
+    const affFs = Math.round(numFs * 0.54);
+    const metricY = h * 0.53;
+    ctx.font = `800 ${numFs}px ${DISPLAY_FONT_STACK}`;
+    const digitCellW = Math.max(safeMeasureWidth(ctx, "0", numFs), numFs * 0.58);
+    const dotCellW = Math.max(safeMeasureWidth(ctx, ".", numFs), numFs * 0.28);
+    let cursorX = pad;
+    if (this.prefix) {
+      ctx.font = `700 ${affFs}px ${DISPLAY_FONT_STACK}`;
+      ctx.fillStyle = this.accent;
+      ctx.textAlign = "left";
+      ctx.fillText(this.prefix, cursorX, metricY + numFs * 0.06);
+      cursorX += safeMeasureWidth(ctx, this.prefix, affFs) + 4;
+    }
+    ctx.font = `800 ${numFs}px ${DISPLAY_FONT_STACK}`;
+    ctx.fillStyle = ink;
+    for (const ch of numText) {
+      const isDigit = ch >= "0" && ch <= "9";
+      const cellW = isDigit ? digitCellW : ch === "." ? dotCellW : safeMeasureWidth(ctx, ch, numFs);
+      ctx.textAlign = "center";
+      ctx.fillText(ch, cursorX + cellW * 0.5, metricY);
+      cursorX += cellW;
+    }
+    if (this.suffix) {
+      ctx.font = `700 ${affFs}px ${DISPLAY_FONT_STACK}`;
+      ctx.fillStyle = this.accent;
+      ctx.textAlign = "left";
+      ctx.fillText(this.suffix, cursorX + 6, metricY + numFs * 0.12);
+    }
+    if (this.label) {
+      const lFs = 20;
+      ctx.font = `500 ${lFs}px ${TEXT_FONT_STACK}`;
+      ctx.fillStyle = muted;
+      ctx.textAlign = "left";
+      ctx.fillText(this.label, pad, h - pad - 4, w - pad * 2);
+    }
+    ctx.restore();
+    ctx.save();
+    traceRoundedRect(ctx, 0.5, 0.5, w - 1, h - 1, r);
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1;
+    ctx.stroke();
     ctx.restore();
   }
 };
@@ -17396,7 +20260,7 @@ function fontString(size, weight = 500, family = "sans") {
   }
   return `${weight} ${size}px ${family}`;
 }
-function drawTrackedText(ctx, text, x, y, letterSpacing = 0, align = "left") {
+function drawTrackedText2(ctx, text, x, y, letterSpacing = 0, align = "left") {
   if (!letterSpacing || Math.abs(letterSpacing) < 0.05) {
     ctx.textAlign = align;
     ctx.fillText(text, x, y);
@@ -17598,7 +20462,7 @@ function drawText(ctx, layer, t, skipBlur = false) {
   }
   const useRich = family !== "pixel" && (layer.stagger ?? "none") === "none" && (Boolean(layer.spans?.length) || layer.visibleChars !== void 0 || layer.highlightProgress !== void 0 || Boolean(layer.caret) || Boolean(layer.glow) || Boolean(layer.maxWidth));
   if (useRich) {
-    drawRichText(ctx, layer, t, { fontString, measureTrackedText, drawTrackedText });
+    drawRichText(ctx, layer, t, { fontString, measureTrackedText, drawTrackedText: drawTrackedText2 });
     ctx.shadowBlur = 0;
     ctx.filter = "none";
     return;
@@ -17629,7 +20493,7 @@ function drawText(ctx, layer, t, skipBlur = false) {
   if (stagger === "none") {
     for (let li = 0; li < rawLines.length; li++) {
       const y = li * lineH;
-      const w = drawTrackedText(ctx, rawLines[li], 0, y, ls, align);
+      const w = drawTrackedText2(ctx, rawLines[li], 0, y, ls, align);
       if (strike > 0.01) {
         drawStrikethrough(ctx, w, y, layer.fontSize, baseline, align, strike, layer.strikethroughColor ?? "#D3336A");
       }
@@ -17651,7 +20515,7 @@ function drawText(ctx, layer, t, skipBlur = false) {
       ctx.beginPath();
       ctx.rect(-2e3, yBase - layer.fontSize * 0.25, 4e3, lineH * 1.25);
       ctx.clip();
-      const w = drawTrackedText(ctx, rawLines[li], 0, yBase + (1 - e) * staggerOffsetY, ls, align);
+      const w = drawTrackedText2(ctx, rawLines[li], 0, yBase + (1 - e) * staggerOffsetY, ls, align);
       if (strike > 0.01) {
         drawStrikethrough(ctx, w, yBase, layer.fontSize, baseline, align, strike, layer.strikethroughColor ?? "#D3336A");
       }
@@ -17681,7 +20545,7 @@ function drawText(ctx, layer, t, skipBlur = false) {
           ctx.beginPath();
           ctx.rect(cursorX - 8, yBase - layer.fontSize * 0.3, tokW + 16, lineH * 1.3);
           ctx.clip();
-          drawTrackedText(ctx, tok, cursorX, yBase + (1 - e) * staggerOffsetY, ls, "left");
+          drawTrackedText2(ctx, tok, cursorX, yBase + (1 - e) * staggerOffsetY, ls, "left");
           ctx.restore();
         }
       }
@@ -17717,7 +20581,7 @@ function drawCounter(ctx, layer, t) {
   ctx.font = fontString(layer.fontSize, layer.fontWeight ?? 700, layer.fontFamily ?? "sans");
   ctx.fillStyle = layer.color;
   ctx.textBaseline = "top";
-  drawTrackedText(ctx, text, 0, 0, layer.letterSpacing ?? -layer.fontSize * 0.03, layer.align ?? "left");
+  drawTrackedText2(ctx, text, 0, 0, layer.letterSpacing ?? -layer.fontSize * 0.03, layer.align ?? "left");
 }
 function drawBadge(ctx, layer) {
   const fs = layer.fontSize ?? 13;
@@ -18579,7 +21443,7 @@ function hash012(n) {
   const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
   return s - Math.floor(s);
 }
-function hexToRgba(hex, alpha) {
+function hexToRgba2(hex, alpha) {
   const a = clamp(alpha, 0, 1).toFixed(3);
   if (!hex.startsWith("#"))
     return hex;
@@ -18628,8 +21492,8 @@ function drawParticles(ctx, layer, t) {
         continue;
       const coreCol = life < 0.28 ? "#FFF7C4" : life < 0.62 ? layer.color ?? "#FF9B26" : layer.colorEnd ?? "#DC2626";
       const g = ctx.createRadialGradient(px, py, 0, px, py, sz * 1.45);
-      g.addColorStop(0, hexToRgba(coreCol, alpha * 0.92));
-      g.addColorStop(0.55, hexToRgba(layer.color ?? "#FF7B1A", alpha * 0.48));
+      g.addColorStop(0, hexToRgba2(coreCol, alpha * 0.92));
+      g.addColorStop(0.55, hexToRgba2(layer.color ?? "#FF7B1A", alpha * 0.48));
       g.addColorStop(1, "rgba(220,38,38,0)");
       ctx.globalAlpha = baseAlpha;
       ctx.fillStyle = g;
@@ -18652,9 +21516,9 @@ function drawParticles(ctx, layer, t) {
         continue;
       const col = layer.color ?? "#2D242E";
       const g = ctx.createRadialGradient(px, py, 0, px, py, sz);
-      g.addColorStop(0, hexToRgba(col, alpha));
-      g.addColorStop(0.6, hexToRgba(col, alpha * 0.45));
-      g.addColorStop(1, hexToRgba(col, 0));
+      g.addColorStop(0, hexToRgba2(col, alpha));
+      g.addColorStop(0.6, hexToRgba2(col, alpha * 0.45));
+      g.addColorStop(1, hexToRgba2(col, 0));
       ctx.globalAlpha = baseAlpha;
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -18705,9 +21569,9 @@ function drawParticles(ctx, layer, t) {
       const r = (layer.size ?? 3.8) * (0.55 + h3 * 0.9);
       const col = h3 > 0.45 ? layer.color ?? "#FFE8A3" : layer.colorEnd ?? "#FFD23F";
       const g = ctx.createRadialGradient(px, py, 0, px, py, r * 2.6);
-      g.addColorStop(0, hexToRgba("#FFFFFF", alpha));
-      g.addColorStop(0.35, hexToRgba(col, alpha * 0.85));
-      g.addColorStop(1, hexToRgba(col, 0));
+      g.addColorStop(0, hexToRgba2("#FFFFFF", alpha));
+      g.addColorStop(0.35, hexToRgba2(col, alpha * 0.85));
+      g.addColorStop(1, hexToRgba2(col, 0));
       ctx.globalAlpha = baseAlpha;
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -18789,10 +21653,10 @@ function drawLight(ctx, layer, t) {
     const col = layer.color ?? "#FF9A2E";
     ctx.globalCompositeOperation = "lighter";
     const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
-    g.addColorStop(0, hexToRgba("#FFF4C4", intensity * flicker * 0.55));
-    g.addColorStop(0.32, hexToRgba(col, intensity * flicker * 0.34));
-    g.addColorStop(0.7, hexToRgba(col, intensity * flicker * 0.1));
-    g.addColorStop(1, hexToRgba(col, 0));
+    g.addColorStop(0, hexToRgba2("#FFF4C4", intensity * flicker * 0.55));
+    g.addColorStop(0.32, hexToRgba2(col, intensity * flicker * 0.34));
+    g.addColorStop(0.7, hexToRgba2(col, intensity * flicker * 0.1));
+    g.addColorStop(1, hexToRgba2(col, 0));
     ctx.globalAlpha = baseAlpha;
     ctx.fillStyle = g;
     ctx.beginPath();
@@ -18808,10 +21672,10 @@ function drawLight(ctx, layer, t) {
     ctx.globalCompositeOperation = "lighter";
     ctx.rotate(baseAngle + swayRad);
     const g = ctx.createLinearGradient(0, 0, len, 0);
-    g.addColorStop(0, hexToRgba("#FFFFFF", intensity * pulse * 0.45));
-    g.addColorStop(0.22, hexToRgba(col, intensity * pulse * 0.34));
-    g.addColorStop(0.75, hexToRgba(col, intensity * pulse * 0.1));
-    g.addColorStop(1, hexToRgba(col, 0));
+    g.addColorStop(0, hexToRgba2("#FFFFFF", intensity * pulse * 0.45));
+    g.addColorStop(0.22, hexToRgba2(col, intensity * pulse * 0.34));
+    g.addColorStop(0.75, hexToRgba2(col, intensity * pulse * 0.1));
+    g.addColorStop(1, hexToRgba2(col, 0));
     ctx.globalAlpha = baseAlpha;
     ctx.fillStyle = g;
     ctx.beginPath();
@@ -18829,9 +21693,9 @@ function drawLight(ctx, layer, t) {
     const col = layer.color ?? "#05040A";
     ctx.translate(travel, driftY);
     const g = ctx.createRadialGradient(0, 0, rx * 0.12, 0, 0, rx);
-    g.addColorStop(0, hexToRgba(col, intensity * 0.62));
-    g.addColorStop(0.55, hexToRgba(col, intensity * 0.3));
-    g.addColorStop(1, hexToRgba(col, 0));
+    g.addColorStop(0, hexToRgba2(col, intensity * 0.62));
+    g.addColorStop(0.55, hexToRgba2(col, intensity * 0.3));
+    g.addColorStop(1, hexToRgba2(col, 0));
     ctx.globalAlpha = baseAlpha;
     ctx.fillStyle = g;
     ctx.beginPath();
@@ -54835,11 +57699,13 @@ function getDefaultRuntimeScope() {
     ...timeline_exports,
     ...soundtrack_exports,
     ...reactive_exports,
+    ...beats_exports,
     ...stage_exports,
     ...camera3d_exports,
     ...gpuStage3d_exports,
     ...looks_exports,
     ...nodes_exports,
+    ...blocks_exports,
     ...primitives_exports,
     ...webgpu_exports
   };
@@ -55513,16 +58379,19 @@ export {
   AsciiLook,
   AudioOrb3D,
   BOKEH_SHAPE_INDEX,
+  BeatGrid,
   COLOR_GRADE_INDEX,
   Camera3D,
   Camera3D as CameraProxy,
   CodeStream,
+  CommandPalette3D,
   Cursor3D,
   DEFAULT_AUDIO_ORB_PALETTE,
   DITHER_MODE_INDEX,
   DITHER_PALETTES,
   DITHER_POST_WGSL,
   DitherLook,
+  EdgeGlowFrame,
   FALLBACK_2D_MAX_PARTICLES,
   GPU_PARTICLE_COLOR_MODE_INDEX,
   GPU_PARTICLE_FIXED_DT,
@@ -55542,10 +58411,18 @@ export {
   HALFTONE_POST_WGSL,
   HalftoneLook,
   HtmlSurface,
+  KineticWord,
+  LIQUID_GLASS_3D_WGSL,
+  LIQUID_GLASS_MATERIAL_INDEX,
+  LIQUID_GLASS_UNIFORM_BYTES,
+  LIQUID_GLASS_UNIFORM_FLOATS,
+  LetterPortal,
+  LiquidGlass3D,
   MAX_GPU_LIGHT_LOBES,
   MORPH_INTERACTIVE_MODE_INDEX,
   MORPH_SHAPE_INDEX,
   MORPH_STYLE_INDEX,
+  MetricCounter,
   MotionCompositor,
   Node3D,
   PARTICLE_MORPH_DEFAULT_COUNT,
@@ -55562,11 +58439,13 @@ export {
   PIXEL_POST_WGSL,
   ParticleMorphField,
   PixelLook,
+  ProductCard3D,
   Prop,
   SPATIAL_GLASS_POST_WGSL,
   SPRING_PRESETS,
   Soundtrack,
   SpatialGlassLook,
+  SpecScrollWall,
   Stage,
   TONE_MAP_INDEX,
   Terminal3D,
@@ -55589,11 +58468,15 @@ export {
   computeHtmlPeakDpr,
   countLeadingGpuLightingLayers,
   createAllAction,
+  createAtAction,
+  createBeatGrid,
+  createChainAction,
   createDeferredAction,
   createMorphAction,
   createSoundtrackFromPcm,
   createSoundtrackHandle,
   createVec3Proxy,
+  createWaitAction,
   decodeSoundtrack,
   decodeVideoClip,
   ditherLook,
@@ -55624,6 +58507,7 @@ export {
   interpolate,
   isAnalyticalGpuLightingLayer,
   isGpuFieldLayer,
+  kineticSequence,
   lerp,
   lerpColorOKLab,
   linearChannelToSrgb,
@@ -55631,6 +58515,7 @@ export {
   mapLuminancePalette,
   mat4FromTRS,
   mat4Identity,
+  mat4Invert,
   mat4LookAt,
   mat4Multiply,
   mat4PerspectiveWebGPU,
@@ -55642,6 +58527,7 @@ export {
   packAsciiUniforms,
   packDitherUniforms,
   packHalftoneUniforms,
+  packLiquidGlassUniforms,
   packPixelUniforms,
   packSpatialGlassUniforms,
   parseHexRgb01,

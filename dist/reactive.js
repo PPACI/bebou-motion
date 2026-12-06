@@ -633,6 +633,18 @@ export function createAllAction(actions) {
     consumeChildren(actions);
     return registerAction({ kind: 'all', actions });
 }
+export function createAtAction(timeSec, actions) {
+    consumeChildren(actions);
+    const inner = actions.length === 1 ? actions[0] : { kind: 'all', actions };
+    return registerAction({ kind: 'at', time: timeSec, action: inner });
+}
+export function createChainAction(actions) {
+    consumeChildren(actions);
+    return registerAction({ kind: 'chain', actions });
+}
+export function createWaitAction(durationSec) {
+    return registerAction({ kind: 'wait', duration: durationSec });
+}
 /**
  * Runs a choreography builder callback and compiles all declared actions into deterministic `Prop<T>` tracks.
  * Supports both statement-style (`stage.act(({ chain }) => { chain(...); })`) and returning an `Action`.
