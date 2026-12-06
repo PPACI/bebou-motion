@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   compileLiveSceneTs,
   mountBebouStage,
-  ParticleMorphField,
   Prop,
   Stage,
   stripTypeScript,
@@ -251,15 +250,9 @@ describe('mountBebouStage headless Canvas 2D lifecycle', () => {
       (stage) => {
         const a = new Window3D({ id: 'win-a', title: 'Alpha', width: 320, height: 180 });
         const b = new Window3D({ id: 'win-b', title: 'Beta', width: 320, height: 180 });
-        const morph = new ParticleMorphField(a, b, {
-          particles: 1000,
-          startTime: 0.5,
-          endTime: 2.0,
-          interactive: { enabled: true, mode: 'repel', radius: 140, strength: 120 },
-        });
-        stage.add(a, b, morph);
+        stage.add(a, b);
         stage.act(({ all }) => [all(a.x.to(120, { duration: 2 }))]);
-        return { a, b, morph };
+        return { a, b };
       },
       {
         width: 1280,
@@ -288,13 +281,11 @@ describe('mountBebouStage headless Canvas 2D lifecycle', () => {
     expect(ctrl.getTime()).toBeCloseTo(1.75, 5);
     expect(onFrame).toHaveBeenCalledTimes(2);
 
-    // Pointer interaction updates stage.pointer and forwards to ParticleMorphField
+    // Pointer interaction updates stage.pointer
     canvas.dispatch('pointermove', { clientX: 100 + 320, clientY: 50 + 90 });
     expect(ctrl.stage.pointer.x.value).toBeCloseTo(0.5, 4);
     expect(ctrl.stage.pointer.y.value).toBeCloseTo(0.25, 4);
     expect(ctrl.stage.pointer.active.value).toBe(true);
-    const morph = ctrl.handles.morph as ParticleMorphField;
-    expect(morph.deterministic).toBe(false);
 
     // Scroll updates stage.scroll
     mockWindow.dispatch('scroll');

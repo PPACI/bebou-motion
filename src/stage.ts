@@ -1,7 +1,6 @@
 import { createBeatGrid, type BeatGrid, type BeatGridOptions } from './beats.js';
 import { Camera3D } from './camera3d.js';
 import type { BaseStageLook, NodeGlassOptions } from './looks/types.js';
-import type { MorphToOptions } from './nodes/particleMorph.js';
 import {
   compileAct,
   createAllAction,
@@ -23,14 +22,6 @@ import type { RenderAssetSource, SpringConfig } from './types.js';
 
 export type { CameraFlyToTarget } from './camera3d.js';
 export { Camera3D as CameraProxy } from './camera3d.js';
-
-type MorphActionFactory = (source: Node3D, target: Node3D, opts?: MorphToOptions) => Action;
-let morphActionFactory: MorphActionFactory | null = null;
-
-/** Internal registration hook called by `nodes/particleMorph.ts` to avoid ESM cycles. */
-export function registerMorphActionFactory(factory: MorphActionFactory): void {
-  morphActionFactory = factory;
-}
 
 /** 16-element column-major 4x4 transformation matrix (WGSL `mat4x4<f32>` compatible). */
 export type Mat4 = Float32Array;
@@ -414,19 +405,6 @@ export class Node3D {
     this.renderOrder = opts.renderOrder ?? 0;
     this.castShadow = opts.castShadow ?? false;
     this.dpr = opts.dpr ?? 2;
-  }
-
-  /**
-   * 1-line 150k GPU particle morph transition: shatters this node into physical GPU particles
-   * and reassembles them seamlessly into `target` with zero 1-frame pop.
-   */
-  morphTo(target: Node3D, opts?: MorphToOptions): Action {
-    if (!morphActionFactory) {
-      throw new Error(
-        'ParticleMorphField is not registered. Import from "bebou-motion" or "bebou-motion/nodes/particleMorph" before calling node.morphTo().'
-      );
-    }
-    return morphActionFactory(this, target, opts);
   }
 
   /** Optional dirty-hash cache key for GPU texture reuse (`null` = upload every frame). */

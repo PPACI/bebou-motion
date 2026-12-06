@@ -1,4 +1,3 @@
-import { renderGpuParticlesFallback2D } from './gpuParticlesFallback2d.js';
 import { htmlLayerCacheKey } from './htmlRaster.js';
 import { applyEasing, clamp, lerp, samplePolyline } from './math.js';
 import { drawPixelBitmapText } from './pixelFont.js';
@@ -1594,15 +1593,15 @@ function drawLight(ctx, layer, t) {
     }
     ctx.restore();
 }
-function drawGroup(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false) {
+function drawGroup(ctx, layer, t, sceneW, sceneH, assets) {
     const stagger = layer.staggerDelay ?? 0;
     for (let i = 0; i < layer.children.length; i++) {
         const child = layer.children[i];
         const shiftedT = stagger > 0 ? t - i * stagger : t;
-        drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets, skipGpuParticles);
+        drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets);
     }
 }
-function drawStack(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false) {
+function drawStack(ctx, layer, t, sceneW, sceneH, assets) {
     const dir = layer.direction ?? 'column';
     const gap = layer.gap ?? 16;
     const pad = layer.padding ?? 0;
@@ -1617,7 +1616,7 @@ function drawStack(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = fal
             ctx.translate(offset, pad);
         else
             ctx.translate(pad, offset);
-        drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets, skipGpuParticles);
+        drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets);
         ctx.restore();
         offset += (dir === 'row' ? ext.w : ext.h) + gap;
     }
@@ -1642,7 +1641,7 @@ function ensureScratchCanvas(canvas, ctx, w, h) {
     }
     return { canvas, ctx };
 }
-function drawLayerContentBody(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false, skipTextBlur = false) {
+function drawLayerContentBody(targetCtx, layer, t, sceneW, sceneH, assets, skipTextBlur = false) {
     switch (layer.type) {
         case 'grid':
             drawGrid(targetCtx, layer, sceneW, sceneH);
@@ -1705,17 +1704,14 @@ function drawLayerContentBody(targetCtx, layer, t, sceneW, sceneH, assets, skipG
         case 'particles':
             drawParticles(targetCtx, layer, t);
             break;
-        case 'gpuParticles':
-            renderGpuParticlesFallback2D(targetCtx, layer, t, sceneW, sceneH, assets);
-            break;
         case 'light':
             drawLight(targetCtx, layer, t);
             break;
         case 'group':
-            drawGroup(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
+            drawGroup(targetCtx, layer, t, sceneW, sceneH, assets);
             break;
         case 'stack':
-            drawStack(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
+            drawStack(targetCtx, layer, t, sceneW, sceneH, assets);
             break;
     }
 }
@@ -1816,9 +1812,7 @@ function applyLayerClipAndFade(ctx, layer, t, sceneW, sceneH, drawBody) {
         }
     }
 }
-function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false, subSampled = false, skipMotionBlur = false, cameraDepth) {
-    if (skipGpuParticles && layer.type === 'gpuParticles')
-        return;
+function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, subSampled = false, skipMotionBlur = false, cameraDepth) {
     const from = layer.from ?? 0;
     const to = layer.to ?? Number.POSITIVE_INFINITY;
     if (t < from || t > to)
@@ -1867,7 +1861,7 @@ function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles
                     const tk = clamp(t + frac * halfSpan, from, to);
                     mb.save();
                     mb.globalAlpha = weights[k];
-                    drawSingleLayer(mb, layer, tk, sceneW, sceneH, assets, skipGpuParticles, true, true, cameraDepth);
+                    drawSingleLayer(mb, layer, tk, sceneW, sceneH, assets, true, true, cameraDepth);
                     mb.restore();
                 }
                 mb.restore();
@@ -1939,7 +1933,7 @@ function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles
     if (layerBlur > 0.15) {
         ctx.filter = `blur(${layerBlur.toFixed(2)}px)`;
     }
-    const drawBody = (targetCtx) => drawLayerContentBody(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles, false);
+    const drawBody = (targetCtx) => drawLayerContentBody(targetCtx, layer, t, sceneW, sceneH, assets, false);
     // Canvas 2D fallback for spatial blurMask (blends blurred edge strips cleanly when DOM canvas is available)
     const bm = layer.blurMask;
     const hasBlurMask = Boolean(bm) &&
@@ -2057,7 +2051,7 @@ function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles
  * for hardware WebGPU 2.5D/3D quad projection (`GpuLayerEngine`). Top-level transforms, opacity,
  * blur, motionBlur, blurMask, emissive, and blendMode are applied natively on the GPU.
  */
-export function renderLayerLocalToCanvas(ctx, scene, layer, tSec, assets, originX, originY, scale, skipGpuParticles = true) {
+export function renderLayerLocalToCanvas(ctx, scene, layer, tSec, assets, originX, originY, scale) {
     const t = clamp(tSec, 0, scene.duration);
     const prevFontFamily = activeSceneFontFamily;
     activeSceneFontFamily = scene.fontFamily ?? null;
@@ -2069,7 +2063,7 @@ export function renderLayerLocalToCanvas(ctx, scene, layer, tSec, assets, origin
         ctx.filter = 'none';
         ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
         ctx.setTransform(scale, 0, 0, scale, -originX * scale, -originY * scale);
-        applyLayerClipAndFade(ctx, layer, t, scene.width, scene.height, (targetCtx) => drawLayerContentBody(targetCtx, layer, t, scene.width, scene.height, assets, skipGpuParticles, true));
+        applyLayerClipAndFade(ctx, layer, t, scene.width, scene.height, (targetCtx) => drawLayerContentBody(targetCtx, layer, t, scene.width, scene.height, assets, true));
     }
     finally {
         activeSceneFontFamily = prevFontFamily;
@@ -2082,7 +2076,7 @@ export function renderLayerLocalToCanvas(ctx, scene, layer, tSec, assets, origin
 export function hasVisibleFixedLayers(scene, tSec) {
     const t = clamp(tSec, 0, scene.duration);
     for (const layer of scene.layers) {
-        if (!layer.fixed || layer.type === 'gpuParticles')
+        if (!layer.fixed)
             continue;
         const from = layer.from ?? 0;
         const to = layer.to ?? Number.POSITIVE_INFINITY;
@@ -2101,7 +2095,6 @@ export function hasVisibleFixedLayers(scene, tSec) {
 export function renderScene2D(ctx, scene, tSec, assets, pixelScale = 1, layerFilter = 'all', options) {
     const t = clamp(tSec, 0, scene.duration);
     const cam = evalCamera(scene, t);
-    const skipGpu = options?.skipGpuParticles ?? false;
     const skipMb = options?.skipMotionBlur ?? false;
     const startIdx = options?.layerRange ? Math.max(0, options.layerRange[0]) : 0;
     const endIdx = options?.layerRange
@@ -2118,12 +2111,12 @@ export function renderScene2D(ctx, scene, tSec, assets, pixelScale = 1, layerFil
             for (let i = startIdx; i < endIdx; i++) {
                 const layer = scene.layers[i];
                 if (layer.fixed) {
-                    drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu, false, skipMb);
+                    drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, false, skipMb);
                 }
             }
             return cam;
         }
-        // Backdrop (or transparent clear for foreground world layers composited after GPU particles)
+        // Backdrop (or transparent clear for foreground world layers composited after GPU passes)
         if (options?.clearTransparent) {
             ctx.clearRect(0, 0, scene.width, scene.height);
         }
@@ -2141,7 +2134,7 @@ export function renderScene2D(ctx, scene, tSec, assets, pixelScale = 1, layerFil
         for (let i = startIdx; i < endIdx; i++) {
             const layer = scene.layers[i];
             if (!layer.fixed) {
-                drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu, false, skipMb, camDepth);
+                drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, false, skipMb, camDepth);
             }
         }
         ctx.restore();
@@ -2150,7 +2143,7 @@ export function renderScene2D(ctx, scene, tSec, assets, pixelScale = 1, layerFil
             for (let i = startIdx; i < endIdx; i++) {
                 const layer = scene.layers[i];
                 if (layer.fixed) {
-                    drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu, false, skipMb);
+                    drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, false, skipMb);
                 }
             }
         }

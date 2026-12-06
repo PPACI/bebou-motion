@@ -3,11 +3,6 @@ import { Camera3D } from './camera3d.js';
 import { compileAct, createAllAction, Prop, } from './reactive.js';
 import { createSoundtrackHandle, Soundtrack, } from './soundtrack.js';
 export { Camera3D as CameraProxy } from './camera3d.js';
-let morphActionFactory = null;
-/** Internal registration hook called by `nodes/particleMorph.ts` to avoid ESM cycles. */
-export function registerMorphActionFactory(factory) {
-    morphActionFactory = factory;
-}
 export function mat4Identity() {
     const m = new Float32Array(16);
     m[0] = 1;
@@ -275,16 +270,6 @@ export class Node3D {
         this.renderOrder = opts.renderOrder ?? 0;
         this.castShadow = opts.castShadow ?? false;
         this.dpr = opts.dpr ?? 2;
-    }
-    /**
-     * 1-line 150k GPU particle morph transition: shatters this node into physical GPU particles
-     * and reassembles them seamlessly into `target` with zero 1-frame pop.
-     */
-    morphTo(target, opts) {
-        if (!morphActionFactory) {
-            throw new Error('ParticleMorphField is not registered. Import from "bebou-motion" or "bebou-motion/nodes/particleMorph" before calling node.morphTo().');
-        }
-        return morphActionFactory(this, target, opts);
     }
     get children() {
         return this._children;

@@ -2,8 +2,7 @@
  * v2 Stage hardware-accelerated MP4 exporter (`exportStageToMp4`).
  *
  * Renders any reactive `Stage` deterministically via `GpuStage3D` (`prepareFrame` + `render`),
- * forces deterministic mode on all `ParticleMorphField` nodes during export, and encodes
- * a faststart H.264 MP4 via WebCodecs + Mediabunny.
+ * and encodes a faststart H.264 MP4 via WebCodecs + Mediabunny.
  */
 
 import {
@@ -19,7 +18,6 @@ import {
 import type { SoundtrackInput } from './exporter.js';
 import { GpuStage3D, type StudioFloorOptions } from './gpuStage3d.js';
 import { clamp } from './math.js';
-import { ParticleMorphField } from './nodes/particleMorph.js';
 import { decodeSoundtrack, Soundtrack, type SoundtrackSlice } from './soundtrack.js';
 import type { Stage } from './stage.js';
 import { resolveSceneTimeRange } from './timeline.js';
@@ -119,21 +117,12 @@ export async function exportStageToMp4(
     preferWebGPU: opts.preferWebGPU ?? true,
   });
 
-  const savedDeterministic: Array<{ node: ParticleMorphField; prev: boolean }> = [];
   let videoSource: CanvasSource | null = null;
   let videoSourceClosed = false;
   let audioSource: AudioSampleSource | null = null;
   let audioSourceClosed = false;
 
   try {
-    // Force deterministic mode on all ParticleMorphField nodes for 0.000-drift export
-    stage.traverse((node) => {
-      if (node instanceof ParticleMorphField) {
-        savedDeterministic.push({ node, prev: node.deterministic });
-        node.deterministic = true;
-      }
-    });
-
     const soundtrack = await resolveStageSoundtrack(stage, opts.soundtrack);
     const rawAudioSlice: SoundtrackSlice | null =
       soundtrack && soundtrack.durationSec > 0
@@ -268,9 +257,6 @@ export async function exportStageToMp4(
       } catch {
         // Ignore close errors during abort cleanup
       }
-    }
-    for (const entry of savedDeterministic) {
-      entry.node.deterministic = entry.prev;
     }
     renderer.dispose();
   }

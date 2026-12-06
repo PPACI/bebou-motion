@@ -1,11 +1,10 @@
-import type { GpuParticleTarget, HtmlLayer, MotionScene, RenderAssets, RenderAssetSource } from './types.js';
+import type { HtmlLayer, MotionScene, RenderAssets, RenderAssetSource } from './types.js';
 /**
  * Loads `scene.fonts` into `document.fonts` (for Canvas 2D TextLayer) and returns an
  * inlined base64 `@font-face` CSS block (for sandboxed SVG `<foreignObject>` HtmlLayers).
  */
 export declare function prepareSceneFonts(scene: MotionScene): Promise<string>;
 export declare function htmlLayerCacheKey(layer: HtmlLayer): string;
-export declare function gpuParticleHtmlCacheKey(layerId: string, target: GpuParticleTarget): string;
 /**
  * Computes the optimal HiDPI rasterization DPR for an HtmlLayer from its peak timeline scale,
  * ancestor group scales, and peak camera zoom, clamped to `[2, 4]` and a `4096px` texture cap

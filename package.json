@@ -1,7 +1,7 @@
 {
   "name": "bebou-motion",
   "version": "2.0.0-alpha.1",
-  "description": "Shader-native 3D TypeScript motion-graphics engine: reactive Stage/Prop<T>/act() scene graph, Linear HDR WebGPU pipeline, 150k GPU compute particles, and WebCodecs MP4 export.",
+  "description": "Shader-native 3D TypeScript motion-graphics engine: reactive Stage/Prop<T>/act() scene graph, raymarched 3D Liquid Glass, beat-synced composable blocks, Linear HDR WebGPU Looks, and WebCodecs MP4 export.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",

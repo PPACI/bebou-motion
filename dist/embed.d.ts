@@ -4,7 +4,7 @@
  * Mounts any reactive `Stage` scene onto a `<canvas>` or container `HTMLElement` with:
  *  - Automatic WebGPU -> Canvas 2D fallback via `GpuStage3D`
  *  - Real-time rAF playback with `IntersectionObserver` off-screen GPU pause
- *  - Normalized pointer & scroll bindings (forwarded to `stage.pointer`, `stage.scroll`, and `ParticleMorphField`)
+ *  - Normalized pointer & scroll bindings (forwarded to `stage.pointer` and `stage.scroll`)
  *  - Sub-15ms `hotSwap()` that preserves playhead `t`, `GpuStage3D`, `GPUDevice`, and `<canvas>`.
  */
 import { type StudioFloorOptions } from './gpuStage3d.js';
@@ -26,7 +26,7 @@ export interface MountBebouStageOptions {
     autoplay?: boolean;
     /** Loop playback at end of duration (default true) */
     loop?: boolean;
-    /** Bind pointer & scroll events to `stage.pointer`, `stage.scroll`, and `ParticleMorphField` (default true) */
+    /** Bind pointer & scroll events to `stage.pointer` and `stage.scroll` (default true) */
     interactive?: boolean;
     /** Pause rAF loop automatically when scrolled off-screen via `IntersectionObserver` (default true) */
     pauseWhenHidden?: boolean;

@@ -95,8 +95,8 @@ export declare const LIQUID_GLASS_3D_WGSL = "\nstruct LiquidGlassUniforms {\n  i
  *
  * Renders an analytical 3D rounded-bevel slab with physical depth, real-time Snell refraction
  * of the live stage behind it, RGB chromatic dispersion, studio 3-point PBR speculars,
- * and crisp transparent etched front-face artwork (which also powers `morphTo()` particle
- * sampling and Canvas 2D fallback).
+ * and crisp transparent etched front-face artwork (used as `labelTex` in WebGPU and as
+ * the etched foreground in Canvas 2D fallback).
  */
 export declare class LiquidGlass3D extends Node3D {
     readonly type = "liquidGlass3d";
@@ -129,8 +129,8 @@ export declare class LiquidGlass3D extends Node3D {
     getDirtyHash(t: number): string | null;
     /**
      * Renders ONLY the crisp etched front-face artwork on a 100% transparent background.
-     * Used as `labelTex` inside the WebGPU raymarched glass shader, for `morphTo()` particle
-     * importance sampling, and as the etched foreground in Canvas 2D fallback.
+     * Used as `labelTex` inside the WebGPU raymarched glass shader and as the etched foreground
+     * in Canvas 2D fallback.
      */
     renderSurface(ctx: CanvasRenderingContext2D, w: number, h: number, t: number): void;
 }

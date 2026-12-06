@@ -360,7 +360,7 @@ describe('EdgeGlowFrame, ProductCard3D, SpecScrollWall, CommandPalette3D, Metric
   it('SpecScrollWall scrolls progress 0->1, registers progress prop, and applies destination-in fade mask', () => {
     const stage = new Stage();
     const wall = new SpecScrollWall({
-      lines: ['WebGPU HDR', '150k GPU Particles', '120 Hz Live Embeds', 'WebCodecs MP4'],
+      lines: ['WebGPU HDR', '3D Liquid Glass', '120 Hz Live Embeds', 'WebCodecs MP4'],
       highlightIndex: 2,
       opacity: 0,
     });

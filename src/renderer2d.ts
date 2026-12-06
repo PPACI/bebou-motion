@@ -1,4 +1,3 @@
-import { renderGpuParticlesFallback2D } from './gpuParticlesFallback2d.js';
 import { htmlLayerCacheKey } from './htmlRaster.js';
 import { applyEasing, clamp, lerp, samplePolyline } from './math.js';
 import { drawPixelBitmapText } from './pixelFont.js';
@@ -1820,14 +1819,13 @@ function drawGroup(
   t: number,
   sceneW: number,
   sceneH: number,
-  assets?: RenderAssets,
-  skipGpuParticles = false
+  assets?: RenderAssets
 ): void {
   const stagger = layer.staggerDelay ?? 0;
   for (let i = 0; i < layer.children.length; i++) {
     const child = layer.children[i];
     const shiftedT = stagger > 0 ? t - i * stagger : t;
-    drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets, skipGpuParticles);
+    drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets);
   }
 }
 
@@ -1837,8 +1835,7 @@ function drawStack(
   t: number,
   sceneW: number,
   sceneH: number,
-  assets?: RenderAssets,
-  skipGpuParticles = false
+  assets?: RenderAssets
 ): void {
   const dir = layer.direction ?? 'column';
   const gap = layer.gap ?? 16;
@@ -1853,7 +1850,7 @@ function drawStack(
     ctx.save();
     if (dir === 'row') ctx.translate(offset, pad);
     else ctx.translate(pad, offset);
-    drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets, skipGpuParticles);
+    drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets);
     ctx.restore();
     offset += (dir === 'row' ? ext.w : ext.h) + gap;
   }
@@ -1898,7 +1895,6 @@ function drawLayerContentBody(
   sceneW: number,
   sceneH: number,
   assets?: RenderAssets,
-  skipGpuParticles = false,
   skipTextBlur = false
 ): void {
   switch (layer.type) {
@@ -1963,17 +1959,14 @@ function drawLayerContentBody(
     case 'particles':
       drawParticles(targetCtx, layer, t);
       break;
-    case 'gpuParticles':
-      renderGpuParticlesFallback2D(targetCtx, layer, t, sceneW, sceneH, assets);
-      break;
     case 'light':
       drawLight(targetCtx, layer, t);
       break;
     case 'group':
-      drawGroup(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
+      drawGroup(targetCtx, layer, t, sceneW, sceneH, assets);
       break;
     case 'stack':
-      drawStack(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
+      drawStack(targetCtx, layer, t, sceneW, sceneH, assets);
       break;
   }
 }
@@ -2088,12 +2081,10 @@ function drawSingleLayer(
   sceneW: number,
   sceneH: number,
   assets?: RenderAssets,
-  skipGpuParticles = false,
   subSampled = false,
   skipMotionBlur = false,
   cameraDepth?: CameraDepthInfo
 ): void {
-  if (skipGpuParticles && layer.type === 'gpuParticles') return;
   const from = layer.from ?? 0;
   const to = layer.to ?? Number.POSITIVE_INFINITY;
   if (t < from || t > to) return;
@@ -2145,7 +2136,7 @@ function drawSingleLayer(
           const tk = clamp(t + frac * halfSpan, from, to);
           mb.save();
           mb.globalAlpha = weights[k];
-          drawSingleLayer(mb, layer, tk, sceneW, sceneH, assets, skipGpuParticles, true, true, cameraDepth);
+          drawSingleLayer(mb, layer, tk, sceneW, sceneH, assets, true, true, cameraDepth);
           mb.restore();
         }
         mb.restore();
@@ -2221,7 +2212,7 @@ function drawSingleLayer(
   }
 
   const drawBody = (targetCtx: CanvasRenderingContext2D) =>
-    drawLayerContentBody(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles, false);
+    drawLayerContentBody(targetCtx, layer, t, sceneW, sceneH, assets, false);
 
   // Canvas 2D fallback for spatial blurMask (blends blurred edge strips cleanly when DOM canvas is available)
   const bm = layer.blurMask;
@@ -2359,8 +2350,7 @@ export function renderLayerLocalToCanvas(
   assets: RenderAssets | undefined,
   originX: number,
   originY: number,
-  scale: number,
-  skipGpuParticles = true
+  scale: number
 ): void {
   const t = clamp(tSec, 0, scene.duration);
   const prevFontFamily = activeSceneFontFamily;
@@ -2375,7 +2365,7 @@ export function renderLayerLocalToCanvas(
     ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
     ctx.setTransform(scale, 0, 0, scale, -originX * scale, -originY * scale);
     applyLayerClipAndFade(ctx, layer, t, scene.width, scene.height, (targetCtx) =>
-      drawLayerContentBody(targetCtx, layer, t, scene.width, scene.height, assets, skipGpuParticles, true)
+      drawLayerContentBody(targetCtx, layer, t, scene.width, scene.height, assets, true)
     );
   } finally {
     activeSceneFontFamily = prevFontFamily;
@@ -2389,7 +2379,7 @@ export function renderLayerLocalToCanvas(
 export function hasVisibleFixedLayers(scene: MotionScene, tSec: number): boolean {
   const t = clamp(tSec, 0, scene.duration);
   for (const layer of scene.layers) {
-    if (!layer.fixed || layer.type === 'gpuParticles') continue;
+    if (!layer.fixed) continue;
     const from = layer.from ?? 0;
     const to = layer.to ?? Number.POSITIVE_INFINITY;
     if (t >= from && t <= to) return true;
@@ -2404,8 +2394,6 @@ export interface RenderScene2DOptions {
   clearTransparent?: boolean;
   /** Optional active background color override (e.g. interpolated from `shaderCues`) */
   backgroundOverride?: string;
-  /** Skip `type: 'gpuParticles'` layers (rendered directly on WebGPU) */
-  skipGpuParticles?: boolean;
   /** Skip Canvas 2D multi-stamp motionBlur loop (when GPU velocity blur handles the layer) */
   skipMotionBlur?: boolean;
 }
@@ -2428,7 +2416,6 @@ export function renderScene2D(
 ) {
   const t = clamp(tSec, 0, scene.duration);
   const cam = evalCamera(scene, t);
-  const skipGpu = options?.skipGpuParticles ?? false;
   const skipMb = options?.skipMotionBlur ?? false;
   const startIdx = options?.layerRange ? Math.max(0, options.layerRange[0]) : 0;
   const endIdx = options?.layerRange
@@ -2449,13 +2436,13 @@ export function renderScene2D(
       for (let i = startIdx; i < endIdx; i++) {
         const layer = scene.layers[i];
         if (layer.fixed) {
-          drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu, false, skipMb);
+          drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, false, skipMb);
         }
       }
       return cam;
     }
 
-    // Backdrop (or transparent clear for foreground world layers composited after GPU particles)
+    // Backdrop (or transparent clear for foreground world layers composited after GPU passes)
     if (options?.clearTransparent) {
       ctx.clearRect(0, 0, scene.width, scene.height);
     } else {
@@ -2473,7 +2460,7 @@ export function renderScene2D(
     for (let i = startIdx; i < endIdx; i++) {
       const layer = scene.layers[i];
       if (!layer.fixed) {
-        drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu, false, skipMb, camDepth);
+        drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, false, skipMb, camDepth);
       }
     }
     ctx.restore();
@@ -2483,7 +2470,7 @@ export function renderScene2D(
       for (let i = startIdx; i < endIdx; i++) {
         const layer = scene.layers[i];
         if (layer.fixed) {
-          drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu, false, skipMb);
+          drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, false, skipMb);
         }
       }
     }

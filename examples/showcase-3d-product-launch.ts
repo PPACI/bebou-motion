@@ -2,6 +2,7 @@ import {
   CodeStream,
   Cursor3D,
   Group3D,
+  LiquidGlass3D,
   Node3D,
   spatialGlassLook,
   spring,
@@ -14,8 +15,8 @@ import {
  * Flagship Showcase: Spatial Cinema Glass 3D IDE Product Launch (10s)
  *
  * `Window3D` + `CodeStream` diff popping +110px in +Z + `Terminal3D` + `Cursor3D`
- * clicking `Deploy`, shattering via 120k GPU `morphTo(..., { style: 'shatter' })`
- * into the final product lockup.
+ * clicking `Deploy`, followed by a crisp physical 3D cut & camera push onto a
+ * raymarched `LiquidGlass3D` hero lockup slab.
  */
 export default function showcase3dProductLaunch(stage: Stage) {
   stage.background.setInitial('#0B0F1A');
@@ -47,7 +48,7 @@ export default function showcase3dProductLaunch(stage: Stage) {
       '@@ -18,4 +18,5 @@ export function renderFrame(stage: Stage) {',
       '-  const renderer = createCanvasFallback(stage);',
       '+  const renderer = createWebGPUStage3D(stage, {',
-      '+    hdr: true, particles: 120_000, fps: 120,',
+      '+    hdr: true, liquidGlass: true, fps: 120,',
       '+  });',
       '   return renderer.commit();',
       '}',
@@ -125,31 +126,30 @@ export default function showcase3dProductLaunch(stage: Stage) {
     rippleColor: '#FFD23F',
   });
 
-  // Final product lockup assembled from 120k shattered particles
-  const lockup = new Node3D({
+  // Final raymarched 3D Liquid Glass product lockup
+  const lockup = new LiquidGlass3D({
     id: 'product-lockup',
+    material: 'liquidGlass',
+    kicker: 'SHIPPED IN TYPESCRIPT',
+    title: 'BEBOU MOTION',
+    subtitle: 'WEBGPU · 120 FPS · 3D LIQUID GLASS',
+    pills: ['Raymarched 3D', '0 KB <video>', 'MIT'],
+    accent: '#FFD23F',
     x: 0,
     y: 0,
-    z: 40,
-    width: 820,
-    height: 280,
+    z: 60,
+    width: 920,
+    height: 410,
+    depth: 72,
+    bevel: 22,
+    ior: 1.54,
+    dispersion: 0.48,
+    frost: 0.24,
+    rotY: -18,
+    rotX: 8,
     opacity: 0,
-    bloomBoost: 0.72,
-    castShadow: false,
+    bloomBoost: 0.45,
   });
-  lockup.getDirtyHash = () => 'product-lockup-v1';
-  lockup.renderSurface = (ctx, w, h) => {
-    ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = '#F8FAFC';
-    ctx.font = '800 84px -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('BEBOU MOTION', w * 0.5, h * 0.42);
-
-    ctx.fillStyle = '#FFD23F';
-    ctx.font = '600 26px ui-monospace, "SF Mono", Menlo, monospace';
-    ctx.fillText('WEBGPU · 120 FPS · 120K PARTICLES', w * 0.5, h * 0.74);
-  };
 
   rig.add(ideWindow, cursor, lockup);
   stage.add(rig);
@@ -182,29 +182,30 @@ export default function showcase3dProductLaunch(stage: Stage) {
         ideWindow.popIn(codeDiff, { duration: 0.45 }),
         cursor.click(deployBtn, { duration: 0.75, targetDipScale: 0.92 })
       ),
-      // Act 4 (5.4s - 7.4s): 120k GPU particle shatter morph into final lockup
+      // Act 4 (5.4s - 7.4s): Crisp physical 3D cut + camera push into raymarched LiquidGlass3D lockup
       all(
-        cursor.opacity.to(0, { duration: 0.25 }),
-        ideWindow.morphTo(lockup, {
-          particles: 120_000,
-          duration: 1.9,
-          style: 'shatter',
-          shape: 'spark',
-          palette: ['#FFD23F', '#38BDF8', '#A855F7', '#F8FAFC'],
-        }),
+        cursor.opacity.to(0, { duration: 0.12 }),
+        ideWindow.opacity.to(0, { duration: 0.14 }),
+        ideWindow.z.to(-220, { duration: 0.28, ease: 'easeInCubic' }),
+        lockup.reveal({ duration: 0.85, fromZ: -110, fromRotY: -26, fromRotX: 12 }),
+        lockup.rotY.to(10, { duration: 2.0, ease: 'easeInOutCubic' }),
+        lockup.rotX.to(-4, { duration: 2.0, ease: 'easeInOutCubic' }),
         stage.camera.flyTo(
-          { x: 0, y: 0, z: 780, lookAt: lockup },
-          { duration: 2.0, ease: 'easeInOutCubic' }
+          { x: 0, y: 0, z: 860, lookAt: lockup },
+          { duration: 1.8, ease: spring.gentle }
         )
       )
     );
 
-    // Act 5 (7.4s - 10.0s): Clean hero lockup hold & gentle drift
+    // Act 5 (7.4s - 10.0s): Hero LiquidGlass3D slow bevel sweep & camera settle
     at(
       7.4,
-      stage.camera.flyTo(
-        { x: 0, y: 12, z: 720, lookAt: lockup },
-        { duration: 2.6, ease: 'easeOutCubic' }
+      all(
+        lockup.rotY.to(-8, { duration: 2.6, ease: 'easeInOutCubic' }),
+        stage.camera.flyTo(
+          { x: 0, y: 12, z: 790, lookAt: lockup },
+          { duration: 2.6, ease: 'easeOutCubic' }
+        )
       )
     );
   });

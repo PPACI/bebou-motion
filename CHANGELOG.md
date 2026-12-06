@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using s
 
 ## [Unreleased]
 
+### Removed
+- **Heavy 150k GPU Particle-Morph Engine (`ParticleMorphField`, `node.morphTo()`, `GpuParticlesEngine`, `type: 'gpuParticles'`)**: deleted `src/nodes/particleMorph.ts`, `src/gpuParticlesEngine.ts`, `src/gpuParticlesSampler.ts`, `src/gpuParticlesFallback2d.ts`, and their tests (~6.4k lines / ~200 KB removed) in favor of true volumetric raymarched `LiquidGlass3D` (`.flipTo()` / `.reveal()`), crisp beat-locked cuts (`stage.beats(bpm)`), and continuous 3D camera choreography. Lightweight ambient Canvas2D VFX (`type: 'particles'` for `fire`, `smoke`, `embers`, `spores`, `aura`, `snow`, `rain`) remain intact.
+
 ### Added
 - **True WebGPU Raymarched 3D Liquid Glass & Frosted Crystal Hardware Slab (`src/blocks/liquidGlass3d.ts`, `src/stage.ts`, `src/gpuStage3d.ts`)**:
   - `LiquidGlass3D` (`liquidGlass`, `frostedCrystal`, `obsidianGlass`, `titaniumGlass`) with reactive `depth`, `ior`, `frost`, and `dispersion` props, `reveal()` spring choreography, and 100% transparent etched front-face Canvas2D artwork (`labelTex` + `morphTo()` sampling + Canvas 2D fallback).

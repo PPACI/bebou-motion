@@ -9,6 +9,7 @@ All symbols are exported from `'bebou-motion'`.
 - Properties: `camera: Camera3D`, `background: Prop<string>`, `look?: BaseStageLook`, `pointer: { x, y, active }`, `scroll: Prop<number>`, `duration: number`, `currentTime: number`
 - Methods:
   - `stage.add(...nodes)` / `stage.remove(...nodes)`
+  - `stage.beats(bpm, { offsetSec?, beatsPerBar? })` — creates a deterministic `BeatGrid` (`at(beat)`, `dur(beats)`, `bar(n)`, `range(start, len)`, `on(beat, action)`, `sequence(items)`, `pulse(t, subdivision?)`)
   - `stage.act(({ at, chain, all, stagger, wait }) => ...)` — compiles deterministic timeline choreography
   - `stage.onFrame((t, dt) => ...)` — per-frame interactive hook (returns unsubscribe fn)
   - `stage.soundtrack(source, opts?)` — attaches external `.mp3`/`.wav` audio; returns `SoundtrackHandle` (`rms(t)`, `bass(t)`, `mid(t)`, `high(t)`, `bands(t)`)
@@ -22,7 +23,6 @@ All symbols are exported from `'bebou-motion'`.
   - Live interactive springs: `prop.springTo(target, spring.snappy | spring.gentle | spring.bouncy | { stiffness, damping, mass })`
   - Direct set: `prop.set(val)`, `prop.setInitial(val)`, `prop.at(t)`, `prop.value`
 - Vector proxies: `node.position` (`[x, y, z]`), `node.rotation` (`[rotX, rotY, rotZ]`), `node.scale` (`number | [sx, sy, sz]`)
-- `node.morphTo(target, { particles = 120_000, duration = 1.4, style = 'vortex', shape = 'spark', palette?, delay?, seed?, interactive? })` — zero-pop GPU particle morph transition.
 - `stylize: false` — bypasses stage-wide stylized Looks (`ditherLook`, `asciiLook`, `halftoneLook`, `pixelLook`) to keep a badge/CTA in crisp full-color HDR.
 - Layout helpers: `row(nodes, { gap, align, x, y, z })`, `stack(nodes, opts)`, `alignTo(node, other, 'left'|'right'|'top'|'bottom'|'front'|'back'|'center', gap)`.
 - Spring presets: `spring.default`, `spring.snappy`, `spring.gentle`, `spring.bouncy`.
@@ -36,17 +36,32 @@ All symbols are exported from `'bebou-motion'`.
 
 ---
 
-## Living UI 3D Nodes
+## Raymarched 3D Liquid Glass & Composable Motion Blocks
+
+| Block / Helper | Purpose & key options / methods |
+|---|---|
+| `LiquidGlass3D` | True WebGPU raymarched 3D hardware slab (`material: 'liquidGlass'\|'frostedCrystal'\|'obsidianGlass'\|'titaniumGlass'`, `depth`, `bevel`, `cornerRadius`, `ior`, `frost`, `dispersion`, `refractionStrength`, `tint`, `accent`, `kicker`, `title`, `subtitle`, `pills`). Methods: `reveal(opts)` (3D spring arrival) and `flipTo(target, opts)` (physically reshapes width/height/depth and 360° spins to new etched face with zero dissolve). |
+| `KineticWord` + `kineticSequence` | Beat-locked Apple "Don't Blink" typography slams (`text`, `kicker`, `gradient`, `theme`, `accentIcon`, `fontSize`, `punchScale`). `kineticSequence(stage, beat, cues, opts)` auto-schedules high-contrast light/dark cuts on beat. |
+| `LetterPortal` | Camera-driven fly-through letter zoom (`word`, `focusIndex`, `theme`, `fontSize`). Method: `dive(stage, { duration, holdRatio, nextBg })` pushes the 3D camera seamlessly through the counter of the target glyph into the next scene. |
+| `EdgeGlowFrame` | Full-viewport HDR studio rim glow (`thickness`, `colors`, `intensity`). Methods: `ignite(opts)`, `extinguish(opts)`. |
+| `ProductCard3D` | High-contrast 3D showcase card (`variant: 'silicon'\|'bento'\|'glass'`, `theme`, `kicker`, `title`, `subtitle`, `pills`). Method: `reveal(opts)`. |
+| `SpecScrollWall` | Vertical spec-list conveyor with soft edge fade (`lines`, `highlightIndex`, `fontSize`, `progress`). Method: `scroll(opts)`. |
+| `CommandPalette3D` | Linear/Raycast-style 3D `⌘K` spotlight (`query`, `items: Array<{ label, shortcut?, category? }>`, `theme`). Methods: `typeQuery(opts)`, `search(opts)`, `select(index, opts)`. |
+| `MetricCounter` | Crisp rolling KPI / before→after telemetry card (`kicker`, `from`, `to`, `decimals`, `prefix`, `suffix`, `compareFrom`, `label`, `theme`). Method: `count(opts)`. |
+
+---
+
+## Living UI & Audio 3D Nodes
 
 | Node | Purpose & key options / methods |
 |---|---|
 | `VideoPlate` | Zero-copy 3D video surface (`source: HTMLVideoElement \| ImageBitmap \| VideoFrameProvider \| ((t) => ...)`, `trimStart`, `playbackRate`, `loop`, `radius`, `borderColor`, `borderWidth`). |
 | `Window3D` | 3D macOS/browser window frame (`title`, `url`, `theme: 'light'\|'dark'`, `chrome: 'macos'\|'browser'\|'minimal'`, `radius`). Methods: `win.popOut(opts)`, `win.popIn(opts)`. |
 | `CodeStream` | Syntax-highlighted animated code surface (`code`, `language: 'ts'\|'js'\|'wgsl'\|'toml'\|'diff'\|'plain'`, `theme`, `fontSize`, `lineNumbers`, `progress`, `focusLines`, `showCursor`). Method: `stream(opts)`. |
-| `Terminal3D` | Animated command/log terminal (`lines: Array<string \| { text, kind?: 'cmd'\|'out'\|'ok'\|'err'\|'dim' }>`, `prompt`, `theme`, `progress`, `showCursor`). |
+| `Terminal3D` | Animated command/log terminal (`lines: Array<string \| { text, kind?: 'cmd'\|'out'\|'ok'\|'err'\|'dim' }>`, `prompt`, `theme`, `progress`, `showCursor`). Method: `run(opts)`. |
 | `Cursor3D` | 3D macOS-style vector cursor (`color`, `outlineColor`, `rippleColor`). Methods: `moveTo(target, { offsetX, offsetY, zOffset, duration, ease })`, `click(target, { offsetX, offsetY, targetDipScale, rippleDuration })`. |
+| `AudioOrb3D` | Analytical 3D spherical-harmonic ribbon & orbiting bokeh pearl sphere reactive to real 1D soundtrack FFT bands (`rms`, `bass`, `mid`, `high`), `energy`, and `spinSpeed`. |
 | `HtmlSurface` | HiDPI HTML/CSS card rasterized into 3D space with FNV-1a dirty hashing & 16-entry LRU cache (`html: string \| ((t) => string)`, `css?: string \| ((t) => string)`, `dpr = 2`). |
-| `ParticleMorphField` | Standalone up to 150k GPU SDF particle field (`style: 'vortex'\|'shatter'\|'swirl'\|'pixelDust'`, `shape: 'spark'\|'dot'\|'square'\|'tri'\|'ring'`, `deterministic`, `interactive: { enabled, mode: 'repel'\|'vortex'\|'attract', radius, strength }`). |
 
 ---
 

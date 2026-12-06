@@ -1,14 +1,12 @@
 import { GpuFieldEngine, isGpuFieldLayer } from './gpuFieldEngine.js';
 import { GpuLayerEngine, needsGpuLayerPass, type PreparedGpuQuad } from './gpuLayerEngine.js';
 import { countLeadingGpuLightingLayers, GpuLightingEngine } from './gpuLightingEngine.js';
-import { GpuParticlesEngine } from './gpuParticlesEngine.js';
 import { clamp } from './math.js';
 import { hasVisibleFixedLayers, renderLayerLocalToCanvas, renderScene2D } from './renderer2d.js';
 import { evalCamera } from './timeline.js';
 import type {
   CameraState,
   FieldLayer,
-  GpuParticlesLayer,
   Layer,
   MotionScene,
   RenderAssets,
@@ -37,8 +35,7 @@ function isLayerActiveAt(from: number | undefined, to: number | undefined, t: nu
 type OrderedStageOp =
   | { kind: '2d'; startIdx: number; endIdx: number; overlaySlot: number; clearFirst: boolean }
   | { kind: 'gpuField'; layer: FieldLayer; fieldSlot: number }
-  | { kind: 'gpuQuad'; layer: Layer; prepared: PreparedGpuQuad }
-  | { kind: 'gpuParticles'; layer: GpuParticlesLayer };
+  | { kind: 'gpuQuad'; layer: Layer; prepared: PreparedGpuQuad };
 
 interface PooledCanvas {
   canvas: HTMLCanvasElement;
@@ -49,9 +46,9 @@ interface PooledCanvas {
  * Unified Ordered HDR Compositor:
  *  - Batches contiguous standard 2D layers onto minimal Canvas 2D surfaces (zero overhead on pure 2D scenes)
  *  - Interleaves native WebGPU analytical lighting (with Curl-FBM & light leaks), native 3D instanced
- *    FieldLayer spheres (continuous bokeh + Fresnel rim), hardware 2.5D/3D quads (per-pixel focal-plane DoF,
- *    13-tap GPU velocity motion blur, blurMask, emissive, blend modes), and WebGPU compute particles in
- *    strict scene painter order directly on a linear `rgba16float` HDR stage
+ *    FieldLayer spheres (continuous bokeh + Fresnel rim), and hardware 2.5D/3D quads (per-pixel focal-plane DoF,
+ *    13-tap GPU velocity motion blur, blurMask, emissive, blend modes) in strict scene painter order directly on
+ *    a linear `rgba16float` HDR stage
  *  - Runs the 5-level Dual-Kawase bloom pyramid + midtone-preserving AgX/ACES highlight rolloff + optical pipeline.
  */
 export class MotionCompositor {
@@ -66,7 +63,6 @@ export class MotionCompositor {
   private gpuLighting: GpuLightingEngine | null = null;
   private gpuField: GpuFieldEngine | null = null;
   private gpuLayer: GpuLayerEngine | null = null;
-  private gpuParticles: GpuParticlesEngine | null = null;
   private pixelScale: number;
   private frameCounter = 0;
 
@@ -145,7 +141,6 @@ export class MotionCompositor {
     const opts: RenderFrameOverrides =
       typeof shutterOrOpts === 'number' ? { shutterAngle: shutterOrOpts } : shutterOrOpts ?? {};
     const shutter = opts.shutterAngle ?? scene.shutterAngle ?? 180;
-    const deterministic = opts.deterministic === true;
     const { shader, background: activeBg } = resolveSceneShaderAtTime(scene, tClamped, opts.shader);
 
     // In Pixel Art / HD-2D / CRT modes, virtual pixels are much coarser than 4K — cap the intermediate
@@ -192,7 +187,6 @@ export class MotionCompositor {
       | { kind: '2d'; startIdx: number; endIdx: number }
       | { kind: 'gpuField'; layer: FieldLayer }
       | { kind: 'gpuQuad'; layer: Layer }
-      | { kind: 'gpuParticles'; layer: GpuParticlesLayer }
     > = [];
     let hasGpuWorldOps = false;
 
@@ -200,10 +194,7 @@ export class MotionCompositor {
       const layer = scene.layers[i];
       if (layer.fixed || !isLayerActiveAt(layer.from, layer.to, tClamped)) continue;
 
-      if (layer.type === 'gpuParticles') {
-        rawOps.push({ kind: 'gpuParticles', layer });
-        hasGpuWorldOps = true;
-      } else if (isGpuFieldLayer(layer)) {
+      if (isGpuFieldLayer(layer)) {
         rawOps.push({ kind: 'gpuField', layer });
         hasGpuWorldOps = true;
       } else if (needsGpuLayerPass(layer, tClamped, cam)) {
@@ -224,7 +215,6 @@ export class MotionCompositor {
     if (!useGpuLighting && !hasGpuWorldOps) {
       // Zero-overhead fast path for pure 2D scenes: single opaque Canvas 2D pass
       renderScene2D(this.stageCtx, scene, tClamped, assets, effectiveStageScale, 'world', {
-        skipGpuParticles: true,
         backgroundOverride: activeBg,
       });
     } else {
@@ -244,7 +234,6 @@ export class MotionCompositor {
               layerRange: [op.startIdx, op.endIdx],
               clearTransparent: !isOpaqueBase,
               backgroundOverride: isOpaqueBase ? activeBg : undefined,
-              skipGpuParticles: true,
               skipMotionBlur: false,
             });
             this.gpu.uploadOverlayCanvas(overlaySlot, chunk.canvas, !isOpaqueBase);
@@ -279,7 +268,7 @@ export class MotionCompositor {
             frameIndex,
             hdrLinear,
             (qCtx, ox, oy, sc) => {
-              renderLayerLocalToCanvas(qCtx, scene, op.layer, tClamped, assets, ox, oy, sc, true);
+              renderLayerLocalToCanvas(qCtx, scene, op.layer, tClamped, assets, ox, oy, sc);
             }
           );
           if (prepared) {
@@ -287,12 +276,6 @@ export class MotionCompositor {
             stageHasBackdrop = true;
             quadSlot++;
           }
-        } else if (op.kind === 'gpuParticles') {
-          if (!this.gpuParticles) {
-            this.gpuParticles = new GpuParticlesEngine(this.gpu.getDevice());
-          }
-          preparedOps.push({ kind: 'gpuParticles', layer: op.layer });
-          stageHasBackdrop = true;
         }
       }
 
@@ -303,8 +286,6 @@ export class MotionCompositor {
       const lightingEngine = this.gpuLighting;
       const fieldEngine = this.gpuField;
       const layerEngine = this.gpuLayer;
-      const particleEngine = this.gpuParticles;
-      const activePointer = deterministic ? null : opts.pointer ?? null;
       const needInitialClear = !useGpuLighting && !(preparedOps[0]?.kind === '2d' && preparedOps[0].clearFirst);
 
       gpuOverlay = {
@@ -345,21 +326,6 @@ export class MotionCompositor {
               );
             } else if (op.kind === 'gpuQuad' && layerEngine) {
               layerEngine.encodeQuad(stage.encoder, stage.srcView, stage.stageFormat, op.prepared);
-            } else if (op.kind === 'gpuParticles' && particleEngine) {
-              particleEngine.encodeLayer(stage.encoder, {
-                scene,
-                layer: op.layer,
-                tSec: tClamped,
-                cam,
-                srcTextureView: stage.srcView,
-                srcW: stage.srcW,
-                srcH: stage.srcH,
-                assets,
-                pointer: activePointer,
-                deterministic,
-                targetFormat: stage.stageFormat,
-                hdrLinear: stage.hdrLinear,
-              });
             }
           }
         },
@@ -383,8 +349,7 @@ export class MotionCompositor {
           tClamped,
           assets,
           outW / Math.max(1, scene.width),
-          'fixed',
-          { skipGpuParticles: true }
+          'fixed'
         );
         activeHudCanvas = this.hudCanvas;
       }
@@ -474,8 +439,6 @@ export class MotionCompositor {
     this.gpuField = null;
     this.gpuLayer?.dispose();
     this.gpuLayer = null;
-    this.gpuParticles?.dispose();
-    this.gpuParticles = null;
     this.chunkCanvases.length = 0;
     this.gpu?.dispose();
     this.gpu = null;

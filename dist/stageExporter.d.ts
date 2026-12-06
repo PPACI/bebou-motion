@@ -2,8 +2,7 @@
  * v2 Stage hardware-accelerated MP4 exporter (`exportStageToMp4`).
  *
  * Renders any reactive `Stage` deterministically via `GpuStage3D` (`prepareFrame` + `render`),
- * forces deterministic mode on all `ParticleMorphField` nodes during export, and encodes
- * a faststart H.264 MP4 via WebCodecs + Mediabunny.
+ * and encodes a faststart H.264 MP4 via WebCodecs + Mediabunny.
  */
 import type { SoundtrackInput } from './exporter.js';
 import { type StudioFloorOptions } from './gpuStage3d.js';

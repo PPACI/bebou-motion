@@ -1,6 +1,6 @@
 ---
 name: bebou-motion
-description: Author, inspect, preview, and render high-performance 60/120fps 3D TypeScript + WebGPU motion graphics and live interactive web embeds using bebou-motion v2 (reactive Stage/Prop<T>/act() scene graph, Living UI 3D nodes, 5 stylized WebGPU Looks, 150k GPU particle morphs, and WebCodecs MP4 export).
+description: Author, inspect, preview, and render high-performance 60/120fps 3D TypeScript + WebGPU motion graphics and live interactive web embeds using bebou-motion v2 (reactive Stage/Prop<T>/act() scene graph, beat-synced composable blocks, raymarched 3D LiquidGlass3D, Living UI 3D nodes, 5 stylized WebGPU Looks, and WebCodecs MP4 export).
 ---
 
 # Bebou Motion v2 — Coding-Agent Workflow
@@ -31,27 +31,28 @@ Use `bebou-motion` v2 whenever you need a product launch reel, changelog demo, t
    npx bebou-motion render scene.ts --resolution 4k --fps 60 --from 0 --to 10 --soundtrack track.mp3 --out launch-4k.mp4
    ```
 
-## Human Reading-Speed Pacing (WPM Rule)
+## Human Reading-Speed Pacing (WPM Rule) & Motion Taste
 
 Never flash text faster than a human can read it:
 
 - **Target ~180–200 WPM** (~0.32 s per word) plus **0.6 s** of visual settle time after the reveal animation finishes.
 - Formula: `holdSeconds >= Math.max(1.2, wordCount * 0.32 + 0.6)`.
-- Headlines (3–6 words): hold **1.8–2.5 s** fully readable before cutting or morphing.
+- Headlines (3–6 words): hold **1.8–2.5 s** fully readable before cutting (except deliberate beat-locked kinetic flash counts like `3 / 2 / 1` via `kineticSequence`).
 - UI cards / code blocks (10–20 words): hold **3.5–5.0 s** and spotlight the active area with `CodeStream.focusLines`, `Cursor3D`, or `stage.camera.flyTo`.
+- **Volumetric 3D & transition taste rule**: prefer `LiquidGlass3D` (true raymarched volumetric 3D slabs with real depth, beveled edges, and live Snell chromatic refraction) over flat tilted quads for hero 3D objects, and use hard beat-locked cuts (`stage.beats(bpm)`) or continuous 3D physical transforms (`LiquidGlass3D.flipTo()`, `LetterPortal.dive()`, `Camera3D.flyTo()`) instead of PowerPoint-style particle dissolves.
 - **Mandatory visual QA**: always run `bebou-motion inspect <scene.ts> --frames 9 --out sheet.png` and visually inspect the generated PNG before running `bebou-motion render`.
 
 ---
 
 ## Pattern 1: Raw `.mp4` Screen Capture → 3D Spatial Glass Launch Video
 
-Wrap a raw screen recording in a `Window3D` + `VideoPlate`, guide attention with `Cursor3D`, orbit with `Camera3D.orbitAround`, and dissolve into an outro card with `node.morphTo`.
+Wrap a raw screen recording in a `Window3D` + `VideoPlate`, guide attention with `Cursor3D`, orbit with `Camera3D.orbitAround`, and cut cleanly on beat into a raymarched `LiquidGlass3D` outro slab.
 
 ```ts
 import {
   Cursor3D,
   Group3D,
-  HtmlSurface,
+  LiquidGlass3D,
   Stage,
   VideoPlate,
   Window3D,
@@ -61,6 +62,7 @@ import {
 } from 'bebou-motion';
 
 export default function productLaunch(stage: Stage, clipSource?: VideoPlateSource) {
+  const beat = stage.beats(120);
   stage.background.setInitial('#F5F5F7');
   stage.look = spatialGlassLook({
     bloomIntensity: 0.32,
@@ -92,13 +94,21 @@ export default function productLaunch(stage: Stage, clipSource?: VideoPlateSourc
   }
 
   const cursor = new Cursor3D({ id: 'cursor', x: -320, y: -160, z: 40, rippleColor: '#D3336A' });
-  const outro = new HtmlSurface({
-    id: 'outro-card',
-    width: 720,
-    height: 360,
+  const outro = new LiquidGlass3D({
+    id: 'outro-slab',
+    material: 'obsidianGlass',
+    kicker: 'BEBOU MOTION V2',
+    title: 'Ship 3D motion in 40 lines.',
+    subtitle: 'Raymarched 3D Liquid Glass · 120 Hz WebGPU',
+    pills: ['0 KB <video>', '4K60 MP4', 'MIT'],
+    accent: '#FFD23F',
+    width: 880,
+    height: 380,
+    depth: 68,
+    bevel: 20,
+    rotY: -18,
+    rotX: 8,
     opacity: 0,
-    html: `<div class="card"><div class="tag">BEBOU MOTION v2</div><h1>Ship 3D motion in 40 lines.</h1></div>`,
-    css: `.card{width:100%;height:100%;background:#18181B;color:#FFF;border-radius:24px;padding:48px;display:flex;flex-direction:column;justify-content:center;gap:14px;font-family:-apple-system,Inter,sans-serif}.tag{font:700 13px ui-monospace,monospace;color:#FFD23F;letter-spacing:.08em}h1{margin:0;font-size:48px;line-height:1.08;letter-spacing:-.03em}`,
   });
 
   rig.add(win, cursor);
@@ -108,11 +118,17 @@ export default function productLaunch(stage: Stage, clipSource?: VideoPlateSourc
     chain(
       all(
         stage.camera.flyTo({ x: -120, y: 40, z: 980, lookAt: win }, { ease: spring.snappy }),
-        win.rotY.fromTo(-18, -6, { duration: 1.0, ease: spring.gentle }),
+        win.rotY.fromTo(-18, -6, { duration: beat.dur(2), ease: spring.gentle }),
       ),
-      cursor.click(win, { offsetX: 140, offsetY: 60, duration: 0.75 }),
-      stage.camera.orbitAround(win, { yaw: 24, pitch: 8, distance: 860, duration: 2.2, ease: 'easeInOutCubic' }),
-      win.morphTo(outro, { particles: 120_000, duration: 1.5, style: 'vortex', shape: 'spark' }),
+      cursor.click(win, { offsetX: 140, offsetY: 60, duration: beat.dur(1.5) }),
+      stage.camera.orbitAround(win, { yaw: 24, pitch: 8, distance: 860, duration: beat.dur(4), ease: 'easeInOutCubic' }),
+      all(
+        win.opacity.to(0, { duration: 0 }),
+        cursor.opacity.to(0, { duration: 0 }),
+        outro.reveal({ duration: beat.dur(2), fromZ: -100, fromRotY: -26, fromRotX: 10 }),
+        outro.rotY.to(12, { duration: beat.dur(4), ease: 'easeInOutCubic' }),
+        stage.camera.flyTo({ x: 0, y: 0, z: 900, lookAt: outro }, { duration: beat.dur(3), ease: spring.gentle }),
+      ),
     );
   });
 
@@ -122,74 +138,85 @@ export default function productLaunch(stage: Stage, clipSource?: VideoPlateSourc
 
 ---
 
-## Pattern 2: Brand / Typography Reveal with `ditherLook` Peel + `stylize: false` Badge + 150k GPU Particle Morph
+## Pattern 2: Beat-Synced Keynote Reel with `stage.beats(bpm)`, Composable Blocks & `LiquidGlass3D.flipTo()`
 
-Start in crisp 1-bit `ditherLook` (or `asciiLook`), keep a hero badge razor-sharp with `stylize: false`, peel `look.mix` down to `0` into full linear HDR color, and morph into a 150k-particle brand reveal.
+Combine `stage.beats(128)`, `KineticWord` + `kineticSequence`, `LetterPortal.dive()`, `SpecScrollWall`, `EdgeGlowFrame`, and a continuous 3D physical `LiquidGlass3D.flipTo()` (or start in `ditherLook` with a `stylize: false` badge and peel `look.mix` `1 → 0`).
 
 ```ts
 import {
-  HtmlSurface,
-  Stage,
-  ditherLook,
+  EdgeGlowFrame,
+  KineticWord,
+  kineticSequence,
+  LetterPortal,
+  LiquidGlass3D,
+  SpecScrollWall,
+  spatialGlassLook,
   spring,
+  Stage,
 } from 'bebou-motion';
 
-export default function brandReveal(stage: Stage) {
+export default function keynoteReel(stage: Stage) {
+  const beat = stage.beats(128);
   stage.background.setInitial('#09090B');
-  const look = ditherLook({ mode: 'bayer4', palette: 'nothingRed', cellSize: 2, mix: 1 });
-  stage.look = look;
+  stage.look = spatialGlassLook({ bloomIntensity: 0.42, edgeChromatic: 0.08, rimSpecular: 0 });
 
-  const title = new HtmlSurface({
-    id: 'hero-title',
-    width: 900,
-    height: 320,
-    html: `<div class="wrap"><h1>ZERO VIDEO TAGS.</h1><p>Real-time WebGPU motion from TypeScript.</p></div>`,
-    css: `.wrap{width:100%;height:100%;display:grid;place-content:center;text-align:center;color:#F8FAFC;font-family:-apple-system,Inter,sans-serif}h1{margin:0;font-size:76px;font-weight:800;letter-spacing:-.04em}p{margin:12px 0 0;font-size:24px;color:#A1A1AA}`,
-  });
-
-  // `stylize: false` bypasses the stage-wide dither/ASCII pass for a razor-sharp full-color badge
-  const badge = new HtmlSurface({
-    id: 'live-badge',
-    width: 240,
-    height: 48,
-    y: 220,
+  const glow = new EdgeGlowFrame({ thickness: 56, opacity: 1 });
+  const refractBg = new KineticWord({ text: '120 HZ', gradient: ['#FFD23F', '#F97316', '#EC4899'], fontSize: 300, y: 48, z: -160, opacity: 0 });
+  const prism = new LiquidGlass3D({
+    material: 'liquidGlass',
+    kicker: 'BEBOU MOTION V2',
+    title: 'WebGPU',
+    subtitle: '3D RAYMARCHED LIQUID GLASS',
+    accent: '#F97316',
+    width: 540,
+    height: 540,
+    depth: 96,
+    bevel: 26,
+    ior: 1.54,
+    dispersion: 0.52,
+    frost: 0.3,
     z: 40,
-    stylize: false,
-    html: `<div class="pill">LIVE WEBGPU · 120 HZ</div>`,
-    css: `.pill{width:100%;height:100%;display:grid;place-items:center;border-radius:999px;background:#FFD23F;color:#18181B;font:700 13px ui-monospace,monospace;letter-spacing:.06em}`,
-  });
-
-  const mark = new HtmlSurface({
-    id: 'brand-mark',
-    width: 760,
-    height: 320,
     opacity: 0,
-    html: `<div class="mark">bebou-motion</div>`,
-    css: `.mark{width:100%;height:100%;display:grid;place-items:center;font:800 84px -apple-system,Inter,sans-serif;letter-spacing:-.04em;color:#FFFFFF}`,
+  });
+  const portal = new LetterPortal({ word: 'Motion', focusIndex: 4, theme: 'light', fontSize: 280 });
+  const specs = new SpecScrollWall({
+    lines: ['4x4 WebGPU 3D camera', 'Raymarched 3D Liquid Glass', 'Live Snell chromatic refraction', '4K60 WebCodecs MP4'],
+    highlightIndex: 1,
+    fontSize: 66,
+    opacity: 0,
   });
 
-  stage.add(title, badge, mark);
+  const flash = kineticSequence(stage, beat, [
+    { text: "Don't blink.", beats: 0.75, theme: 'dark' },
+    { text: 'Zero React.', beats: 0.9, theme: 'light' },
+    { text: 'Pure WebGPU.', beats: 1.0, theme: 'dark', accentIcon: 'bolt', gradient: ['#FFD23F', '#F97316', '#EC4899'] },
+  ], { startBeat: 0, punchScale: 1.1 });
 
-  stage.act(({ chain, all }) => {
-    chain(
-      // Hold dithered title for reading speed, then peel `look.mix` from 1 -> 0 into full HDR color
-      all(
-        stage.camera.flyTo({ x: 0, y: 0, z: 960, lookAt: title }, { duration: 1.6, ease: spring.gentle }),
-        badge.y.fromTo(260, 210, { duration: 0.7, ease: spring.snappy }),
-      ),
-      look.mix.to(0, { duration: 1.0, ease: 'easeInOutCubic' }),
-      // 150k GPU particle vortex morph into final brand mark
-      title.morphTo(mark, {
-        particles: 150_000,
-        duration: 1.6,
-        style: 'swirl',
-        shape: 'spark',
-        palette: ['#FFFFFF', '#FFD23F', '#EF4444'],
-      }),
-    );
-  });
+  stage.add(refractBg, glow, prism, portal, specs);
 
-  return { title, badge, mark, look };
+  stage.act(({ all }) => [
+    flash,
+    beat.on(3.0, portal.dive(stage, { duration: beat.dur(2.0), holdRatio: 0.16, nextBg: '#09090B' })),
+    beat.on(5.2, specs.scroll({ duration: beat.dur(3.0), ease: 'easeInOutCubic' })),
+    beat.on(8.5, all(
+      glow.ignite({ duration: beat.dur(0.75) }),
+      refractBg.opacity.to(0.6, { duration: 0.2 }),
+      prism.reveal({ duration: beat.dur(1.2), fromRotY: -28, fromRotX: 14, fromZ: -80 }),
+      prism.rotY.fromTo(-24, 20, { duration: beat.dur(3.5), ease: 'easeInOutCubic' }),
+    )),
+    beat.on(12.2, all(
+      // Physically reshape & 360° flip the exact same volumetric slab into the closing CTA card
+      prism.flipTo({
+        width: 1020, height: 420, depth: 56, rotY: 6, rotX: 3, turns: 1,
+        kicker: 'OPEN SOURCE · TYPESCRIPT', title: 'motion.bebou.app',
+        subtitle: 'Runs live at 120 Hz WebGPU. Exports MP4 in seconds.',
+        pills: ['3D Liquid Glass', '0 KB <video>', 'MIT'], accent: '#FFD23F',
+      }, { duration: beat.dur(3.0), ease: spring.gentle }),
+      stage.camera.flyTo({ x: 0, y: 0, z: 980, lookAt: prism }, { duration: beat.dur(2.8), ease: spring.gentle }),
+    )),
+  ]);
+
+  return { glow, refractBg, prism, portal, specs };
 }
 ```
 

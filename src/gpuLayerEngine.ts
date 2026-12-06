@@ -512,7 +512,7 @@ function computeLayer2DPivot(layer: Layer, t: number, sx: number, sy: number, ro
  * Canvas 2D so exact compositing parity is preserved.
  */
 export function needsGpuLayerPass(layer: Layer, t: number, cam: CameraState): boolean {
-  if (layer.fixed || layer.type === 'gpuParticles') return false;
+  if (layer.fixed) return false;
   if (layer.blendMode === 'overlay' || layer.blendMode === 'soft-light') return false;
   if (Math.abs(evalAnimatable(layer.z, t, 0)) > 0.01) return true;
   if (Math.abs(evalAnimatable(layer.rotateX, t, 0)) > 0.01) return true;

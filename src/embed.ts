@@ -4,13 +4,12 @@
  * Mounts any reactive `Stage` scene onto a `<canvas>` or container `HTMLElement` with:
  *  - Automatic WebGPU -> Canvas 2D fallback via `GpuStage3D`
  *  - Real-time rAF playback with `IntersectionObserver` off-screen GPU pause
- *  - Normalized pointer & scroll bindings (forwarded to `stage.pointer`, `stage.scroll`, and `ParticleMorphField`)
+ *  - Normalized pointer & scroll bindings (forwarded to `stage.pointer` and `stage.scroll`)
  *  - Sub-15ms `hotSwap()` that preserves playhead `t`, `GpuStage3D`, `GPUDevice`, and `<canvas>`.
  */
 
 import { GpuStage3D, type StudioFloorOptions } from './gpuStage3d.js';
 import { clamp } from './math.js';
-import { ParticleMorphField } from './nodes/particleMorph.js';
 import { Stage } from './stage.js';
 import type { ToneMapMode } from './types.js';
 
@@ -31,7 +30,7 @@ export interface MountBebouStageOptions {
   autoplay?: boolean;
   /** Loop playback at end of duration (default true) */
   loop?: boolean;
-  /** Bind pointer & scroll events to `stage.pointer`, `stage.scroll`, and `ParticleMorphField` (default true) */
+  /** Bind pointer & scroll events to `stage.pointer` and `stage.scroll` (default true) */
   interactive?: boolean;
   /** Pause rAF loop automatically when scrolled off-screen via `IntersectionObserver` (default true) */
   pauseWhenHidden?: boolean;
@@ -100,25 +99,6 @@ function disposeStageNodes(stage: Stage): void {
       node.dispose?.();
     } catch {
       // Ignore node disposal errors during teardown
-    }
-  });
-}
-
-function syncMorphPointer(
-  stage: Stage,
-  nx: number,
-  ny: number,
-  active: boolean,
-  interactive: boolean
-): void {
-  const worldX = (nx - 0.5) * stage.width;
-  const worldY = (0.5 - ny) * stage.height;
-  stage.traverse((node) => {
-    if (node instanceof ParticleMorphField) {
-      if (interactive && node.interactive.enabled) {
-        node.deterministic = false;
-      }
-      node.setPointer(worldX, worldY, active);
     }
   });
 }
@@ -323,13 +303,11 @@ export async function mountBebouStage(
     stage.pointer.x.set(nx);
     stage.pointer.y.set(ny);
     stage.pointer.active.set(true);
-    syncMorphPointer(stage, nx, ny, true, interactive);
   };
 
   const onPointerLeave = () => {
     if (disposed) return;
     stage.pointer.active.set(false);
-    syncMorphPointer(stage, stage.pointer.x.value, stage.pointer.y.value, false, interactive);
   };
 
   const updateScrollSignal = () => {
@@ -361,7 +339,6 @@ export async function mountBebouStage(
       window.addEventListener('scroll', updateScrollSignal, { passive: true });
       updateScrollSignal();
     }
-    syncMorphPointer(stage, stage.pointer.x.value, stage.pointer.y.value, false, true);
   }
 
   // ResizeObserver for crisp HiDPI DPR updates
@@ -489,13 +466,6 @@ export async function mountBebouStage(
         built.stage.pointer.y.set(stage.pointer.y.value);
         built.stage.pointer.active.set(stage.pointer.active.value);
         built.stage.scroll.set(stage.scroll.value);
-        syncMorphPointer(
-          built.stage,
-          built.stage.pointer.x.value,
-          built.stage.pointer.y.value,
-          built.stage.pointer.active.value,
-          interactive
-        );
 
         const prevStage = stage;
         stage = built.stage;

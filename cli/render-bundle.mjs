@@ -1629,7 +1629,6 @@ __export(stage_exports, {
   mat4Invert: () => mat4Invert,
   mat4Multiply: () => mat4Multiply,
   mat4TransformPoint: () => mat4TransformPoint,
-  registerMorphActionFactory: () => registerMorphActionFactory,
   row: () => row,
   stack: () => stack,
   unpackVec3: () => unpackVec3
@@ -2027,10 +2026,6 @@ var Camera3D = class {
 };
 
 // dist/stage.js
-var morphActionFactory = null;
-function registerMorphActionFactory(factory) {
-  morphActionFactory = factory;
-}
 function mat4Identity() {
   const m = new Float32Array(16);
   m[0] = 1;
@@ -2288,16 +2283,6 @@ var Node3D = class {
     this.renderOrder = opts.renderOrder ?? 0;
     this.castShadow = opts.castShadow ?? false;
     this.dpr = opts.dpr ?? 2;
-  }
-  /**
-   * 1-line 150k GPU particle morph transition: shatters this node into physical GPU particles
-   * and reassembles them seamlessly into `target` with zero 1-frame pop.
-   */
-  morphTo(target, opts) {
-    if (!morphActionFactory) {
-      throw new Error('ParticleMorphField is not registered. Import from "bebou-motion" or "bebou-motion/nodes/particleMorph" before calling node.morphTo().');
-    }
-    return morphActionFactory(this, target, opts);
   }
   get children() {
     return this._children;
@@ -5348,8 +5333,8 @@ var LiquidGlass3D = class extends Node3D {
   }
   /**
    * Renders ONLY the crisp etched front-face artwork on a 100% transparent background.
-   * Used as `labelTex` inside the WebGPU raymarched glass shader, for `morphTo()` particle
-   * importance sampling, and as the etched foreground in Canvas 2D fallback.
+   * Used as `labelTex` inside the WebGPU raymarched glass shader and as the etched foreground
+   * in Canvas 2D fallback.
    */
   renderSurface(ctx, w, h, t) {
     ctx.clearRect(0, 0, w, h);
@@ -6870,3044 +6855,10 @@ fn fs_pixel(inp: VsOut) -> @location(0) vec4<f32> {
 `
 );
 
-// dist/htmlRaster.js
-var DEFAULT_FONT_STACK = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif';
-var BASE_HTML_CSS = `
-*, *::before, *::after { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; background: transparent; }
-.bm-root {
-  width: 100%;
-  height: 100%;
-  font-family: ${DEFAULT_FONT_STACK};
-  -webkit-font-smoothing: antialiased;
-  font-variant-numeric: tabular-nums;
-  color: #18181B;
-}
-`;
-var loadedFontCache = /* @__PURE__ */ new Map();
-function arrayBufferToBase64(buf) {
-  const bytes2 = new Uint8Array(buf);
-  let bin = "";
-  const chunk = 32768;
-  for (let i = 0; i < bytes2.length; i += chunk) {
-    bin += String.fromCharCode(...bytes2.subarray(i, Math.min(bytes2.length, i + chunk)));
-  }
-  return btoa(bin);
-}
-function guessFontFormat(src) {
-  const lower = src.toLowerCase();
-  if (lower.includes(".woff2") || lower.startsWith("data:font/woff2")) {
-    return { mime: "font/woff2", format: "woff2" };
-  }
-  if (lower.includes(".woff") || lower.startsWith("data:font/woff")) {
-    return { mime: "font/woff", format: "woff" };
-  }
-  if (lower.includes(".otf") || lower.startsWith("data:font/otf")) {
-    return { mime: "font/otf", format: "opentype" };
-  }
-  return { mime: "font/ttf", format: "truetype" };
-}
-async function prepareSceneFonts(scene) {
-  if (!scene.fonts || scene.fonts.length === 0 || typeof document === "undefined" || typeof fetch === "undefined") {
-    return "";
-  }
-  const cssBlocks = [];
-  for (const font of scene.fonts) {
-    if (!font.family || !font.src)
-      continue;
-    const cacheKey = `${font.family}|${font.weight ?? ""}|${font.style ?? ""}|${font.src}`;
-    const cached = loadedFontCache.get(cacheKey);
-    if (cached !== void 0) {
-      if (cached)
-        cssBlocks.push(cached);
-      continue;
-    }
-    try {
-      const resp = await fetch(font.src);
-      if (!resp.ok) {
-        loadedFontCache.set(cacheKey, "");
-        continue;
-      }
-      const buf = await resp.arrayBuffer();
-      const { mime, format } = guessFontFormat(font.src);
-      if (typeof FontFace !== "undefined") {
-        const face = new FontFace(font.family, buf, {
-          weight: font.weight ?? "100 900",
-          style: font.style ?? "normal"
-        });
-        await face.load();
-        document.fonts.add(face);
-      }
-      const b64 = arrayBufferToBase64(buf);
-      const css = `@font-face {
-  font-family: '${font.family.replace(/'/g, "\\'")}';
-  font-style: ${font.style ?? "normal"};
-  font-weight: ${font.weight ?? "100 900"};
-  src: url('data:${mime};base64,${b64}') format('${format}');
-}`;
-      loadedFontCache.set(cacheKey, css);
-      cssBlocks.push(css);
-    } catch {
-      loadedFontCache.set(cacheKey, "");
-    }
-  }
-  if (document.fonts && "ready" in document.fonts) {
-    await document.fonts.ready;
-  }
-  return cssBlocks.join("\n");
-}
-function fnv1a322(str) {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(16).padStart(8, "0");
-}
-function htmlLayerCacheKey(layer) {
-  const dpr = layer.dpr ?? 2;
-  return `__html__:${layer.id}:${layer.width}x${layer.height}@${dpr}:${layer.html.length}:${layer.css?.length ?? 0}`;
-}
-function gpuParticleHtmlCacheKey(layerId, target) {
-  const w = Math.max(1, Math.round(target.htmlWidth ?? target.width ?? 760));
-  const h = Math.max(1, Math.round(target.htmlHeight ?? target.height ?? 420));
-  const dpr = Math.min(4, Math.max(1, target.dpr ?? 2));
-  const html = target.html ?? "";
-  const css = target.css ?? "";
-  const hash = fnv1a322(`${html}\0${css}`);
-  return `__gpup_html__:${layerId}:${w}x${h}@${dpr}:${hash}`;
-}
-var MAX_HTML_TEXTURE_DIM = 4096;
-function peakAnimatableAbs(prop, fallback) {
-  if (prop === void 0)
-    return Math.abs(fallback);
-  if (typeof prop === "number")
-    return Number.isFinite(prop) ? Math.abs(prop) : Math.abs(fallback);
-  if (prop.length === 0)
-    return Math.abs(fallback);
-  let peak = 0;
-  for (let i = 0; i < prop.length; i++) {
-    const v = Math.abs(prop[i].value);
-    if (Number.isFinite(v) && v > peak)
-      peak = v;
-  }
-  return peak > 0 ? peak : Math.abs(fallback);
-}
-function peakAnimatableSigned(prop, fallback) {
-  if (prop === void 0)
-    return fallback;
-  if (typeof prop === "number")
-    return Number.isFinite(prop) ? prop : fallback;
-  if (prop.length === 0)
-    return fallback;
-  let peak = prop[0].value;
-  for (let i = 1; i < prop.length; i++) {
-    const v = prop[i].value;
-    if (Number.isFinite(v) && v > peak)
-      peak = v;
-  }
-  return Number.isFinite(peak) ? peak : fallback;
-}
-function peakLayerScaleFactor(layer) {
-  const s = peakAnimatableAbs(layer.scale, 1);
-  const sx = layer.scaleX !== void 0 ? peakAnimatableAbs(layer.scaleX, 1) : s;
-  const sy = layer.scaleY !== void 0 ? peakAnimatableAbs(layer.scaleY, 1) : s;
-  const peakZ = peakAnimatableSigned(layer.z, 0);
-  const persp = Math.max(200, layer.perspective ?? 1200);
-  const zBoost = peakZ > 0 ? persp / Math.max(200, persp - peakZ) : 1;
-  return Math.max(0.1, Math.max(sx, sy) * zBoost);
-}
-function peakSceneCameraZoom(scene) {
-  const kfs = scene.camera;
-  if (!kfs || kfs.length === 0)
-    return 1;
-  let peak = 1;
-  for (let i = 0; i < kfs.length; i++) {
-    const z = kfs[i].zoom;
-    if (Number.isFinite(z) && z > peak)
-      peak = z;
-  }
-  return peak;
-}
-function computeHtmlPeakDpr(scene, layer, ancestorPeakScale = 1, minDpr) {
-  const maxDim = Math.max(1, Math.round(layer.width), Math.round(layer.height));
-  const maxSafeDpr = Math.max(1, MAX_HTML_TEXTURE_DIM / maxDim);
-  if (layer.dpr !== void 0 && Number.isFinite(layer.dpr)) {
-    const pinned = clamp(layer.dpr, 1, 4);
-    return Math.max(1, Math.min(pinned, maxSafeDpr));
-  }
-  const camPeak = layer.fixed ? 1 : peakSceneCameraZoom(scene);
-  const peakScale = peakLayerScaleFactor(layer) * Math.max(0.1, ancestorPeakScale) * camPeak;
-  const baseDpr = clamp(Math.max(2, minDpr ?? 2), 2, 4);
-  const dynamicDpr = clamp(Math.ceil(peakScale * baseDpr), baseDpr, 4);
-  return Math.max(1, Math.min(dynamicDpr, maxSafeDpr));
-}
-function collectHtmlRasterItems(layers, ancestorPeakScale = 1, out = []) {
-  for (const layer of layers) {
-    if (layer.type === "html") {
-      out.push({ key: htmlLayerCacheKey(layer), layer, ancestorPeakScale });
-    } else if (layer.type === "gpuParticles") {
-      const gp = layer;
-      const targets = gp.targets ?? [];
-      for (let ti = 0; ti < targets.length; ti++) {
-        const t = targets[ti];
-        if (t.kind === "html" && t.html) {
-          const w = Math.max(1, Math.round(t.htmlWidth ?? t.width ?? 760));
-          const h = Math.max(1, Math.round(t.htmlHeight ?? t.height ?? 420));
-          const dpr = Math.min(4, Math.max(1, t.dpr ?? 2));
-          out.push({
-            key: gpuParticleHtmlCacheKey(gp.id, t),
-            layer: {
-              id: `${gp.id}__t${ti}`,
-              type: "html",
-              html: t.html,
-              css: t.css,
-              width: w,
-              height: h,
-              dpr
-            },
-            ancestorPeakScale: 1,
-            pinnedDpr: dpr
-          });
-        }
-      }
-    } else if (layer.type === "group" || layer.type === "stack") {
-      const nextScale = ancestorPeakScale * peakLayerScaleFactor(layer);
-      collectHtmlRasterItems(layer.children, nextScale, out);
-    }
-  }
-  return out;
-}
-async function rasterizeHtmlLayer(layer, minDpr, extraCss = "", defaultFontFamily) {
-  const w = Math.max(1, Math.round(layer.width));
-  const h = Math.max(1, Math.round(layer.height));
-  const maxSafeDpr = Math.max(1, MAX_HTML_TEXTURE_DIM / Math.max(w, h));
-  const desiredDpr = layer.dpr !== void 0 && Number.isFinite(layer.dpr) ? clamp(layer.dpr, 1, 4) : clamp(Math.max(2, minDpr ?? 2), 1, 4);
-  const dpr = Math.max(1, Math.min(maxSafeDpr, desiredDpr));
-  const outW = Math.min(MAX_HTML_TEXTURE_DIM, Math.max(1, Math.round(w * dpr)));
-  const outH = Math.min(MAX_HTML_TEXTURE_DIM, Math.max(1, Math.round(h * dpr)));
-  const fontOverride = defaultFontFamily ? `.bm-root { font-family: ${defaultFontFamily}, ${DEFAULT_FONT_STACK}; }` : "";
-  const css = `${extraCss}
-${BASE_HTML_CSS}
-${fontOverride}
-${layer.css ?? ""}`.replaceAll("]]>", "]]]]><![CDATA[>");
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${outW}" height="${outH}" viewBox="0 0 ${w} ${h}">
-  <foreignObject x="0" y="0" width="${w}" height="${h}">
-    <div xmlns="http://www.w3.org/1999/xhtml" class="bm-root">
-      <style><![CDATA[${css}]]></style>
-      ${layer.html}
-    </div>
-  </foreignObject>
-</svg>`;
-  const img = new Image();
-  img.decoding = "async";
-  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-  await img.decode();
-  const canvas = document.createElement("canvas");
-  canvas.width = outW;
-  canvas.height = outH;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-  }
-  if (typeof createImageBitmap === "function") {
-    try {
-      return await createImageBitmap(canvas);
-    } catch {
-      return canvas;
-    }
-  }
-  return canvas;
-}
-async function prepareSceneHtmlAssets(scene, assets, options) {
-  const resolved = assets ?? { images: /* @__PURE__ */ new Map() };
-  if (typeof document === "undefined" || typeof Image === "undefined") {
-    return resolved;
-  }
-  const fontCss = await prepareSceneFonts(scene);
-  const minDpr = options?.minDpr;
-  const htmlItems = collectHtmlRasterItems(scene.layers);
-  const unique = /* @__PURE__ */ new Map();
-  for (const item of htmlItems) {
-    const l = item.layer;
-    const key = item.key;
-    const targetDpr = item.pinnedDpr !== void 0 ? item.pinnedDpr : computeHtmlPeakDpr(scene, l, item.ancestorPeakScale, minDpr);
-    const minNeededW = Math.min(MAX_HTML_TEXTURE_DIM, Math.round(Math.max(1, Math.round(l.width)) * targetDpr)) - 2;
-    const existing = resolved.images.get(key);
-    const existingW = existing && "width" in existing ? existing.width : 0;
-    const queued = unique.get(key);
-    if (!existing || existingW < minNeededW) {
-      if (!queued || targetDpr > queued.targetDpr) {
-        unique.set(key, { layer: l, targetDpr });
-      }
-    }
-  }
-  if (unique.size === 0)
-    return resolved;
-  const entries = [...unique.entries()];
-  const bitmaps = await Promise.all(entries.map(([, entry]) => rasterizeHtmlLayer(entry.layer, entry.targetDpr, fontCss, scene.fontFamily)));
-  for (let i = 0; i < entries.length; i++) {
-    const key = entries[i][0];
-    const prev = resolved.images.get(key);
-    resolved.images.set(key, bitmaps[i]);
-    if (prev && typeof prev.close === "function") {
-      try {
-        prev.close();
-      } catch {
-      }
-    }
-  }
-  return resolved;
-}
-
-// dist/pixelFont.js
-var PIXEL_GLYPHS = {
-  A: [
-    "..###..",
-    ".##.##.",
-    "##...##",
-    "#######",
-    "##...##",
-    "##...##",
-    "##...##"
-  ],
-  B: [
-    "######.",
-    "##...##",
-    "##...##",
-    "######.",
-    "##...##",
-    "##...##",
-    "######."
-  ],
-  C: [
-    ".#####.",
-    "##...##",
-    "##.....",
-    "##.....",
-    "##.....",
-    "##...##",
-    ".#####."
-  ],
-  D: [
-    "#####..",
-    "##..##.",
-    "##...##",
-    "##...##",
-    "##...##",
-    "##..##.",
-    "#####.."
-  ],
-  E: [
-    "#######",
-    "##.....",
-    "##.....",
-    "#####..",
-    "##.....",
-    "##.....",
-    "#######"
-  ],
-  F: [
-    "#######",
-    "##.....",
-    "##.....",
-    "#####..",
-    "##.....",
-    "##.....",
-    "##....."
-  ],
-  G: [
-    ".#####.",
-    "##...##",
-    "##.....",
-    "##..###",
-    "##...##",
-    "##...##",
-    ".#####."
-  ],
-  H: [
-    "##...##",
-    "##...##",
-    "##...##",
-    "#######",
-    "##...##",
-    "##...##",
-    "##...##"
-  ],
-  I: [
-    "####",
-    ".##.",
-    ".##.",
-    ".##.",
-    ".##.",
-    ".##.",
-    "####"
-  ],
-  J: [
-    "..#####",
-    "....##.",
-    "....##.",
-    "....##.",
-    "##..##.",
-    "##..##.",
-    ".####.."
-  ],
-  K: [
-    "##...##",
-    "##..##.",
-    "##.##..",
-    "####...",
-    "##.##..",
-    "##..##.",
-    "##...##"
-  ],
-  L: [
-    "##....",
-    "##....",
-    "##....",
-    "##....",
-    "##....",
-    "##....",
-    "######"
-  ],
-  M: [
-    "##...##",
-    "###.###",
-    "#######",
-    "##.#.##",
-    "##...##",
-    "##...##",
-    "##...##"
-  ],
-  N: [
-    "##...##",
-    "###..##",
-    "####.##",
-    "##.####",
-    "##..###",
-    "##...##",
-    "##...##"
-  ],
-  O: [
-    ".#####.",
-    "##...##",
-    "##...##",
-    "##...##",
-    "##...##",
-    "##...##",
-    ".#####."
-  ],
-  P: [
-    "######.",
-    "##...##",
-    "##...##",
-    "######.",
-    "##.....",
-    "##.....",
-    "##....."
-  ],
-  Q: [
-    ".#####.",
-    "##...##",
-    "##...##",
-    "##...##",
-    "##.#.##",
-    "##..##.",
-    ".####.#"
-  ],
-  R: [
-    "######.",
-    "##...##",
-    "##...##",
-    "######.",
-    "##.##..",
-    "##..##.",
-    "##...##"
-  ],
-  S: [
-    ".#####.",
-    "##...##",
-    "##.....",
-    ".#####.",
-    ".....##",
-    "##...##",
-    ".#####."
-  ],
-  T: [
-    "######",
-    "..##..",
-    "..##..",
-    "..##..",
-    "..##..",
-    "..##..",
-    "..##.."
-  ],
-  U: [
-    "##...##",
-    "##...##",
-    "##...##",
-    "##...##",
-    "##...##",
-    "##...##",
-    ".#####."
-  ],
-  V: [
-    "##...##",
-    "##...##",
-    "##...##",
-    "##...##",
-    ".##.##.",
-    "..###..",
-    "...#..."
-  ],
-  W: [
-    "##...##",
-    "##...##",
-    "##...##",
-    "##.#.##",
-    "#######",
-    "###.###",
-    "##...##"
-  ],
-  X: [
-    "##...##",
-    ".##.##.",
-    "..###..",
-    "..###..",
-    ".##.##.",
-    "##...##",
-    "##...##"
-  ],
-  Y: [
-    "##..##",
-    "##..##",
-    ".####.",
-    "..##..",
-    "..##..",
-    "..##..",
-    "..##.."
-  ],
-  Z: [
-    "#######",
-    "....##.",
-    "...##..",
-    "..##...",
-    ".##....",
-    "##.....",
-    "#######"
-  ],
-  "0": [
-    ".#####.",
-    "##..###",
-    "##.###.",
-    "####.##",
-    "###..##",
-    "##...##",
-    ".#####."
-  ],
-  "1": [
-    "..###.",
-    ".####.",
-    "...##.",
-    "...##.",
-    "...##.",
-    "...##.",
-    ".#####"
-  ],
-  "2": [
-    ".#####.",
-    "##...##",
-    ".....##",
-    "..####.",
-    ".##....",
-    "##.....",
-    "#######"
-  ],
-  "3": [
-    ".#####.",
-    "##...##",
-    ".....##",
-    "..####.",
-    ".....##",
-    "##...##",
-    ".#####."
-  ],
-  "4": [
-    "...###.",
-    "..####.",
-    ".##.##.",
-    "##..##.",
-    "#######",
-    "....##.",
-    "....##."
-  ],
-  "5": [
-    "#######",
-    "##.....",
-    "######.",
-    ".....##",
-    ".....##",
-    "##...##",
-    ".#####."
-  ],
-  "6": [
-    ".#####.",
-    "##.....",
-    "######.",
-    "##...##",
-    "##...##",
-    "##...##",
-    ".#####."
-  ],
-  "7": [
-    "#######",
-    ".....##",
-    "....##.",
-    "...##..",
-    "..##...",
-    "..##...",
-    "..##..."
-  ],
-  "8": [
-    ".#####.",
-    "##...##",
-    "##...##",
-    ".#####.",
-    "##...##",
-    "##...##",
-    ".#####."
-  ],
-  "9": [
-    ".#####.",
-    "##...##",
-    "##...##",
-    ".######",
-    ".....##",
-    "##...##",
-    ".#####."
-  ],
-  " ": [
-    "....",
-    "....",
-    "....",
-    "....",
-    "....",
-    "....",
-    "...."
-  ],
-  ".": [
-    "..",
-    "..",
-    "..",
-    "..",
-    "..",
-    "##",
-    "##"
-  ],
-  ",": [
-    "..",
-    "..",
-    "..",
-    "..",
-    "..",
-    "##",
-    "#."
-  ],
-  ":": [
-    "..",
-    "##",
-    "##",
-    "..",
-    "##",
-    "##",
-    ".."
-  ],
-  "!": [
-    "##",
-    "##",
-    "##",
-    "##",
-    "..",
-    "##",
-    "##"
-  ],
-  "?": [
-    ".####.",
-    "##..##",
-    "...##.",
-    "..##..",
-    "..##..",
-    "......",
-    "..##.."
-  ],
-  "-": [
-    ".....",
-    ".....",
-    ".....",
-    "#####",
-    ".....",
-    ".....",
-    "....."
-  ],
-  "+": [
-    ".....",
-    "..#..",
-    "..#..",
-    "#####",
-    "..#..",
-    "..#..",
-    "....."
-  ],
-  "&": [
-    ".####..",
-    "##..##.",
-    ".####..",
-    "##..##.",
-    "##...##",
-    "##..##.",
-    ".####.#"
-  ],
-  "\xB7": [
-    "..",
-    "..",
-    "##",
-    "##",
-    "..",
-    "..",
-    ".."
-  ],
-  "\u2022": [
-    "..",
-    "..",
-    "##",
-    "##",
-    "..",
-    "..",
-    ".."
-  ],
-  "/": [
-    ".....#",
-    "....##",
-    "...##.",
-    "..##..",
-    ".##...",
-    "##....",
-    "#....."
-  ],
-  "=": [
-    ".....",
-    ".....",
-    "#####",
-    ".....",
-    "#####",
-    ".....",
-    "....."
-  ],
-  '"': [
-    "##.##",
-    "##.##",
-    ".....",
-    ".....",
-    ".....",
-    ".....",
-    "....."
-  ],
-  "'": [
-    "##",
-    "##",
-    "..",
-    "..",
-    "..",
-    "..",
-    ".."
-  ],
-  "[": [
-    "###",
-    "##.",
-    "##.",
-    "##.",
-    "##.",
-    "##.",
-    "###"
-  ],
-  "]": [
-    "###",
-    ".##",
-    ".##",
-    ".##",
-    ".##",
-    ".##",
-    "###"
-  ],
-  "(": [
-    ".##",
-    "##.",
-    "##.",
-    "##.",
-    "##.",
-    "##.",
-    ".##"
-  ],
-  ")": [
-    "##.",
-    ".##",
-    ".##",
-    ".##",
-    ".##",
-    ".##",
-    "##."
-  ],
-  "_": [
-    ".....",
-    ".....",
-    ".....",
-    ".....",
-    ".....",
-    ".....",
-    "#####"
-  ]
-};
-function glyphFor(ch) {
-  const upper = ch.toUpperCase();
-  return PIXEL_GLYPHS[upper] ?? PIXEL_GLYPHS[ch] ?? PIXEL_GLYPHS[" "];
-}
-function measurePixelBitmapText(text, fontSize, letterSpacing = 0) {
-  const cell = fontSize / 7;
-  const gap = cell + letterSpacing;
-  const chars = [...text];
-  let total = 0;
-  for (let i = 0; i < chars.length; i++) {
-    const g = glyphFor(chars[i]);
-    total += (g[0]?.length ?? 4) * cell;
-    if (i < chars.length - 1)
-      total += gap;
-  }
-  return total;
-}
-function drawPixelBitmapText(ctx, text, x, y, fontSize, color, align = "left", baseline = "top", letterSpacing = 0) {
-  const cell = fontSize / 7;
-  const gap = cell + letterSpacing;
-  const chars = [...text];
-  const totalW = measurePixelBitmapText(text, fontSize, letterSpacing);
-  let startX = x;
-  if (align === "center")
-    startX = x - totalW * 0.5;
-  else if (align === "right")
-    startX = x - totalW;
-  let startY = y;
-  if (baseline === "middle")
-    startY = y - fontSize * 0.5;
-  else if (baseline === "alphabetic" || baseline === "bottom")
-    startY = y - fontSize;
-  const shadowOff = Math.max(1, cell * 0.85);
-  const drawPass = (ox, oy, fill) => {
-    ctx.fillStyle = fill;
-    let cx = startX + ox;
-    for (let i = 0; i < chars.length; i++) {
-      const g = glyphFor(chars[i]);
-      const cols = g[0]?.length ?? 4;
-      for (let r = 0; r < g.length; r++) {
-        const row2 = g[r];
-        let c = 0;
-        while (c < row2.length) {
-          if (row2[c] === "#") {
-            let run = 1;
-            while (c + run < row2.length && row2[c + run] === "#")
-              run++;
-            ctx.fillRect(cx + c * cell, startY + oy + r * cell, run * cell + 0.15, cell + 0.15);
-            c += run;
-          } else {
-            c++;
-          }
-        }
-      }
-      cx += cols * cell + gap;
-    }
-  };
-  drawPass(shadowOff, shadowOff, "rgba(6, 5, 12, 0.88)");
-  drawPass(0, 0, color);
-  return totalW;
-}
-
-// dist/gpuParticlesSampler.js
-var GPU_PARTICLE_FIXED_DT = 1 / 120;
-var GPU_PARTICLE_TARGET_FLOATS = 8;
-var GPU_PARTICLE_SHAPE_INDEX = {
-  spark: 0,
-  dot: 1,
-  soft: 2,
-  tri: 3,
-  square: 4,
-  diamond: 5,
-  ring: 6,
-  cross: 7
-};
-var GPU_PARTICLE_COLOR_MODE_INDEX = {
-  palette: 0,
-  source: 1,
-  velocity: 2
-};
-var GPU_PARTICLE_POINTER_MODE_INDEX = {
-  repel: 0,
-  attract: 1,
-  vortex: 2,
-  swirl: 3
-};
-var GPU_PARTICLE_TARGET_KIND_INDEX = {
-  field: 0,
-  vortex: 1,
-  ring: 2,
-  figure8: 3,
-  text: 4,
-  image: 5,
-  html: 6
-};
-var FONT_STACKS = {
-  sans: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif',
-  rounded: 'ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif',
-  mono: 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace'
-};
-var GPU_PARTICLE_PRESETS = {
-  shards: {
-    count: 1e5,
-    shape: "spark",
-    shardRatio: 0.012,
-    shardShapes: ["tri", "square", "diamond", "ring"],
-    blend: "additive",
-    curlStrength: 520,
-    curlScale: 22e-4,
-    vortex: 260,
-    repellerRadius: 110,
-    repellerStrength: 1400,
-    gravity: 0,
-    drag: 2.4,
-    size: 1.6,
-    shardSize: 8,
-    stretch: 2.8,
-    shardStroke: 0.14,
-    exposure: 1.15,
-    springStiffness: 28,
-    springDamping: 0.78,
-    turbulence: 14,
-    burstImpulse: 680,
-    palette: ["#FF8A2B", "#FF3D6E", "#FFD166", "#FFF2D6"],
-    shardPalette: ["#38BDF8", "#34D399", "#F472B6", "#FACC15"]
-  },
-  vortex: {
-    count: 9e4,
-    shape: "spark",
-    shardRatio: 0.015,
-    shardShapes: ["tri", "square", "diamond", "ring"],
-    blend: "additive",
-    curlStrength: 380,
-    curlScale: 28e-4,
-    vortex: 420,
-    repellerRadius: 90,
-    repellerStrength: 1200,
-    gravity: 0,
-    drag: 2.1,
-    size: 1.8,
-    shardSize: 7,
-    stretch: 3.2,
-    shardStroke: 0.14,
-    exposure: 1.15,
-    springStiffness: 28,
-    springDamping: 0.78,
-    turbulence: 12,
-    burstImpulse: 620,
-    palette: ["#06B6D4", "#3B82F6", "#818CF8", "#E0F2FE"],
-    shardPalette: ["#FDE047", "#F472B6"]
-  },
-  nebula: {
-    count: 1e5,
-    shape: "soft",
-    shardRatio: 0,
-    shardShapes: ["tri", "square", "diamond", "ring"],
-    blend: "additive",
-    curlStrength: 460,
-    curlScale: 25e-4,
-    vortex: 90,
-    repellerRadius: 0,
-    repellerStrength: 0,
-    gravity: 0,
-    drag: 1.8,
-    size: 2.6,
-    shardSize: 6,
-    stretch: 1.2,
-    shardStroke: 0.14,
-    exposure: 1.15,
-    springStiffness: 28,
-    springDamping: 0.78,
-    turbulence: 10,
-    burstImpulse: 560,
-    palette: ["#6366F1", "#A855F7", "#EC4899", "#FDE68A"],
-    shardPalette: ["#38BDF8", "#FDE68A"]
-  },
-  fireworks: {
-    count: 7e4,
-    shape: "spark",
-    shardRatio: 0.02,
-    shardShapes: ["tri", "diamond", "ring", "cross"],
-    blend: "additive",
-    curlStrength: 180,
-    curlScale: 3e-3,
-    vortex: 0,
-    repellerRadius: 0,
-    repellerStrength: 0,
-    gravity: 220,
-    drag: 1.4,
-    size: 2,
-    shardSize: 6.5,
-    stretch: 3.6,
-    shardStroke: 0.14,
-    exposure: 1.2,
-    springStiffness: 28,
-    springDamping: 0.78,
-    turbulence: 16,
-    burstImpulse: 950,
-    palette: ["#FACC15", "#FB7185", "#38BDF8", "#FFFFFF"],
-    shardPalette: ["#FACC15", "#FFFFFF"]
-  },
-  swarm: {
-    count: 8e4,
-    shape: "dot",
-    shardRatio: 0.01,
-    shardShapes: ["tri", "square", "diamond", "ring"],
-    blend: "additive",
-    curlStrength: 640,
-    curlScale: 32e-4,
-    vortex: 120,
-    repellerRadius: 40,
-    repellerStrength: 600,
-    gravity: 0,
-    drag: 3.2,
-    size: 1.9,
-    shardSize: 6,
-    stretch: 1.6,
-    shardStroke: 0.14,
-    exposure: 1.15,
-    springStiffness: 28,
-    springDamping: 0.78,
-    turbulence: 18,
-    burstImpulse: 600,
-    palette: ["#10B981", "#22D3EE", "#A3E635", "#ECFEFF"],
-    shardPalette: ["#FACC15", "#22D3EE"]
-  },
-  dissolve: {
-    count: 9e4,
-    shape: "dot",
-    shardRatio: 8e-3,
-    shardShapes: ["square", "diamond", "ring", "cross"],
-    blend: "alpha",
-    curlStrength: 340,
-    curlScale: 28e-4,
-    vortex: 60,
-    repellerRadius: 0,
-    repellerStrength: 0,
-    gravity: 0,
-    drag: 2.8,
-    size: 2,
-    shardSize: 5.5,
-    stretch: 0.8,
-    shardStroke: 0.15,
-    exposure: 1,
-    springStiffness: 34,
-    springDamping: 0.84,
-    turbulence: 10,
-    burstImpulse: 540,
-    palette: ["#18181B", "#52525B", "#3B82F6", "#F59E0B"],
-    shardPalette: ["#D3336A", "#18181B"]
-  }
-};
-function resolveGpuParticlesConfig(layer, sceneWidth = 1280, sceneHeight = 720) {
-  const preset = layer.preset && layer.preset in GPU_PARTICLE_PRESETS ? layer.preset : "shards";
-  const base = GPU_PARTICLE_PRESETS[preset];
-  const width = Math.max(64, Math.round(layer.width ?? sceneWidth));
-  const height = Math.max(64, Math.round(layer.height ?? sceneHeight));
-  const count = Math.round(clamp(layer.count ?? base.count, 64, 25e4));
-  const shape = layer.shape && layer.shape in GPU_PARTICLE_SHAPE_INDEX ? layer.shape : base.shape;
-  const shardRatio = clamp(layer.shardRatio ?? base.shardRatio, 0, 0.35);
-  const rawShardShapes = Array.isArray(layer.shardShapes) && layer.shardShapes.length > 0 ? layer.shardShapes.filter((s) => s in GPU_PARTICLE_SHAPE_INDEX) : base.shardShapes;
-  const shardShapes = rawShardShapes.length > 0 ? rawShardShapes : ["tri", "square", "diamond", "ring"];
-  const palette = Array.isArray(layer.palette) && layer.palette.length > 0 ? [...layer.palette] : [...base.palette];
-  const shardPalette = Array.isArray(layer.shardPalette) && layer.shardPalette.length > 0 ? [...layer.shardPalette] : [...base.shardPalette];
-  const sortedTargets = Array.isArray(layer.targets) ? [...layer.targets].sort((a, b) => a.at - b.at) : [];
-  const interactive = {
-    enabled: Boolean(layer.interactive?.enabled),
-    mode: layer.interactive?.mode && layer.interactive.mode in GPU_PARTICLE_POINTER_MODE_INDEX ? layer.interactive.mode : "vortex",
-    radius: Math.max(16, layer.interactive?.radius ?? 180),
-    strength: clamp(layer.interactive?.strength ?? 1800, 0, 12e3),
-    dragBoost: clamp(layer.interactive?.dragBoost ?? 2.2, 0.5, 8)
-  };
-  return {
-    preset,
-    width,
-    height,
-    count,
-    shape,
-    shardRatio,
-    shardShapes,
-    size: clamp(layer.size ?? base.size, 0.4, 24),
-    shardSize: clamp(layer.shardSize ?? base.shardSize, 1.5, 48),
-    stretch: clamp(layer.stretch ?? base.stretch, 0, 6),
-    shardStroke: clamp(layer.shardStroke ?? base.shardStroke, 0.06, 0.35),
-    palette,
-    shardPalette,
-    colorMode: layer.colorMode ?? "palette",
-    blend: layer.blend ?? base.blend,
-    exposure: clamp(layer.exposure ?? base.exposure, 0.2, 4),
-    curlStrength: clamp(layer.curlStrength ?? base.curlStrength, 0, 5e3),
-    curlScale: clamp(layer.curlScale ?? base.curlScale, 2e-4, 0.05),
-    vortex: clamp(layer.vortex ?? base.vortex, -3e3, 3e3),
-    repellerRadius: Math.max(0, layer.repellerRadius ?? base.repellerRadius),
-    repellerStrength: clamp(layer.repellerStrength ?? base.repellerStrength, 0, 1e4),
-    gravity: clamp(layer.gravity ?? base.gravity, -3e3, 3e3),
-    drag: clamp(layer.drag ?? base.drag, 0.2, 12),
-    springStiffness: clamp(layer.springStiffness ?? base.springStiffness, 1, 200),
-    springDamping: clamp(layer.springDamping ?? base.springDamping, 0.1, 2),
-    turbulence: clamp(layer.turbulence ?? base.turbulence, 0, 1e3),
-    burstImpulse: clamp(layer.burstImpulse ?? base.burstImpulse, 0, 5e3),
-    seed: Math.round(layer.seed ?? 1337) >>> 0,
-    interactive,
-    targets: sortedTargets
-  };
-}
-function hashU32(x) {
-  let h = x >>> 0;
-  h = (h ^ h >>> 16) >>> 0;
-  h = Math.imul(h, 2146121005) >>> 0;
-  h = (h ^ h >>> 15) >>> 0;
-  h = Math.imul(h, 2221713035) >>> 0;
-  h = (h ^ h >>> 16) >>> 0;
-  return h >>> 0;
-}
-function hash01(seed, index) {
-  const h = hashU32(seed >>> 0 ^ Math.imul(index + 1 >>> 0, 2654435769));
-  return (h & 16777215) / 16777216;
-}
-function fnv1aHash(str) {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(16).padStart(8, "0");
-}
-function smoothstep(edge0, edge1, x) {
-  if (edge1 <= edge0)
-    return x >= edge1 ? 1 : 0;
-  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
-  return t * t * (3 - 2 * t);
-}
-function targetSpringStrengthScale(kind) {
-  switch (kind) {
-    case "field":
-      return 0;
-    case "vortex":
-      return 0.12;
-    case "figure8":
-      return 0.34;
-    case "ring":
-      return 0.38;
-    case "text":
-    case "image":
-    case "html":
-      return 1;
-  }
-}
-function evaluateGpuParticleTargetsAtStep(config, layerFrom, step) {
-  const tScene = layerFrom + step * GPU_PARTICLE_FIXED_DT;
-  const targets = config.targets;
-  const defaultCx = config.width * 0.5;
-  const defaultCy = config.height * 0.5;
-  const defaultOuter = Math.min(config.width, config.height) * 0.34;
-  let activeIdx = -1;
-  for (let i = 0; i < targets.length; i++) {
-    if (targets[i].at <= tScene + 1e-6) {
-      activeIdx = i;
-    } else {
-      break;
-    }
-  }
-  if (activeIdx < 0) {
-    return {
-      activeIdx: -1,
-      prevIdx: -1,
-      currTarget: null,
-      prevTarget: null,
-      targetBlend: 1,
-      springEnvelope: 0,
-      springStrengthScale: 0,
-      burstKind: 0,
-      burstImpulse: 0,
-      burstCx: defaultCx,
-      burstCy: defaultCy,
-      palette: config.palette,
-      shardPalette: config.shardPalette,
-      colorMode: config.colorMode,
-      targetCx: defaultCx,
-      targetCy: defaultCy,
-      activeInnerRadius: config.repellerRadius,
-      activeOuterRadius: defaultOuter
-    };
-  }
-  const curr = targets[activeIdx];
-  const prevIdx = activeIdx > 0 ? activeIdx - 1 : -1;
-  const prev = prevIdx >= 0 ? targets[prevIdx] : null;
-  const elapsed = Math.max(0, tScene - curr.at);
-  const transDur = Math.max(0.05, curr.transitionDuration ?? 0.9);
-  const transition = curr.transition ?? "morph";
-  const springDelay = transition === "shatter" ? Math.min(0.14, transDur * 0.18) : 0;
-  const ramp = smoothstep(springDelay, transDur, elapsed);
-  const targetBlend = smoothstep(0, transDur, elapsed);
-  let springEnvelope = ramp;
-  if (curr.hold !== void 0 && curr.hold >= 0) {
-    const holdEnd = transDur + curr.hold;
-    if (elapsed > holdEnd) {
-      springEnvelope *= 1 - smoothstep(holdEnd, holdEnd + 0.65, elapsed);
-    }
-  }
-  const burstStep = Math.max(0, Math.round((curr.at - layerFrom) * 120));
-  const fireStep = burstStep === 0 && transition !== "morph" ? 1 : burstStep;
-  let burstKind = 0;
-  if (step === fireStep) {
-    if (transition === "shatter")
-      burstKind = 1;
-    else if (transition === "swirl")
-      burstKind = 2;
-  }
-  const targetCx = curr.offsetX ?? defaultCx;
-  const targetCy = curr.offsetY ?? defaultCy;
-  const burstCx = prev?.offsetX ?? targetCx;
-  const burstCy = prev?.offsetY ?? targetCy;
-  let palette = config.palette;
-  let shardPalette = config.shardPalette;
-  for (let i = activeIdx; i >= 0; i--) {
-    if (targets[i].palette && targets[i].palette.length > 0) {
-      palette = targets[i].palette;
-      break;
-    }
-  }
-  for (let i = activeIdx; i >= 0; i--) {
-    if (targets[i].shardPalette && targets[i].shardPalette.length > 0) {
-      shardPalette = targets[i].shardPalette;
-      break;
-    }
-  }
-  const colorMode = curr.colorMode ?? config.colorMode;
-  const activeInnerRadius = curr.kind === "vortex" || curr.kind === "ring" ? curr.innerRadius ?? config.repellerRadius : curr.kind === "field" ? config.repellerRadius : curr.innerRadius ?? 0;
-  const activeOuterRadius = curr.radius ?? defaultOuter;
-  return {
-    activeIdx,
-    prevIdx,
-    currTarget: curr,
-    prevTarget: prev,
-    targetBlend,
-    springEnvelope,
-    springStrengthScale: targetSpringStrengthScale(curr.kind),
-    burstKind,
-    burstImpulse: curr.burstImpulse ?? config.burstImpulse,
-    burstCx,
-    burstCy,
-    palette,
-    shardPalette,
-    colorMode,
-    targetCx,
-    targetCy,
-    activeInnerRadius,
-    activeOuterRadius
-  };
-}
-function samplePaletteColor(palette, u) {
-  if (palette.length === 0)
-    return [1, 1, 1];
-  if (palette.length === 1)
-    return parseHexRgb01(palette[0]);
-  const scaled = clamp(u, 0, 1) * (palette.length - 1);
-  const idx = Math.min(palette.length - 2, Math.floor(scaled));
-  const f = scaled - idx;
-  const a = parseHexRgb01(palette[idx]);
-  const b = parseHexRgb01(palette[idx + 1]);
-  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
-}
-function sortTargetSamplesCoherently(raw, count, cx, cy) {
-  const BINS = 1024;
-  const counts = new Uint32Array(BINS);
-  const binOf = new Uint16Array(count);
-  const invTau = 1 / (Math.PI * 2);
-  for (let i = 0; i < count; i++) {
-    const base = i * GPU_PARTICLE_TARGET_FLOATS;
-    const dx = raw[base] - cx;
-    const dy = raw[base + 1] - cy;
-    let angle = Math.atan2(dy, dx);
-    if (angle < 0)
-      angle += Math.PI * 2;
-    let b = Math.floor(angle * invTau * BINS);
-    if (b >= BINS)
-      b = BINS - 1;
-    if (b < 0)
-      b = 0;
-    binOf[i] = b;
-    counts[b]++;
-  }
-  const offsets = new Uint32Array(BINS);
-  let acc = 0;
-  for (let b = 0; b < BINS; b++) {
-    offsets[b] = acc;
-    acc += counts[b];
-  }
-  const out = new Float32Array(count * GPU_PARTICLE_TARGET_FLOATS);
-  for (let i = 0; i < count; i++) {
-    const dstIdx = offsets[binOf[i]]++;
-    const s = i * GPU_PARTICLE_TARGET_FLOATS;
-    const d = dstIdx * GPU_PARTICLE_TARGET_FLOATS;
-    out[d] = raw[s];
-    out[d + 1] = raw[s + 1];
-    out[d + 2] = raw[s + 2];
-    out[d + 3] = raw[s + 3];
-    out[d + 4] = raw[s + 4];
-    out[d + 5] = raw[s + 5];
-    out[d + 6] = raw[s + 6];
-    out[d + 7] = raw[s + 7];
-  }
-  return out;
-}
-function sampleImageDataImportance(rgba2, width, height, count, options) {
-  const w = Math.max(1, Math.floor(width));
-  const h = Math.max(1, Math.floor(height));
-  const nPixels = w * h;
-  if (rgba2.length < nPixels * 4 || count <= 0)
-    return null;
-  const luma = new Float32Array(nPixels);
-  const alphaF = new Float32Array(nPixels);
-  for (let p = 0; p < nPixels; p++) {
-    const o = p * 4;
-    const r = rgba2[o];
-    const g = rgba2[o + 1];
-    const b = rgba2[o + 2];
-    const a = rgba2[o + 3];
-    luma[p] = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    alphaF[p] = a / 255;
-  }
-  let hasBackdrop = false;
-  let bgR = 0;
-  let bgG = 0;
-  let bgB = 0;
-  if (options.stripBackground && !options.keepBackground && w >= 2 && h >= 2) {
-    const corners = [0, w - 1, (h - 1) * w, h * w - 1];
-    let opaqueCount = 0;
-    let sumR = 0;
-    let sumG = 0;
-    let sumB = 0;
-    for (const c of corners) {
-      if (rgba2[c * 4 + 3] > 200) {
-        opaqueCount++;
-        sumR += rgba2[c * 4];
-        sumG += rgba2[c * 4 + 1];
-        sumB += rgba2[c * 4 + 2];
-      }
-    }
-    if (opaqueCount >= 3) {
-      bgR = sumR / opaqueCount;
-      bgG = sumG / opaqueCount;
-      bgB = sumB / opaqueCount;
-      let agree = 0;
-      for (const c of corners) {
-        if (rgba2[c * 4 + 3] > 200 && Math.abs(rgba2[c * 4] - bgR) <= 14 && Math.abs(rgba2[c * 4 + 1] - bgG) <= 14 && Math.abs(rgba2[c * 4 + 2] - bgB) <= 14) {
-          agree++;
-        }
-      }
-      hasBackdrop = agree >= 3;
-    }
-  }
-  const threshold = clamp(options.sampleThreshold, 1e-3, 0.99);
-  const edgeWeight = clamp(options.edgeWeight, 0, 8);
-  const baseWeight = Math.max(0.01, options.baseWeight);
-  const edgeArr = new Float32Array(nPixels);
-  const cdf = new Float64Array(nPixels);
-  let totalWeight = 0;
-  for (let y = 0; y < h; y++) {
-    const ym1 = y > 0 ? y - 1 : 0;
-    const yp1 = y + 1 < h ? y + 1 : h - 1;
-    const row2 = y * w;
-    const rowM = ym1 * w;
-    const rowP = yp1 * w;
-    for (let x = 0; x < w; x++) {
-      const p = row2 + x;
-      const a = alphaF[p];
-      let weight = 0;
-      let edgeNorm = 0;
-      const pass = options.filterDarkShadow ? a * luma[p] >= threshold : a >= threshold;
-      if (pass) {
-        const xm1 = x > 0 ? x - 1 : 0;
-        const xp1 = x + 1 < w ? x + 1 : w - 1;
-        const l00 = luma[rowM + xm1];
-        const l01 = luma[rowM + x];
-        const l02 = luma[rowM + xp1];
-        const l10 = luma[row2 + xm1];
-        const l12 = luma[row2 + xp1];
-        const l20 = luma[rowP + xm1];
-        const l21 = luma[rowP + x];
-        const l22 = luma[rowP + xp1];
-        const gxL = -l00 + l02 - 2 * l10 + 2 * l12 - l20 + l22;
-        const gyL = -l00 - 2 * l01 - l02 + l20 + 2 * l21 + l22;
-        const gL = Math.hypot(gxL, gyL) * 0.25;
-        const a00 = alphaF[rowM + xm1];
-        const a01 = alphaF[rowM + x];
-        const a02 = alphaF[rowM + xp1];
-        const a10 = alphaF[row2 + xm1];
-        const a12 = alphaF[row2 + xp1];
-        const a20 = alphaF[rowP + xm1];
-        const a21 = alphaF[rowP + x];
-        const a22 = alphaF[rowP + xp1];
-        const gxA = -a00 + a02 - 2 * a10 + 2 * a12 - a20 + a22;
-        const gyA = -a00 - 2 * a01 - a02 + a20 + 2 * a21 + a22;
-        const gA = Math.hypot(gxA, gyA) * 0.25;
-        edgeNorm = clamp(Math.max(gL, gA), 0, 1);
-        weight = a * (baseWeight + edgeWeight * edgeNorm);
-        if (hasBackdrop) {
-          const o = p * 4;
-          if (rgba2[o + 3] > 200 && Math.abs(rgba2[o] - bgR) < 10 && Math.abs(rgba2[o + 1] - bgG) < 10 && Math.abs(rgba2[o + 2] - bgB) < 10) {
-            weight *= 0.06;
-          }
-        }
-      }
-      edgeArr[p] = edgeNorm;
-      totalWeight += weight;
-      cdf[p] = totalWeight;
-    }
-  }
-  if (!Number.isFinite(totalWeight) || totalWeight <= 1e-8) {
-    return null;
-  }
-  const raw = new Float32Array(count * GPU_PARTICLE_TARGET_FLOATS);
-  const seed = options.seed >>> 0;
-  const invW = 1 / w;
-  const invH = 1 / h;
-  for (let i = 0; i < count; i++) {
-    const u = (i + hash01(seed, i)) / count * totalWeight;
-    let lo = 0;
-    let hi = nPixels - 1;
-    while (lo < hi) {
-      const mid = lo + hi >>> 1;
-      if (cdf[mid] < u)
-        lo = mid + 1;
-      else
-        hi = mid;
-    }
-    const px = lo % w;
-    const py = lo / w | 0;
-    const jx = (hash01(seed ^ 1367130551, i) - 0.5) * 0.9;
-    const jy = (hash01(seed ^ 2654435769, i) - 0.5) * 0.9;
-    const sx = options.targetX + clamp((px + 0.5 + jx) * invW, 0, 1) * options.targetW;
-    const sy = options.targetY + clamp((py + 0.5 + jy) * invH, 0, 1) * options.targetH;
-    const o = lo * 4;
-    const base = i * GPU_PARTICLE_TARGET_FLOATS;
-    raw[base] = sx;
-    raw[base + 1] = sy;
-    raw[base + 2] = edgeArr[lo];
-    raw[base + 3] = 1;
-    raw[base + 4] = rgba2[o] / 255;
-    raw[base + 5] = rgba2[o + 1] / 255;
-    raw[base + 6] = rgba2[o + 2] / 255;
-    raw[base + 7] = Math.max(0.05, rgba2[o + 3] / 255);
-  }
-  if (options.sortCoherent === false) {
-    return raw;
-  }
-  return sortTargetSamplesCoherently(raw, count, options.targetX + options.targetW * 0.5, options.targetY + options.targetH * 0.5);
-}
-function sampleGeometricTarget(kind, count, config, target) {
-  const raw = new Float32Array(count * GPU_PARTICLE_TARGET_FLOATS);
-  const w = config.width;
-  const h = config.height;
-  const cx = target?.offsetX ?? w * 0.5;
-  const cy = target?.offsetY ?? h * 0.5;
-  const minDim = Math.min(w, h);
-  const seed = (config.seed ^ Math.imul(GPU_PARTICLE_TARGET_KIND_INDEX[kind] + 1, 668265261)) >>> 0;
-  const palette = target?.palette && target.palette.length > 0 ? target.palette : config.palette;
-  const radius = Math.max(24, target?.radius ?? minDim * 0.32);
-  const innerRadius = clamp(target?.innerRadius ?? (kind === "vortex" ? Math.max(config.repellerRadius, radius * 0.48) : radius * 0.55), 0, radius * 0.92);
-  const lobeSpread = clamp(target?.lobeSpread ?? 1.35, 0.5, 2.5);
-  const activeMask = kind === "field" ? 0 : 1;
-  for (let i = 0; i < count; i++) {
-    const h0 = hash01(seed, i);
-    const h1 = hash01(seed ^ 2246822507, i);
-    const h2 = hash01(seed ^ 3266489909, i);
-    const uStrat = (i + h0) / count;
-    let x = cx;
-    let y = cy;
-    let edge = 0.5;
-    if (kind === "field") {
-      const marginX = w * 0.04;
-      const marginY = h * 0.04;
-      x = marginX + h0 * (w - marginX * 2);
-      y = marginY + h1 * (h - marginY * 2);
-      if (config.repellerRadius > 1) {
-        const dx = x - cx;
-        const dy = y - cy;
-        const dist = Math.hypot(dx, dy);
-        if (dist < config.repellerRadius * 1.15) {
-          const ang = dist > 0.5 ? Math.atan2(dy, dx) : h2 * Math.PI * 2;
-          const rPush = config.repellerRadius * (1.15 + h2 * 0.8);
-          x = cx + Math.cos(ang) * rPush;
-          y = cy + Math.sin(ang) * rPush;
-        }
-      }
-      edge = h2;
-    } else if (kind === "vortex") {
-      const theta = uStrat * Math.PI * 2;
-      if (h2 > 0.85) {
-        const dustR = radius * (1.2 + Math.pow(h1, 0.85) * 1.15);
-        x = cx + Math.cos(theta) * dustR * 1.24;
-        y = cy + Math.sin(theta) * dustR * 0.98;
-        edge = 0.25;
-      } else {
-        const rNorm = Math.pow(h1, 0.72);
-        const r = innerRadius + rNorm * (radius * 1.38 - innerRadius);
-        const armWave = Math.sin(theta * 3 + r * 0.015) * (radius * 0.1);
-        x = cx + Math.cos(theta) * (r + armWave) * 1.14;
-        y = cy + Math.sin(theta) * (r + armWave) * 0.96;
-        edge = 1 - rNorm;
-      }
-    } else if (kind === "ring") {
-      const theta = uStrat * Math.PI * 2;
-      const rimBias = h1 < 0.35 ? Math.pow(h2, 2.2) : h1 > 0.7 ? 1 - Math.pow(h2, 2.2) : h2;
-      const r = innerRadius + rimBias * Math.max(12, radius - innerRadius);
-      x = cx + Math.cos(theta) * r;
-      y = cy + Math.sin(theta) * r;
-      edge = Math.abs(rimBias - 0.5) * 2;
-    } else {
-      const theta = uStrat * Math.PI * 2;
-      const a = radius * lobeSpread;
-      const b = radius * 1.08;
-      const sinT = Math.sin(theta);
-      const cosT = Math.cos(theta);
-      const denom = 1 + sinT * sinT;
-      const baseX = a * cosT / denom;
-      const baseY = b * sinT * cosT / denom;
-      const eps = 0.01;
-      const s2 = Math.sin(theta + eps);
-      const c2 = Math.cos(theta + eps);
-      const d2 = 1 + s2 * s2;
-      const tx = a * c2 / d2 - baseX;
-      const ty = b * s2 * c2 / d2 - baseY;
-      const tLen = Math.hypot(tx, ty) || 1;
-      const nx = -ty / tLen;
-      const ny = tx / tLen;
-      const ribbonHalf = radius * 0.22;
-      const offset = (h1 - 0.5) * 2 * ribbonHalf * (0.45 + 0.55 * Math.abs(cosT));
-      x = cx + baseX + nx * offset;
-      y = cy + baseY + ny * offset;
-      edge = 1 - Math.abs(offset) / Math.max(1, ribbonHalf);
-    }
-    const [rCol, gCol, bCol] = samplePaletteColor(palette, uStrat);
-    const base = i * GPU_PARTICLE_TARGET_FLOATS;
-    raw[base] = x;
-    raw[base + 1] = y;
-    raw[base + 2] = clamp(edge, 0, 1);
-    raw[base + 3] = activeMask;
-    raw[base + 4] = rCol;
-    raw[base + 5] = gCol;
-    raw[base + 6] = bCol;
-    raw[base + 7] = 1;
-  }
-  return kind === "field" ? raw : sortTargetSamplesCoherently(raw, count, cx, cy);
-}
-function createScratchCanvas(w, h) {
-  if (typeof document !== "undefined") {
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (ctx)
-      return { canvas, ctx };
-  }
-  if (typeof OffscreenCanvas !== "undefined") {
-    const canvas = new OffscreenCanvas(w, h);
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (ctx)
-      return { canvas, ctx };
-  }
-  return null;
-}
-function drawTrackedText2D(ctx, text, x, y, letterSpacing, align) {
-  if (!letterSpacing || Math.abs(letterSpacing) < 0.05) {
-    ctx.textAlign = align;
-    ctx.fillText(text, x, y);
-    return;
-  }
-  const chars = [...text];
-  const widths = chars.map((ch) => ctx.measureText(ch).width);
-  let totalW = letterSpacing * Math.max(0, chars.length - 1);
-  for (const w of widths)
-    totalW += w;
-  let cursor = x;
-  if (align === "center")
-    cursor = x - totalW * 0.5;
-  else if (align === "right")
-    cursor = x - totalW;
-  ctx.textAlign = "left";
-  for (let i = 0; i < chars.length; i++) {
-    ctx.fillText(chars[i], cursor, y);
-    cursor += widths[i] + letterSpacing;
-  }
-}
-function measureTrackedText2D(ctx, text, letterSpacing) {
-  if (!letterSpacing || Math.abs(letterSpacing) < 0.05) {
-    return ctx.measureText(text).width;
-  }
-  const chars = [...text];
-  let w = letterSpacing * Math.max(0, chars.length - 1);
-  for (const ch of chars)
-    w += ctx.measureText(ch).width;
-  return w;
-}
-function wrapLines(rawText, maxWidth, measure) {
-  const paragraphs = rawText.split("\n");
-  if (!maxWidth || maxWidth <= 0)
-    return paragraphs;
-  const out = [];
-  for (const para of paragraphs) {
-    const words = para.split(/\s+/).filter(Boolean);
-    if (words.length === 0) {
-      out.push("");
-      continue;
-    }
-    let current = words[0];
-    for (let i = 1; i < words.length; i++) {
-      const next = `${current} ${words[i]}`;
-      if (measure(next) <= maxWidth) {
-        current = next;
-      } else {
-        out.push(current);
-        current = words[i];
-      }
-    }
-    out.push(current);
-  }
-  return out;
-}
-function rasterizeTextTarget(target, config, count) {
-  const text = (target.text ?? "").trim();
-  if (!text)
-    return null;
-  const targetW = Math.max(64, Math.round(target.width ?? config.width * 0.86));
-  const targetH = Math.max(64, Math.round(target.height ?? config.height * 0.78));
-  const cx = target.offsetX ?? config.width * 0.5;
-  const cy = target.offsetY ?? config.height * 0.5;
-  const targetX = cx - targetW * 0.5;
-  const targetY = cy - targetH * 0.5;
-  const maxSampleW = 1440;
-  const maxSampleH = 810;
-  const scale = Math.min(2, maxSampleW / targetW, maxSampleH / targetH);
-  const cw = Math.max(32, Math.round(targetW * scale));
-  const ch = Math.max(32, Math.round(targetH * scale));
-  const scratch = createScratchCanvas(cw, ch);
-  if (!scratch)
-    return null;
-  const { ctx } = scratch;
-  ctx.clearRect(0, 0, cw, ch);
-  const fontSize = Math.max(14, (target.fontSize ?? 96) * scale);
-  const fontWeight = target.fontWeight ?? 800;
-  const family = target.fontFamily ?? "sans";
-  const ls = (target.letterSpacing ?? 0) * scale;
-  const lineH = (target.lineHeight ?? 1.12) * fontSize;
-  const align = target.align ?? "center";
-  const maxWidthPx = target.maxWidth ? target.maxWidth * scale : cw * 0.94;
-  if (family === "pixel") {
-    const lines = wrapLines(text, maxWidthPx, (s) => measurePixelBitmapText(s, fontSize, ls));
-    const totalH = (lines.length - 1) * lineH + fontSize;
-    const startY = (ch - totalH) * 0.5;
-    const anchorX = align === "left" ? cw * 0.04 : align === "right" ? cw * 0.96 : cw * 0.5;
-    for (let i = 0; i < lines.length; i++) {
-      drawPixelBitmapText(ctx, lines[i], anchorX, startY + i * lineH, fontSize, "#FFFFFF", align, "top", ls);
-    }
-  } else {
-    ctx.font = `${fontWeight} ${fontSize}px ${FONT_STACKS[family]}`;
-    ctx.fillStyle = "#FFFFFF";
-    ctx.textBaseline = "middle";
-    const lines = wrapLines(text, maxWidthPx, (s) => measureTrackedText2D(ctx, s, ls));
-    const totalH = (lines.length - 1) * lineH;
-    const startY = ch * 0.5 - totalH * 0.5;
-    const anchorX = align === "left" ? cw * 0.04 : align === "right" ? cw * 0.96 : cw * 0.5;
-    for (let i = 0; i < lines.length; i++) {
-      drawTrackedText2D(ctx, lines[i], anchorX, startY + i * lineH, ls, align);
-    }
-  }
-  const imgData = ctx.getImageData(0, 0, cw, ch);
-  return sampleImageDataImportance(imgData.data, cw, ch, count, {
-    seed: (config.seed ^ parseInt(fnv1aHash(text), 16)) >>> 0,
-    targetX,
-    targetY,
-    targetW,
-    targetH,
-    edgeWeight: target.edgeWeight ?? 1.8,
-    baseWeight: 0.25,
-    sampleThreshold: target.sampleThreshold ?? 0.08,
-    keepBackground: true,
-    stripBackground: false,
-    filterDarkShadow: family === "pixel",
-    sortCoherent: true
-  });
-}
-function getSourceDimensions(src) {
-  if ("videoWidth" in src && src.videoWidth > 0) {
-    return { sw: src.videoWidth, sh: src.videoHeight };
-  }
-  if ("naturalWidth" in src && src.naturalWidth > 0) {
-    return { sw: src.naturalWidth, sh: src.naturalHeight };
-  }
-  return { sw: src.width || 0, sh: src.height || 0 };
-}
-function rasterizeSourceTarget(src, target, config, count, isHtml) {
-  const { sw, sh } = getSourceDimensions(src);
-  if (sw <= 0 || sh <= 0)
-    return null;
-  const fit = target.fit ?? (isHtml ? "contain" : "cover");
-  const defaultW = isHtml ? target.htmlWidth ?? Math.round(config.width * 0.78) : fit === "contain" ? Math.round(config.width * 0.82) : config.width;
-  const defaultH = isHtml ? target.htmlHeight ?? Math.round(config.height * 0.78) : fit === "contain" ? Math.round(config.height * 0.82) : config.height;
-  const targetW = Math.max(32, Math.round(target.width ?? defaultW));
-  const targetH = Math.max(32, Math.round(target.height ?? defaultH));
-  const cx = target.offsetX ?? config.width * 0.5;
-  const cy = target.offsetY ?? config.height * 0.5;
-  const targetX = cx - targetW * 0.5;
-  const targetY = cy - targetH * 0.5;
-  const scale = Math.min(1, 960 / targetW, 540 / targetH);
-  const cw = Math.max(16, Math.round(targetW * scale));
-  const ch = Math.max(16, Math.round(targetH * scale));
-  const scratch = createScratchCanvas(cw, ch);
-  if (!scratch)
-    return null;
-  const { ctx } = scratch;
-  ctx.clearRect(0, 0, cw, ch);
-  if (isHtml) {
-    ctx.drawImage(src, 0, 0, cw, ch);
-  } else {
-    const srcAspect = sw / sh;
-    const dstAspect = cw / ch;
-    if (fit === "cover") {
-      let sx = 0;
-      let sy = 0;
-      let cropW = sw;
-      let cropH = sh;
-      if (srcAspect > dstAspect) {
-        cropW = sh * dstAspect;
-        sx = (sw - cropW) * 0.5;
-      } else {
-        cropH = sw / dstAspect;
-        sy = (sh - cropH) * 0.5;
-      }
-      ctx.drawImage(src, sx, sy, cropW, cropH, 0, 0, cw, ch);
-    } else {
-      let dw = cw;
-      let dh = ch;
-      if (srcAspect > dstAspect) {
-        dh = cw / srcAspect;
-      } else {
-        dw = ch * srcAspect;
-      }
-      ctx.drawImage(src, 0, 0, sw, sh, (cw - dw) * 0.5, (ch - dh) * 0.5, dw, dh);
-    }
-  }
-  const imgData = ctx.getImageData(0, 0, cw, ch);
-  return sampleImageDataImportance(imgData.data, cw, ch, count, {
-    seed: (config.seed ^ (isHtml ? 1245391901 : 1864015411)) >>> 0,
-    targetX,
-    targetY,
-    targetW,
-    targetH,
-    edgeWeight: target.edgeWeight ?? (isHtml ? 1.8 : 1),
-    baseWeight: isHtml ? 0.25 : 0.55,
-    sampleThreshold: target.sampleThreshold ?? 0.08,
-    keepBackground: target.keepBackground ?? !isHtml,
-    stripBackground: isHtml,
-    sortCoherent: true
-  });
-}
-var MAX_SAMPLER_CACHE_ENTRIES = 32;
-var samplerCache = /* @__PURE__ */ new Map();
-function clearGpuParticleSamplerCache() {
-  samplerCache.clear();
-}
-function buildTargetCacheKey(layerId, target, config, count, sourceTag) {
-  if (!target) {
-    return `default-field:${count}:${config.seed}:${config.width}x${config.height}:${config.repellerRadius}`;
-  }
-  const contentSig = fnv1aHash(JSON.stringify({
-    k: target.kind,
-    ox: target.offsetX,
-    oy: target.offsetY,
-    w: target.width,
-    h: target.height,
-    r: target.radius,
-    ir: target.innerRadius,
-    ls: target.lobeSpread,
-    txt: target.text,
-    fs: target.fontSize,
-    fw: target.fontWeight,
-    ff: target.fontFamily,
-    lsp: target.letterSpacing,
-    lh: target.lineHeight,
-    al: target.align,
-    mw: target.maxWidth,
-    aid: target.assetId,
-    fit: target.fit,
-    html: target.html,
-    css: target.css,
-    hw: target.htmlWidth,
-    hh: target.htmlHeight,
-    dpr: target.dpr,
-    ew: target.edgeWeight,
-    st: target.sampleThreshold,
-    kb: target.keepBackground,
-    pal: target.palette
-  }));
-  return `${layerId}:${target.kind}:${count}:${config.seed}:${config.width}x${config.height}:${sourceTag}:${contentSig}`;
-}
-function sampleGpuParticleTarget(layerId, target, config, assets, countOverride) {
-  const count = Math.max(1, Math.round(countOverride ?? config.count));
-  let source;
-  let sourceTag = "geom";
-  if (target?.kind === "image") {
-    source = target.assetId ? assets?.images.get(target.assetId) : void 0;
-    if (source) {
-      const { sw, sh } = getSourceDimensions(source);
-      sourceTag = `img:${target.assetId}:${sw}x${sh}`;
-    } else {
-      sourceTag = "img:missing";
-    }
-  } else if (target?.kind === "html") {
-    const htmlKey = gpuParticleHtmlCacheKey(layerId, target);
-    source = assets?.images.get(htmlKey);
-    if (source) {
-      const { sw, sh } = getSourceDimensions(source);
-      sourceTag = `html:${sw}x${sh}`;
-    } else {
-      sourceTag = "html:missing";
-    }
-  } else if (target?.kind === "text") {
-    sourceTag = typeof document !== "undefined" || typeof OffscreenCanvas !== "undefined" ? "txt:dom" : "txt:nodom";
-  }
-  const key = buildTargetCacheKey(layerId, target, config, count, sourceTag);
-  const cached = samplerCache.get(key);
-  if (cached) {
-    samplerCache.delete(key);
-    samplerCache.set(key, cached);
-    return cached;
-  }
-  let data = null;
-  let hasSource = true;
-  const kind = target?.kind ?? "field";
-  if (!target || kind === "field" || kind === "vortex" || kind === "ring" || kind === "figure8") {
-    data = sampleGeometricTarget(kind === "field" || kind === "vortex" || kind === "ring" || kind === "figure8" ? kind : "field", count, config, target);
-  } else if (kind === "text") {
-    data = rasterizeTextTarget(target, config, count);
-    if (!data) {
-      hasSource = false;
-      data = sampleGeometricTarget("ring", count, config, target);
-    }
-  } else if (kind === "image") {
-    if (source) {
-      data = rasterizeSourceTarget(source, target, config, count, false);
-    }
-    if (!data) {
-      hasSource = false;
-      data = sampleGeometricTarget("ring", count, config, target);
-    }
-  } else if (kind === "html") {
-    if (source) {
-      data = rasterizeSourceTarget(source, target, config, count, true);
-    }
-    if (!data) {
-      hasSource = false;
-      data = sampleGeometricTarget("ring", count, config, target);
-    }
-  }
-  const result = {
-    key,
-    data,
-    count,
-    kind,
-    hasSource
-  };
-  if (samplerCache.size >= MAX_SAMPLER_CACHE_ENTRIES) {
-    const oldestKey = samplerCache.keys().next().value;
-    if (oldestKey !== void 0)
-      samplerCache.delete(oldestKey);
-  }
-  samplerCache.set(key, result);
-  return result;
-}
-
-// dist/nodes/particleMorph.js
-var PARTICLE_MORPH_MIN_COUNT = 1e3;
-var PARTICLE_MORPH_MAX_COUNT = 15e4;
-var PARTICLE_MORPH_DEFAULT_COUNT = 12e4;
-var PARTICLE_MORPH_INSTANCE_FLOATS = 16;
-var PARTICLE_MORPH_INSTANCE_BYTES = PARTICLE_MORPH_INSTANCE_FLOATS * 4;
-var PARTICLE_MORPH_UNIFORM_FLOATS = 32;
-var PARTICLE_MORPH_UNIFORM_BYTES = PARTICLE_MORPH_UNIFORM_FLOATS * 4;
-var MORPH_STYLE_INDEX = {
-  vortex: 0,
-  shatter: 1,
-  swirl: 2,
-  pixelDust: 3,
-  silkWave: 4,
-  crystalShards: 5,
-  magneticGrid: 6,
-  orbitalBloom: 7,
-  glassNeon: 8,
-  neonFilaments: 9
-};
-var MORPH_SHAPE_INDEX = {
-  spark: 0,
-  dot: 1,
-  square: 2,
-  tri: 3,
-  ring: 4
-};
-var MORPH_INTERACTIVE_MODE_INDEX = {
-  repel: 0,
-  vortex: 1,
-  attract: 2
-};
-var CANVAS2D_FALLBACK_MAX_PARTICLES = 4e3;
-var TAU = Math.PI * 2;
-var morphFieldSeq = 0;
-function smoothstep2(edge0, edge1, x) {
-  const span = edge1 - edge0;
-  if (Math.abs(span) < 1e-8)
-    return x >= edge1 ? 1 : 0;
-  const t = clamp((x - edge0) / span, 0, 1);
-  return t * t * (3 - 2 * t);
-}
-function sourceFadeOut(p) {
-  return 1 - smoothstep2(0, 0.16, clamp(p, 0, 1));
-}
-function targetFadeIn(p) {
-  return smoothstep2(0.84, 1, clamp(p, 0, 1));
-}
-function particleAlpha(p) {
-  const c = clamp(p, 0, 1);
-  return smoothstep2(0, 0.08, c) * (1 - smoothstep2(0.92, 1, c));
-}
-function clampParticleCount(count) {
-  if (count === void 0 || !Number.isFinite(count)) {
-    return PARTICLE_MORPH_DEFAULT_COUNT;
-  }
-  return clamp(Math.round(count), PARTICLE_MORPH_MIN_COUNT, PARTICLE_MORPH_MAX_COUNT);
-}
-function quinticEase(p) {
-  const c = clamp(p, 0, 1);
-  return c * c * c * (c * (6 * c - 15) + 10);
-}
-function sampleNodeParticles(node, count, t, seed, contourOnly = false) {
-  const safeCount = Math.max(1, Math.floor(count));
-  const w = Math.max(1, node.width.at(t) || node.width.initial || 320);
-  const h = Math.max(1, node.height.at(t) || node.height.initial || 200);
-  const uSeed = seed >>> 0;
-  if (typeof document !== "undefined" && (typeof node.renderSurface === "function" || typeof node.getTextureSource === "function")) {
-    try {
-      const maxDim = 512;
-      const scale = Math.min(1, maxDim / Math.max(w, h));
-      const cw = Math.max(16, Math.round(w * scale));
-      const ch = Math.max(16, Math.round(h * scale));
-      const canvas = document.createElement("canvas");
-      canvas.width = cw;
-      canvas.height = ch;
-      const ctx = canvas.getContext("2d");
-      if (ctx) {
-        let drew = false;
-        if (typeof node.getTextureSource === "function") {
-          const texSrc = node.getTextureSource(t);
-          if (texSrc) {
-            ctx.drawImage(texSrc, 0, 0, cw, ch);
-            drew = true;
-          }
-        }
-        if (!drew && typeof node.renderSurface === "function") {
-          ctx.save();
-          ctx.scale(cw / w, ch / h);
-          node.renderSurface(ctx, w, h, t);
-          ctx.restore();
-          drew = true;
-        }
-        if (drew) {
-          const imgData = ctx.getImageData(0, 0, cw, ch);
-          const sampled = sampleImageDataImportance(imgData.data, cw, ch, safeCount, {
-            seed: uSeed,
-            targetX: -w * 0.5,
-            targetY: h * 0.5,
-            targetW: w,
-            targetH: -h,
-            edgeWeight: contourOnly ? 14 : 3.5,
-            baseWeight: contourOnly ? 0.02 : 0.35,
-            sampleThreshold: contourOnly ? 0.16 : 0.04,
-            keepBackground: false,
-            stripBackground: true,
-            sortCoherent: true
-          });
-          if (sampled) {
-            return sampled;
-          }
-        }
-      }
-    } catch {
-    }
-  }
-  return sampleNodeGeometryFallback(w, h, safeCount, uSeed);
-}
-function sampleNodeGeometryFallback(w, h, count, seed) {
-  const out = new Float32Array(count * GPU_PARTICLE_TARGET_FLOATS);
-  const rng = mulberry32(seed >>> 0);
-  const halfW = w * 0.5;
-  const halfH = h * 0.5;
-  const edgeRatio = 0.35;
-  for (let i = 0; i < count; i++) {
-    const u0 = rng();
-    const u1 = rng();
-    const u2 = rng();
-    let lx;
-    let ly;
-    let edge;
-    if (u0 < edgeRatio) {
-      const side = Math.floor(u1 * 4) & 3;
-      const along = (u2 - 0.5) * 2;
-      const inset = (rng() - 0.5) * 0.04;
-      if (side === 0) {
-        lx = along * halfW;
-        ly = halfH * (1 - Math.abs(inset));
-      } else if (side === 1) {
-        lx = along * halfW;
-        ly = -halfH * (1 - Math.abs(inset));
-      } else if (side === 2) {
-        lx = -halfW * (1 - Math.abs(inset));
-        ly = along * halfH;
-      } else {
-        lx = halfW * (1 - Math.abs(inset));
-        ly = along * halfH;
-      }
-      edge = 0.85 + 0.15 * rng();
-    } else {
-      lx = (u1 - 0.5) * w;
-      ly = (u2 - 0.5) * h;
-      const nx = Math.abs(lx) / Math.max(halfW, 1e-4);
-      const ny = Math.abs(ly) / Math.max(halfH, 1e-4);
-      edge = clamp(Math.max(nx, ny) * 0.5, 0, 1);
-    }
-    const base = i * GPU_PARTICLE_TARGET_FLOATS;
-    const grad = clamp((lx / Math.max(w, 1) + 0.5) * 0.5 + (ly / Math.max(h, 1) + 0.5) * 0.5, 0, 1);
-    out[base] = lx;
-    out[base + 1] = ly;
-    out[base + 2] = edge;
-    out[base + 3] = 1;
-    out[base + 4] = lerp(0.86, 0.98, grad);
-    out[base + 5] = lerp(0.89, 0.98, grad);
-    out[base + 6] = lerp(0.95, 1, grad);
-    out[base + 7] = 1;
-  }
-  return out;
-}
-function evaluateMorphPosition3D(sx, sy, sz, dx, dy, dz, rank, rand, pRaw, style) {
-  const p = clamp(pRaw, 0, 1);
-  if (p <= 0)
-    return [sx, sy, sz];
-  if (p >= 1)
-    return [dx, dy, dz];
-  const e = quinticEase(p);
-  const sinP = Math.sin(Math.PI * p);
-  const env = sinP * sinP;
-  if (style === "glassNeon") {
-    const xNorm = clamp((sx + 520) / 1040, 0, 1);
-    const staggerSpan = 0.34;
-    const pLocal = clamp((p - xNorm * staggerSpan) / (1 - staggerSpan), 0, 1);
-    const eLocal = quinticEase(pLocal);
-    const sLocal = Math.sin(Math.PI * pLocal);
-    const envLocal = sLocal * sLocal;
-    const bx0 = lerp(sx, dx, eLocal);
-    const by0 = lerp(sy, dy, eLocal);
-    const bz0 = lerp(sz, dz, eLocal);
-    const coreX = Math.sin((p - 0.5) * Math.PI * 1.4) * 320;
-    const coreY = Math.cos(p * Math.PI * 2) * 110;
-    const rx = bx0 - coreX;
-    const ry = by0 - coreY;
-    const dist = Math.hypot(rx, ry) + 1e-4;
-    const influence = Math.exp(-(dist * dist) / (240 * 240)) * envLocal;
-    const swirlX = -ry / dist * 145 * influence + rx / dist * 75 * influence;
-    const swirlY = rx / dist * 145 * influence + ry / dist * 75 * influence;
-    const ribbonZ = (Math.sin(sy * 0.012 + pLocal * Math.PI * 2.5) * 95 + 140 * influence) * envLocal;
-    return [bx0 + swirlX, by0 + swirlY, bz0 + ribbonZ];
-  }
-  if (style === "neonFilaments") {
-    const bandNorm = clamp((sy + 320) / 640, 0, 1);
-    const staggerSpan = 0.38;
-    const pLocal = clamp((p - (1 - bandNorm) * staggerSpan) / (1 - staggerSpan), 0, 1);
-    const eLocal = quinticEase(pLocal);
-    const sLocal = Math.sin(Math.PI * pLocal);
-    const envLocal = sLocal * sLocal;
-    const bx0 = lerp(sx, dx, eLocal);
-    const by0 = lerp(sy, dy, eLocal);
-    const bz0 = lerp(sz, dz, eLocal);
-    const arcY = Math.sin(sx * 8e-3 + pLocal * Math.PI * 2) * 72 * envLocal;
-    const arcX = Math.cos(sy * 0.01 - pLocal * Math.PI * 1.6) * 44 * envLocal;
-    const arcZ = (110 + 95 * Math.cos(sx * 6e-3 - sy * 6e-3)) * envLocal;
-    return [bx0 + arcX, by0 + arcY, bz0 + arcZ];
-  }
-  if (style === "silkWave") {
-    const xNorm = clamp((sx + 520) / 1040, 0, 1);
-    const staggerSpan = 0.44;
-    const pLocal = clamp((p - xNorm * staggerSpan) / (1 - staggerSpan), 0, 1);
-    const eLocal = quinticEase(pLocal);
-    const sLocal = Math.sin(Math.PI * pLocal);
-    const envLocal = sLocal * sLocal;
-    const bx0 = lerp(sx, dx, eLocal);
-    const by0 = lerp(sy, dy, eLocal);
-    const bz0 = lerp(sz, dz, eLocal);
-    const ribbonPhase = sy * 0.011 + pLocal * Math.PI * 2.2;
-    const flowY = Math.sin(ribbonPhase) * (46 + 18 * rand) * envLocal;
-    const flowX = Math.cos(sy * 8e-3 - pLocal * Math.PI * 1.5) * 28 * envLocal;
-    const crestZ = (90 + 75 * Math.sin(sx * 8e-3 + sy * 6e-3)) * envLocal;
-    return [bx0 + flowX, by0 + flowY, bz0 + crestZ];
-  }
-  if (style === "crystalShards") {
-    const cellX = Math.floor((sx + 1e3) / 92);
-    const cellY = Math.floor((sy + 1e3) / 92);
-    const cid = (cellX * 73856093 ^ cellY * 19349663) >>> 0;
-    const h0 = hash01(1369952513, cid);
-    const h1 = hash01(1369952770, cid);
-    const h2 = hash01(1369953027, cid);
-    const staggerSpan = 0.32;
-    const pLocal = clamp((p - h0 * staggerSpan) / (1 - staggerSpan), 0, 1);
-    const eLocal = quinticEase(pLocal);
-    const sLocal = Math.sin(Math.PI * pLocal);
-    const envLocal = sLocal * sLocal;
-    const bx0 = lerp(sx, dx, eLocal);
-    const by0 = lerp(sy, dy, eLocal);
-    const bz0 = lerp(sz, dz, eLocal);
-    const ang = h1 * TAU;
-    const dist = (65 + 150 * h2) * envLocal;
-    const localCx = cellX * 92 - 1e3 + 46;
-    const localCy = cellY * 92 - 1e3 + 46;
-    const spin = (h2 - 0.5) * 1.6 * envLocal;
-    const relX = sx - localCx;
-    const relY = sy - localCy;
-    const rotDx = (relX * Math.cos(spin) - relY * Math.sin(spin) - relX) * envLocal;
-    const rotDy = (relX * Math.sin(spin) + relY * Math.cos(spin) - relY) * envLocal;
-    return [
-      bx0 + Math.cos(ang) * dist + rotDx,
-      by0 + Math.sin(ang) * dist + rotDy,
-      bz0 + (40 + 185 * (h0 - 0.35)) * envLocal
-    ];
-  }
-  if (style === "magneticGrid") {
-    const diagNorm = clamp((sx * 0.72 - sy * 0.48 + 520) / 1040, 0, 1);
-    const staggerSpan = 0.42;
-    const pLocal = clamp((p - diagNorm * staggerSpan) / (1 - staggerSpan), 0, 1);
-    const eLocal = quinticEase(pLocal);
-    const sLocal = Math.sin(Math.PI * pLocal);
-    const envLocal = sLocal * sLocal;
-    const bx0 = lerp(sx, dx, eLocal);
-    const by0 = lerp(sy, dy, eLocal);
-    const bz0 = lerp(sz, dz, eLocal);
-    const grid = 22;
-    const gx = Math.round(bx0 / grid) * grid;
-    const gy = Math.round(by0 / grid) * grid;
-    const snap = Math.min(1, envLocal * 1.45);
-    const liftZ = (115 + 32 * Math.sin(gx * 0.025 + gy * 0.025)) * envLocal;
-    return [lerp(bx0, gx, snap), lerp(by0, gy, snap), bz0 + liftZ];
-  }
-  if (style === "orbitalBloom") {
-    const rNorm = clamp(Math.hypot(sx, sy) / 420, 0, 1);
-    const staggerSpan = 0.36;
-    const pLocal = clamp((p - rNorm * staggerSpan) / (1 - staggerSpan), 0, 1);
-    const eLocal = quinticEase(pLocal);
-    const sLocal = Math.sin(Math.PI * pLocal);
-    const envLocal = sLocal * sLocal;
-    const bx0 = lerp(sx, dx, eLocal);
-    const by0 = lerp(sy, dy, eLocal);
-    const bz0 = lerp(sz, dz, eLocal);
-    const baseAng = Math.atan2(sy, sx);
-    const sweepAng = baseAng + eLocal * Math.PI * 1.35;
-    const ringR = lerp(Math.hypot(sx, sy), 340 + 70 * (rand - 0.5), envLocal);
-    const arcX = Math.cos(sweepAng) * ringR;
-    const arcY = Math.sin(sweepAng) * ringR * 0.36;
-    const arcZ = Math.sin(sweepAng) * ringR * 0.55;
-    return [lerp(bx0, arcX, envLocal * 0.78), lerp(by0, arcY, envLocal * 0.78), bz0 + arcZ * envLocal];
-  }
-  if (style === "pixelDust") {
-    const staggerSpan = 0.35;
-    const pLocal = clamp((p - rank * staggerSpan) / (1 - staggerSpan), 0, 1);
-    const eLocal = quinticEase(pLocal);
-    const sLocal = Math.sin(Math.PI * pLocal);
-    const envLocal = sLocal * sLocal;
-    const bx2 = lerp(sx, dx, eLocal);
-    const by2 = lerp(sy, dy, eLocal);
-    const bz2 = lerp(sz, dz, eLocal);
-    const grid = 16;
-    const qx = Math.round(bx2 / grid) * grid - bx2;
-    const qy = Math.round(by2 / grid) * grid - by2;
-    const liftZ = (35 + 110 * rand) * envLocal;
-    return [
-      bx2 + qx * envLocal * 0.85,
-      by2 + qy * envLocal * 0.85 + 24 * envLocal * (rand - 0.5),
-      bz2 + liftZ
-    ];
-  }
-  const bx = lerp(sx, dx, e);
-  const by = lerp(sy, dy, e);
-  const bz = lerp(sz, dz, e);
-  if (style === "vortex") {
-    const phi = rand * TAU + rank * 4;
-    const ang = phi + e * Math.PI * 2.5;
-    const radius = (40 + 180 * (0.35 + 0.65 * rand)) * env;
-    return [
-      bx + Math.cos(ang) * radius,
-      by + Math.sin(ang) * radius,
-      bz + Math.sin(ang * 1.5 + rank * TAU) * radius * 0.65
-    ];
-  }
-  if (style === "shatter") {
-    const az = rand * TAU + rank * 12.56637;
-    const el = (hash01(2654435769, Math.floor(rank * 1e6)) - 0.5) * Math.PI;
-    const cosEl = Math.cos(el);
-    const dirX = Math.cos(az) * cosEl;
-    const dirY = Math.sin(az) * cosEl;
-    const dirZ = Math.sin(el);
-    const blast = (70 + 220 * (0.25 + 0.75 * rand)) * env * (1.25 - 0.5 * p);
-    const springPull = clamp(e + 0.06 * Math.sin(p * Math.PI * 3) * env, 0, 1);
-    return [
-      lerp(sx, dx, springPull) + dirX * blast,
-      lerp(sy, dy, springPull) + dirY * blast,
-      lerp(sz, dz, springPull) + dirZ * blast * 1.15
-    ];
-  }
-  const freq = 45e-4;
-  const phase = p * TAU + rank * TAU;
-  const amp = (95 + 85 * rand) * env;
-  const curlX = Math.sin(by * freq + phase) * amp;
-  const curlY = -Math.cos(bx * freq + phase * 0.85) * amp;
-  const curlZ = Math.sin((bx + by) * freq * 0.7 + phase) * (60 + 50 * rand) * env;
-  return [bx + curlX, by + curlY, bz + curlZ];
-}
-var PARTICLE_MORPH_WGSL = (
-  /* wgsl */
-  `
-struct MorphUniforms {
-  vp: mat4x4<f32>,
-  // u0: (progress, particleAlpha, styleIndex, shapeIndex)
-  u0: vec4<f32>,
-  // u1: (viewportW, viewportH, pointScale, emissiveGain)
-  u1: vec4<f32>,
-  // u2: (pointerX, pointerY, pointerRadius, pointerStrength)
-  u2: vec4<f32>,
-  // u3: (pointerMode, deterministic, seed, timeSec)
-  u3: vec4<f32>,
-};
-
-struct MorphParticle {
-  // xyz = world source position at startTime, w = normalized rank [0..1]
-  srcPos: vec4<f32>,
-  // xyz = world target position at endTime, w = base size in px
-  dstPos: vec4<f32>,
-  // rgb = source linear RGB, a = deterministic rand01 [0..1]
-  colorSeed: vec4<f32>,
-  // rgb = target linear RGB, w = Sobel edge weight [0..1]
-  misc: vec4<f32>,
-};
-
-@group(0) @binding(0) var<uniform> u: MorphUniforms;
-@group(0) @binding(1) var<storage, read> particles: array<MorphParticle>;
-
-struct VsOut {
-  @builtin(position) pos: vec4<f32>,
-  @location(0) localUv: vec2<f32>,
-  @location(1) color: vec4<f32>,
-  @location(2) shapeAndStretch: vec2<f32>,
-};
-
-const PI_F: f32 = 3.14159265359;
-const TAU_F: f32 = 6.28318530718;
-
-fn quinticEase(p: f32) -> f32 {
-  let c = clamp(p, 0.0, 1.0);
-  return c * c * c * (c * (6.0 * c - 15.0) + 10.0);
-}
-
-fn hash01_u(n: u32) -> f32 {
-  var x = n ^ 0x9e3779b9u;
-  x = x ^ (x >> 16u);
-  x = x * 0x7feb352du;
-  x = x ^ (x >> 15u);
-  x = x * 0x846ca68bu;
-  x = x ^ (x >> 16u);
-  return f32(x) / 4294967296.0;
-}
-
-fn evalMorphWorldPos(pt: MorphParticle, pRaw: f32, styleIdx: u32) -> vec3<f32> {
-  let p = clamp(pRaw, 0.0, 1.0);
-  let src = pt.srcPos.xyz;
-  let dst = pt.dstPos.xyz;
-  if (p <= 0.0) { return src; }
-  if (p >= 1.0) { return dst; }
-
-  let rank = pt.srcPos.w;
-  let rand = pt.colorSeed.w;
-  let e = quinticEase(p);
-  let sinP = sin(PI_F * p);
-  let env = sinP * sinP;
-
-  if (styleIdx == 8u) {
-    // glassNeon: element-to-element magnetic glass-neon streams reacting to a sweeping 3D energy core
-    let xNorm = clamp((src.x + 520.0) / 1040.0, 0.0, 1.0);
-    let staggerSpan = 0.34;
-    let pLocal = clamp((p - xNorm * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
-    let eLocal = quinticEase(pLocal);
-    let sLocal = sin(PI_F * pLocal);
-    let envLocal = sLocal * sLocal;
-    let base = mix(src, dst, eLocal);
-    let coreX = sin((p - 0.5) * PI_F * 1.4) * 320.0;
-    let coreY = cos(p * PI_F * 2.0) * 110.0;
-    let rel = base.xy - vec2<f32>(coreX, coreY);
-    let dist = length(rel) + 1e-4;
-    let influence = exp(-(dist * dist) / (240.0 * 240.0)) * envLocal;
-    let tang = vec2<f32>(-rel.y / dist, rel.x / dist);
-    let rad = rel / dist;
-    let disp = (tang * 145.0 + rad * 75.0) * influence;
-    let ribbonZ = (sin(src.y * 0.012 + pLocal * PI_F * 2.5) * 95.0 + 140.0 * influence) * envLocal;
-    return vec3<f32>(base.x + disp.x, base.y + disp.y, base.z + ribbonZ);
-  }
-
-  if (styleIdx == 9u) {
-    // neonFilaments: razor-sharp element-to-element light-emissive glass-neon weaving
-    let bandNorm = clamp((src.y + 320.0) / 640.0, 0.0, 1.0);
-    let staggerSpan = 0.38;
-    let pLocal = clamp((p - (1.0 - bandNorm) * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
-    let eLocal = quinticEase(pLocal);
-    let sLocal = sin(PI_F * pLocal);
-    let envLocal = sLocal * sLocal;
-    let base = mix(src, dst, eLocal);
-    let arcY = sin(src.x * 0.008 + pLocal * PI_F * 2.0) * 72.0 * envLocal;
-    let arcX = cos(src.y * 0.010 - pLocal * PI_F * 1.6) * 44.0 * envLocal;
-    let arcZ = (110.0 + 95.0 * cos(src.x * 0.006 - src.y * 0.006)) * envLocal;
-    return vec3<f32>(base.x + arcX, base.y + arcY, base.z + arcZ);
-  }
-
-  if (styleIdx == 4u) {
-    // silkWave: coherent left-to-right laminar fluid-silk ribbon wave
-    let xNorm = clamp((src.x + 520.0) / 1040.0, 0.0, 1.0);
-    let staggerSpan = 0.44;
-    let pLocal = clamp((p - xNorm * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
-    let eLocal = quinticEase(pLocal);
-    let sLocal = sin(PI_F * pLocal);
-    let envLocal = sLocal * sLocal;
-    let base = mix(src, dst, eLocal);
-    let ribbonPhase = src.y * 0.011 + pLocal * PI_F * 2.2;
-    let flowY = sin(ribbonPhase) * (46.0 + 18.0 * rand) * envLocal;
-    let flowX = cos(src.y * 0.008 - pLocal * PI_F * 1.5) * 28.0 * envLocal;
-    let crestZ = (90.0 + 75.0 * sin(src.x * 0.008 + src.y * 0.006)) * envLocal;
-    return vec3<f32>(base.x + flowX, base.y + flowY, base.z + crestZ);
-  }
-
-  if (styleIdx == 5u) {
-    // crystalShards: coherent 3D Voronoi-like faceted glass chunks tumbling in space
-    let cellX = i32(floor((src.x + 1000.0) / 92.0));
-    let cellY = i32(floor((src.y + 1000.0) / 92.0));
-    let cid = u32((cellX * 73856093) ^ (cellY * 19349663));
-    let h0 = hash01_u(cid ^ 0x51a7d101u);
-    let h1 = hash01_u(cid ^ 0x51a7d202u);
-    let h2 = hash01_u(cid ^ 0x51a7d303u);
-    let staggerSpan = 0.32;
-    let pLocal = clamp((p - h0 * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
-    let eLocal = quinticEase(pLocal);
-    let sLocal = sin(PI_F * pLocal);
-    let envLocal = sLocal * sLocal;
-    let base = mix(src, dst, eLocal);
-    let ang = h1 * TAU_F;
-    let dist = (65.0 + 150.0 * h2) * envLocal;
-    let localCx = f32(cellX) * 92.0 - 1000.0 + 46.0;
-    let localCy = f32(cellY) * 92.0 - 1000.0 + 46.0;
-    let spin = (h2 - 0.5) * 1.6 * envLocal;
-    let cs = cos(spin);
-    let sn = sin(spin);
-    let relX = src.x - localCx;
-    let relY = src.y - localCy;
-    let rotDx = (relX * cs - relY * sn - relX) * envLocal;
-    let rotDy = (relX * sn + relY * cs - relY) * envLocal;
-    return vec3<f32>(
-      base.x + cos(ang) * dist + rotDx,
-      base.y + sin(ang) * dist + rotDy,
-      base.z + (40.0 + 185.0 * (h0 - 0.35)) * envLocal
-    );
-  }
-
-  if (styleIdx == 6u) {
-    // magneticGrid: Swiss architectural 22px 3D matrix with diagonal Z wave
-    let diagNorm = clamp((src.x * 0.72 - src.y * 0.48 + 520.0) / 1040.0, 0.0, 1.0);
-    let staggerSpan = 0.42;
-    let pLocal = clamp((p - diagNorm * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
-    let eLocal = quinticEase(pLocal);
-    let sLocal = sin(PI_F * pLocal);
-    let envLocal = sLocal * sLocal;
-    let base = mix(src, dst, eLocal);
-    let grid = 22.0;
-    let gx = round(base.x / grid) * grid;
-    let gy = round(base.y / grid) * grid;
-    let snap = min(1.0, envLocal * 1.45);
-    let liftZ = (115.0 + 32.0 * sin(gx * 0.025 + gy * 0.025)) * envLocal;
-    return vec3<f32>(mix(base.x, gx, snap), mix(base.y, gy, snap), base.z + liftZ);
-  }
-
-  if (styleIdx == 7u) {
-    // orbitalBloom: minimalist radial peel into sleek 3D elliptical light arc
-    let rNorm = clamp(length(src.xy) / 420.0, 0.0, 1.0);
-    let staggerSpan = 0.36;
-    let pLocal = clamp((p - rNorm * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
-    let eLocal = quinticEase(pLocal);
-    let sLocal = sin(PI_F * pLocal);
-    let envLocal = sLocal * sLocal;
-    let base = mix(src, dst, eLocal);
-    let baseAng = atan2(src.y, src.x);
-    let sweepAng = baseAng + eLocal * PI_F * 1.35;
-    let ringR = mix(length(src.xy), 340.0 + 70.0 * (rand - 0.5), envLocal);
-    let arcX = cos(sweepAng) * ringR;
-    let arcY = sin(sweepAng) * ringR * 0.36;
-    let arcZ = sin(sweepAng) * ringR * 0.55;
-    return vec3<f32>(
-      mix(base.x, arcX, envLocal * 0.78),
-      mix(base.y, arcY, envLocal * 0.78),
-      base.z + arcZ * envLocal
-    );
-  }
-
-  if (styleIdx == 3u) {
-    // pixelDust: quantized grid lift + staggered wave by particle rank
-    let staggerSpan = 0.35;
-    let pLocal = clamp((p - rank * staggerSpan) / (1.0 - staggerSpan), 0.0, 1.0);
-    let eLocal = quinticEase(pLocal);
-    let sLocal = sin(PI_F * pLocal);
-    let envLocal = sLocal * sLocal;
-    let base = mix(src, dst, eLocal);
-    let grid = 16.0;
-    let qx = round(base.x / grid) * grid - base.x;
-    let qy = round(base.y / grid) * grid - base.y;
-    let liftZ = (35.0 + 110.0 * rand) * envLocal;
-    return vec3<f32>(
-      base.x + qx * envLocal * 0.85,
-      base.y + qy * envLocal * 0.85 + 24.0 * envLocal * (rand - 0.5),
-      base.z + liftZ
-    );
-  }
-
-  let base = mix(src, dst, e);
-
-  if (styleIdx == 0u) {
-    // vortex: tangential helical orbit + radial expansion peak at p = 0.5
-    let phi = rand * TAU_F + rank * 4.0;
-    let ang = phi + e * PI_F * 2.5;
-    let radius = (40.0 + 180.0 * (0.35 + 0.65 * rand)) * env;
-    return base + vec3<f32>(
-      cos(ang) * radius,
-      sin(ang) * radius,
-      sin(ang * 1.5 + rank * TAU_F) * radius * 0.65
-    );
-  }
-
-  if (styleIdx == 1u) {
-    // shatter: ballistic radial explosion + Z scatter + spring pull
-    let az = rand * TAU_F + rank * 12.56637;
-    let el = (hash01_u(u32(rank * 1000000.0)) - 0.5) * PI_F;
-    let cosEl = cos(el);
-    let dir = vec3<f32>(cos(az) * cosEl, sin(az) * cosEl, sin(el));
-    let blast = (70.0 + 220.0 * (0.25 + 0.75 * rand)) * env * (1.25 - 0.5 * p);
-    let springPull = clamp(e + 0.06 * sin(p * PI_F * 3.0) * env, 0.0, 1.0);
-    return mix(src, dst, springPull) + vec3<f32>(dir.x * blast, dir.y * blast, dir.z * blast * 1.15);
-  }
-
-  // swirl: 2D curl-harmonic wave
-  let freq = 0.0045;
-  let phase = p * TAU_F + rank * TAU_F;
-  let amp = (95.0 + 85.0 * rand) * env;
-  let curlX = sin(base.y * freq + phase) * amp;
-  let curlY = -cos(base.x * freq + phase * 0.85) * amp;
-  let curlZ = sin((base.x + base.y) * freq * 0.7 + phase) * (60.0 + 50.0 * rand) * env;
-  return base + vec3<f32>(curlX, curlY, curlZ);
-}
-
-fn applyInteractiveForce(worldPos: vec3<f32>, p: f32) -> vec3<f32> {
-  // Strictly disabled when deterministic == 1.0 or pointerStrength <= 0
-  if (u.u3.y >= 0.5 || u.u2.w <= 1e-4) {
-    return worldPos;
-  }
-  let sinP = sin(PI_F * clamp(p, 0.0, 1.0));
-  let env = sinP * sinP;
-  let delta = worldPos.xy - u.u2.xy;
-  let dist = length(delta);
-  let radius = max(u.u2.z, 1.0);
-  let falloff = (1.0 - smoothstep(0.0, radius, dist)) * env;
-  if (falloff <= 1e-4) {
-    return worldPos;
-  }
-  let dir = delta / max(dist, 1e-4);
-  let strength = u.u2.w * falloff;
-  let mode = u32(u.u3.x + 0.5);
-  var disp = vec2<f32>(0.0);
-  if (mode == 0u) {
-    disp = dir * strength;
-  } else if (mode == 1u) {
-    disp = vec2<f32>(-dir.y, dir.x) * strength;
-  } else {
-    disp = -dir * strength;
-  }
-  return vec3<f32>(worldPos.x + disp.x, worldPos.y + disp.y, worldPos.z);
-}
-
-@vertex
-fn vs_morph(
-  @builtin(vertex_index) vid: u32,
-  @builtin(instance_index) iid: u32
-) -> VsOut {
-  var corners = array<vec2<f32>, 6>(
-    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0,  1.0), vec2<f32>( 1.0, -1.0),
-    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0, -1.0), vec2<f32>(-1.0, -1.0)
-  );
-  let corner = corners[vid];
-  let pt = particles[iid];
-
-  let p = clamp(u.u0.x, 0.0, 1.0);
-  let pAlpha = clamp(u.u0.y, 0.0, 1.0);
-  let styleIdx = u32(u.u0.z + 0.5);
-  let shapeIdx = u32(u.u0.w + 0.5);
-
-  let worldCurr = applyInteractiveForce(evalMorphWorldPos(pt, p, styleIdx), p);
-  let pPrev = clamp(p - 0.012, 0.0, 1.0);
-  let worldPrev = applyInteractiveForce(evalMorphWorldPos(pt, pPrev, styleIdx), pPrev);
-
-  let clipCurr = u.vp * vec4<f32>(worldCurr, 1.0);
-  let clipPrev = u.vp * vec4<f32>(worldPrev, 1.0);
-
-  let viewport = max(u.u1.xy, vec2<f32>(1.0));
-  let ndcCurr = clipCurr.xy / max(clipCurr.w, 1e-3);
-  let ndcPrev = clipPrev.xy / max(clipPrev.w, 1e-3);
-  let velPx = (ndcCurr - ndcPrev) * 0.5 * viewport;
-  let speedPx = length(velPx);
-
-  let edgeBoost = 1.0 + pt.misc.w * 0.35;
-  let baseSize = max(1.0, pt.dstPos.w * u.u1.z * edgeBoost);
-
-  // Align spark streaks along projected screen-space velocity
-  var axisX = vec2<f32>(1.0, 0.0);
-  var axisY = vec2<f32>(0.0, 1.0);
-  var stretch = 1.0;
-  let isNeon = styleIdx == 8u || styleIdx == 9u;
-  if ((shapeIdx == 0u || isNeon) && speedPx > 0.2) {
-    axisX = velPx / speedPx;
-    axisY = vec2<f32>(-axisX.y, axisX.x);
-    let maxStretch = select(4.5, select(5.5, 8.2, styleIdx == 9u), isNeon);
-    let stretchGain = select(0.14, select(0.24, 0.38, styleIdx == 9u), isNeon);
-    stretch = clamp(1.0 + speedPx * stretchGain, 1.0, maxStretch);
-  }
-
-  let offsetPx = axisX * (corner.x * baseSize * stretch) + axisY * (corner.y * baseSize);
-
-  let rgbBase = mix(pt.colorSeed.rgb, pt.misc.rgb, quinticEase(p));
-  // Mutual velocity-driven plasma flare + iridescent glass shift for additive glass-neon modes
-  let glint = select(0.0, clamp(speedPx * 0.055, 0.0, 1.25), styleIdx >= 4u);
-  let neonEnergy = select(1.0, select(0.24 + glint * 0.38, 0.28 + glint * 0.45, styleIdx == 9u), isNeon);
-  let rgb = select(
-    rgbBase * (1.0 + glint * 0.65) + vec3<f32>(glint * 0.22),
-    (rgbBase * 1.15 + vec3<f32>(0.18, 0.24, 0.32) * glint) * neonEnergy,
-    isNeon
-  );
-  let emissive = max(1.0, u.u1.w);
-  let sizeScale = select(
-    1.0,
-    select(
-      select(0.72, 0.92, styleIdx == 5u || styleIdx == 6u),
-      select(1.65, 1.25, styleIdx == 9u),
-      isNeon
-    ),
-    styleIdx >= 4u
-  );
-  let adjOffsetPx = offsetPx * sizeScale;
-  let adjNdcOffset = (adjOffsetPx / (0.5 * viewport)) * max(clipCurr.w, 1e-3);
-
-  var out: VsOut;
-  out.pos = vec4<f32>(clipCurr.x + adjNdcOffset.x, clipCurr.y + adjNdcOffset.y, clipCurr.z, clipCurr.w);
-  out.localUv = corner;
-  out.color = vec4<f32>(rgb * emissive, pAlpha * select(1.0, 0.86, styleIdx == 7u));
-  out.shapeAndStretch = vec2<f32>(select(f32(shapeIdx), select(8.0, 9.0, styleIdx == 9u), isNeon), stretch);
-  return out;
-}
-
-fn sdRoundedBox(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
-  let q = abs(p) - b + vec2<f32>(r);
-  return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
-}
-
-fn sdEquilateralTriangle(pIn: vec2<f32>, r: f32) -> f32 {
-  let k = 1.7320508;
-  var p = pIn;
-  p.x = abs(p.x) - r;
-  p.y = p.y + r / k;
-  if (p.x + k * p.y > 0.0) {
-    p = vec2<f32>(p.x - k * p.y, -k * p.x - p.y) * 0.5;
-  }
-  p.x = p.x - clamp(p.x, -2.0 * r, 0.0);
-  return -length(p) * sign(p.y);
-}
-
-@fragment
-fn fs_morph(inp: VsOut) -> @location(0) vec4<f32> {
-  let uv = inp.localUv;
-  let shapeIdx = u32(inp.shapeAndStretch.x + 0.5);
-  let aa = 0.14;
-  var cov = 0.0;
-
-  if (shapeIdx == 8u || shapeIdx == 9u) {
-    // Optical HDR additive glass-neon bead/filament: soft outer glass corona + hot neon core + specular bead glint
-    let r2 = dot(uv, uv);
-    if (r2 >= 1.0) { discard; }
-    let corona = exp(-r2 * 4.2) * 0.28;
-    let core = exp(-r2 * 22.0) * 0.85;
-    let glassGlint = (1.0 - smoothstep(0.0, 0.32, length(uv - vec2<f32>(-0.22, 0.22)))) * 0.45;
-    let energy = (corona + core) * inp.color.a;
-    let outRgb = inp.color.rgb * energy + vec3<f32>(glassGlint * inp.color.a * 0.35);
-    return vec4<f32>(outRgb, clamp(energy, 0.0, 1.0));
-  } else if (shapeIdx == 0u) {
-    // spark: velocity-elongated luminous streak with hot core
-    let d = length(vec2<f32>(uv.x * 0.85, uv.y * 1.25));
-    let outer = 1.0 - smoothstep(0.25, 1.0, d);
-    let core = 1.0 - smoothstep(0.0, 0.45, d);
-    cov = clamp(outer * 0.85 + core * 0.55, 0.0, 1.0);
-  } else if (shapeIdx == 1u) {
-    // dot: crisp circular disc
-    let d = length(uv) - 0.82;
-    cov = 1.0 - smoothstep(-aa, aa, d);
-  } else if (shapeIdx == 2u) {
-    // square: crisp rounded voxel square
-    let d = sdRoundedBox(uv, vec2<f32>(0.76, 0.76), 0.16);
-    cov = 1.0 - smoothstep(-aa, aa, d);
-  } else if (shapeIdx == 3u) {
-    // tri: equilateral triangle shard
-    let d = sdEquilateralTriangle(uv * vec2<f32>(1.0, -1.0), 0.72);
-    cov = 1.0 - smoothstep(-aa, aa, d);
-  } else {
-    // ring: crisp hollow ring
-    let d = abs(length(uv) - 0.62) - 0.16;
-    cov = 1.0 - smoothstep(-aa, aa, d);
-  }
-
-  let alpha = cov * inp.color.a;
-  if (alpha <= 1e-4) {
-    discard;
-  }
-  return vec4<f32>(inp.color.rgb * alpha, alpha);
-}
-`
-);
-var ParticleMorphField = class extends Node3D {
-  type = "particleMorph";
-  sourceNode;
-  targetNode;
-  startTime;
-  endTime;
-  count;
-  style;
-  shape;
-  blend;
-  contourOnly;
-  palette;
-  seed;
-  interactive;
-  deterministic = true;
-  pointerX = 0;
-  pointerY = 0;
-  pointerActive = false;
-  cachedSrcSamples = null;
-  cachedDstSamples = null;
-  cachedGpuBuffer = null;
-  cachedWindowKey = "";
-  constructor(sourceNode, targetNode, opts = {}) {
-    super({
-      ...opts,
-      id: opts.id ?? `particle-morph-${sourceNode.id}-to-${targetNode.id}-${++morphFieldSeq}`,
-      renderOrder: opts.renderOrder ?? 50,
-      castShadow: false
-    });
-    this.sourceNode = sourceNode;
-    this.targetNode = targetNode;
-    const dur = Math.max(0.05, opts.duration ?? 1.2);
-    this.startTime = opts.startTime ?? 0;
-    this.endTime = opts.endTime ?? this.startTime + dur;
-    this.count = clampParticleCount(opts.particles);
-    this.style = opts.style ?? "vortex";
-    this.shape = opts.shape ?? "spark";
-    const isNeonDefault = this.style === "glassNeon" || this.style === "neonFilaments";
-    this.blend = opts.blend ?? (isNeonDefault ? "additive" : "alpha");
-    this.contourOnly = opts.contourOnly ?? isNeonDefault;
-    this.palette = opts.palette ? [...opts.palette] : [];
-    this.seed = (opts.seed ?? 1337) >>> 0;
-    this.interactive = {
-      enabled: opts.interactive?.enabled ?? false,
-      mode: opts.interactive?.mode ?? "repel",
-      radius: Math.max(1, opts.interactive?.radius ?? 140),
-      strength: Math.max(0, opts.interactive?.strength ?? 120)
-    };
-  }
-  /** Updates the compiled `[startTime, endTime]` morph window and invalidates cached GPU buffers. */
-  setWindow(startTime, endTime) {
-    this.startTime = startTime;
-    this.endTime = Math.max(startTime + 1e-4, endTime);
-    this.invalidateCache();
-  }
-  /** Updates live interactive pointer coordinates (ignored when `deterministic === true`). */
-  setPointer(x, y, active = true) {
-    this.pointerX = x;
-    this.pointerY = y;
-    this.pointerActive = active;
-  }
-  /** Clears cached surface samples and GPU instance buffers. */
-  invalidateCache() {
-    this.cachedSrcSamples = null;
-    this.cachedDstSamples = null;
-    this.cachedGpuBuffer = null;
-    this.cachedWindowKey = "";
-  }
-  /** Pure normalized progress `p` in `[0, 1]` as a function of time `t`. */
-  getProgress(t) {
-    return clamp((t - this.startTime) / Math.max(1e-4, this.endTime - this.startTime), 0, 1);
-  }
-  /** Returns true when `t` lies inside the active `[startTime, endTime]` morph window. */
-  isActiveAt(t) {
-    return t >= this.startTime && t <= this.endTime;
-  }
-  /** Zero-pop crossfade curve for source node opacity. */
-  sourceFadeOut(p) {
-    return sourceFadeOut(p);
-  }
-  /** Zero-pop crossfade curve for target node opacity. */
-  targetFadeIn(p) {
-    return targetFadeIn(p);
-  }
-  /** Zero-pop crossfade curve for particle cloud alpha. */
-  particleAlpha(p) {
-    return particleAlpha(p);
-  }
-  ensureSamples() {
-    const key = `${this.startTime.toFixed(6)}:${this.endTime.toFixed(6)}`;
-    if (this.cachedSrcSamples && this.cachedDstSamples && this.cachedWindowKey === key) {
-      return { src: this.cachedSrcSamples, dst: this.cachedDstSamples };
-    }
-    this.cachedSrcSamples = sampleNodeParticles(this.sourceNode, this.count, this.startTime, this.seed, this.contourOnly);
-    this.cachedDstSamples = sampleNodeParticles(this.targetNode, this.count, this.endTime, (this.seed ^ 2654435769) >>> 0, this.contourOnly);
-    this.cachedWindowKey = key;
-    this.cachedGpuBuffer = null;
-    return { src: this.cachedSrcSamples, dst: this.cachedDstSamples };
-  }
-  /**
-   * Pure deterministic analytical 3D particle state evaluator at normalized progress `p`.
-   * Zero mutable state: identical inputs always produce bit-for-bit identical outputs.
-   */
-  evaluateParticleAt(index, p, srcWorld, dstWorld) {
-    const idx = clamp(Math.floor(index), 0, this.count - 1);
-    const { src, dst } = this.ensureSamples();
-    const sMat = srcWorld ?? this.sourceNode.getWorldMatrix(this.startTime);
-    const dMat = dstWorld ?? this.targetNode.getWorldMatrix(this.endTime);
-    const base = idx * GPU_PARTICLE_TARGET_FLOATS;
-    const [sx, sy, sz] = mat4TransformPoint(sMat, src[base], src[base + 1], 0);
-    const [dx, dy, dz] = mat4TransformPoint(dMat, dst[base], dst[base + 1], 0);
-    const rank = (idx + 0.5) / this.count;
-    const rand = hash01(this.seed ^ 1367130551, idx);
-    const cP = clamp(p, 0, 1);
-    const [x, y, z] = evaluateMorphPosition3D(sx, sy, sz, dx, dy, dz, rank, rand, cP, this.style);
-    const eps = 1e-3;
-    let vx = 0;
-    let vy = 0;
-    let vz = 0;
-    if (cP > 0 && cP < 1) {
-      const p0 = clamp(cP - eps, 0, 1);
-      const p1 = clamp(cP + eps, 0, 1);
-      const [x0, y0, z0] = evaluateMorphPosition3D(sx, sy, sz, dx, dy, dz, rank, rand, p0, this.style);
-      const [x1, y1, z1] = evaluateMorphPosition3D(sx, sy, sz, dx, dy, dz, rank, rand, p1, this.style);
-      const invSpan = 1 / Math.max(1e-6, p1 - p0);
-      vx = (x1 - x0) * invSpan;
-      vy = (y1 - y0) * invSpan;
-      vz = (z1 - z0) * invSpan;
-    }
-    const e = quinticEase(cP);
-    let r = lerp(src[base + 4], dst[base + 4], e);
-    let g = lerp(src[base + 5], dst[base + 5], e);
-    let b = lerp(src[base + 6], dst[base + 6], e);
-    if (this.palette.length > 0) {
-      const palHex = this.palette[idx % this.palette.length];
-      const [pr, pg, pb] = parseHexRgb01(palHex);
-      r = lerp(r, pr, 0.72);
-      g = lerp(g, pg, 0.72);
-      b = lerp(b, pb, 0.72);
-    }
-    const edge = Math.max(src[base + 2], dst[base + 2]);
-    const size = lerp(1.6, 3.4, rand) * (1 + edge * 0.35);
-    return {
-      x,
-      y,
-      z,
-      vx,
-      vy,
-      vz,
-      r,
-      g,
-      b,
-      a: particleAlpha(cP),
-      size
-    };
-  }
-  /**
-   * Builds (and caches) the per-instance GPU storage buffer (`count * 16` floats = 64 bytes/particle):
-   * - `srcPos`: `(worldSrcX, worldSrcY, worldSrcZ, rank)`
-   * - `dstPos`: `(worldDstX, worldDstY, worldDstZ, baseSizePx)`
-   * - `colorSeed`: `(srcLinR, srcLinG, srcLinB, rand01)`
-   * - `misc`: `(dstLinR, dstLinG, dstLinB, edgeWeight)`
-   *
-   * Built once per morph pair and cached so per-frame GPU rendering is O(1) uniform write.
-   */
-  buildGpuInstanceBuffer(_t) {
-    const { src, dst } = this.ensureSamples();
-    if (this.cachedGpuBuffer) {
-      return this.cachedGpuBuffer;
-    }
-    const srcWorld = this.sourceNode.getWorldMatrix(this.startTime);
-    const dstWorld = this.targetNode.getWorldMatrix(this.endTime);
-    const out = new Float32Array(this.count * PARTICLE_MORPH_INSTANCE_FLOATS);
-    const parsedPalette = this.palette.map((hex) => {
-      const [r, g, b] = parseHexRgb01(hex);
-      return [srgbChannelToLinear(r), srgbChannelToLinear(g), srgbChannelToLinear(b)];
-    });
-    const hasPalette = parsedPalette.length > 0;
-    for (let i = 0; i < this.count; i++) {
-      const sb = i * GPU_PARTICLE_TARGET_FLOATS;
-      const ob = i * PARTICLE_MORPH_INSTANCE_FLOATS;
-      const [sx, sy, sz] = mat4TransformPoint(srcWorld, src[sb], src[sb + 1], 0);
-      const [dx, dy, dz] = mat4TransformPoint(dstWorld, dst[sb], dst[sb + 1], 0);
-      const rank = (i + 0.5) / this.count;
-      const rand = hash01(this.seed ^ 1367130551, i);
-      const edge = clamp(Math.max(src[sb + 2], dst[sb + 2]), 0, 1);
-      const sizePx = lerp(1.6, 3.4, rand);
-      let sr = srgbChannelToLinear(src[sb + 4]);
-      let sg = srgbChannelToLinear(src[sb + 5]);
-      let sbl = srgbChannelToLinear(src[sb + 6]);
-      let dr = srgbChannelToLinear(dst[sb + 4]);
-      let dg = srgbChannelToLinear(dst[sb + 5]);
-      let dbl = srgbChannelToLinear(dst[sb + 6]);
-      if (hasPalette) {
-        const isSpatialStyle = this.style === "silkWave" || this.style === "crystalShards" || this.style === "magneticGrid" || this.style === "orbitalBloom" || this.style === "glassNeon" || this.style === "neonFilaments";
-        let pr;
-        let pg;
-        let pb;
-        if (isSpatialStyle && parsedPalette.length > 1) {
-          const uSpatial = clamp((sx + 480) / 960 + sy * 35e-5, 0, 1);
-          const scaled = uSpatial * (parsedPalette.length - 1);
-          const i0 = Math.min(parsedPalette.length - 1, Math.floor(scaled));
-          const i1 = Math.min(parsedPalette.length - 1, i0 + 1);
-          const f = scaled - i0;
-          pr = lerp(parsedPalette[i0][0], parsedPalette[i1][0], f);
-          pg = lerp(parsedPalette[i0][1], parsedPalette[i1][1], f);
-          pb = lerp(parsedPalette[i0][2], parsedPalette[i1][2], f);
-        } else {
-          const pal = parsedPalette[i % parsedPalette.length];
-          pr = pal[0];
-          pg = pal[1];
-          pb = pal[2];
-        }
-        sr = lerp(sr, pr, 0.72);
-        sg = lerp(sg, pg, 0.72);
-        sbl = lerp(sbl, pb, 0.72);
-        dr = lerp(dr, pr, 0.72);
-        dg = lerp(dg, pg, 0.72);
-        dbl = lerp(dbl, pb, 0.72);
-      }
-      out[ob] = sx;
-      out[ob + 1] = sy;
-      out[ob + 2] = sz;
-      out[ob + 3] = rank;
-      out[ob + 4] = dx;
-      out[ob + 5] = dy;
-      out[ob + 6] = dz;
-      out[ob + 7] = sizePx;
-      out[ob + 8] = sr;
-      out[ob + 9] = sg;
-      out[ob + 10] = sbl;
-      out[ob + 11] = rand;
-      out[ob + 12] = dr;
-      out[ob + 13] = dg;
-      out[ob + 14] = dbl;
-      out[ob + 15] = edge;
-    }
-    this.cachedGpuBuffer = out;
-    return out;
-  }
-  /** Packs the O(1) per-frame 128-byte uniform buffer for `PARTICLE_MORPH_WGSL`. */
-  buildGpuUniformData(vpMatrix, t, viewportW, viewportH, pointScale = 1, worldOpacity, emissiveOverride) {
-    const out = new Float32Array(PARTICLE_MORPH_UNIFORM_FLOATS);
-    out.set(vpMatrix, 0);
-    const p = this.getProgress(t);
-    const effOp = worldOpacity ?? (this.opacity.isLive ? this.opacity.value : this.opacity.at(t));
-    const effEmissive = emissiveOverride ?? (this.emissive.isLive ? this.emissive.value : this.emissive.at(t));
-    const alpha = this.isActiveAt(t) ? particleAlpha(p) * clamp(effOp, 0, 1) : 0;
-    const allowPointer = !this.deterministic && this.interactive.enabled && this.pointerActive;
-    out[16] = p;
-    out[17] = alpha;
-    out[18] = MORPH_STYLE_INDEX[this.style];
-    out[19] = MORPH_SHAPE_INDEX[this.shape];
-    out[20] = Math.max(1, viewportW);
-    out[21] = Math.max(1, viewportH);
-    out[22] = Math.max(0.25, pointScale);
-    out[23] = 1 + Math.max(0, effEmissive);
-    out[24] = this.pointerX;
-    out[25] = this.pointerY;
-    out[26] = this.interactive.radius;
-    out[27] = allowPointer ? this.interactive.strength : 0;
-    out[28] = MORPH_INTERACTIVE_MODE_INDEX[this.interactive.mode];
-    out[29] = this.deterministic ? 1 : 0;
-    out[30] = this.seed;
-    out[31] = t;
-    return out;
-  }
-  /** Deterministic Canvas 2D fallback (capped at 4,000 particles) when WebGPU is unavailable. */
-  renderSurface(ctx, width, height, t) {
-    if (!this.isActiveAt(t))
-      return;
-    const p = this.getProgress(t);
-    const alpha = particleAlpha(p) * this.opacity.at(t);
-    if (alpha <= 1e-4)
-      return;
-    const srcWorld = this.sourceNode.getWorldMatrix(this.startTime);
-    const dstWorld = this.targetNode.getWorldMatrix(this.endTime);
-    const drawCount = Math.min(this.count, CANVAS2D_FALLBACK_MAX_PARTICLES);
-    const step = this.count / drawCount;
-    const cx = width * 0.5;
-    const cy = height * 0.5;
-    ctx.save();
-    for (let k = 0; k < drawCount; k++) {
-      const idx = Math.min(this.count - 1, Math.floor(k * step));
-      const pt = this.evaluateParticleAt(idx, p, srcWorld, dstWorld);
-      const sx = cx + pt.x;
-      const sy = cy - pt.y;
-      if (sx < -24 || sx > width + 24 || sy < -24 || sy > height + 24)
-        continue;
-      const r = Math.round(clamp(pt.r, 0, 1) * 255);
-      const g = Math.round(clamp(pt.g, 0, 1) * 255);
-      const b = Math.round(clamp(pt.b, 0, 1) * 255);
-      const a = clamp(alpha, 0, 1);
-      const rad = Math.max(0.8, pt.size * 0.65);
-      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
-      if (this.shape === "square") {
-        ctx.fillRect(sx - rad, sy - rad, rad * 2, rad * 2);
-      } else if (this.shape === "ring") {
-        ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
-        ctx.lineWidth = Math.max(1, rad * 0.45);
-        ctx.beginPath();
-        ctx.arc(sx, sy, rad, 0, TAU);
-        ctx.stroke();
-      } else if (this.shape === "tri") {
-        ctx.beginPath();
-        ctx.moveTo(sx, sy - rad * 1.2);
-        ctx.lineTo(sx + rad * 1.05, sy + rad * 0.85);
-        ctx.lineTo(sx - rad * 1.05, sy + rad * 0.85);
-        ctx.closePath();
-        ctx.fill();
-      } else if (this.shape === "spark") {
-        const speed = Math.hypot(pt.vx, pt.vy);
-        const angle = speed > 1e-3 ? Math.atan2(-pt.vy, pt.vx) : 0;
-        const len = clamp(rad * (1 + speed * 2e-3), rad, rad * 4.5);
-        ctx.save();
-        ctx.translate(sx, sy);
-        ctx.rotate(angle);
-        ctx.fillRect(-len, -rad * 0.45, len * 2, rad * 0.9);
-        ctx.restore();
-      } else {
-        ctx.beginPath();
-        ctx.arc(sx, sy, rad, 0, TAU);
-        ctx.fill();
-      }
-    }
-    ctx.restore();
-  }
-  dispose() {
-    this.invalidateCache();
-  }
-};
-function findStageRoot(node) {
-  let curr = node;
-  while (curr.parent) {
-    curr = curr.parent;
-  }
-  return curr !== node ? curr : null;
-}
-function createMorphAction(source, target, opts = {}) {
-  const field = new ParticleMorphField(source, target, opts);
-  const delay = Math.max(0, opts.delay ?? 0);
-  const duration = Math.max(0.05, opts.duration ?? 1.2);
-  const action = createDeferredAction((resolvedStart) => {
-    const startTime = resolvedStart + delay;
-    const endTime = startTime + duration;
-    field.setWindow(startTime, endTime);
-    if (!field.parent) {
-      const root = findStageRoot(source) ?? findStageRoot(target);
-      if (root) {
-        root.add(field);
-      }
-    }
-    if (target.opacity.getCompiledEnd() === 0 && target.opacity.initial === 1) {
-      target.opacity.setInitial(0);
-    }
-    const fadeOutDur = duration * 0.16;
-    const fadeInStartOffset = duration * 0.84;
-    const fadeInDur = duration * 0.16;
-    const sourceFadeAction = {
-      kind: "clip",
-      prop: source.opacity,
-      from: 1,
-      to: 0,
-      delay,
-      duration: fadeOutDur,
-      ease: "easeInOutSine"
-    };
-    const targetHoldZero = {
-      kind: "clip",
-      prop: target.opacity,
-      from: 0,
-      to: 0,
-      delay,
-      duration: fadeInStartOffset,
-      ease: "linear"
-    };
-    const targetFadeInAction = {
-      kind: "clip",
-      prop: target.opacity,
-      from: 0,
-      to: 1,
-      duration: fadeInDur,
-      ease: "easeInOutSine"
-    };
-    const targetSequence = {
-      kind: "chain",
-      actions: [targetHoldZero, targetFadeInAction]
-    };
-    return {
-      kind: "all",
-      actions: [sourceFadeAction, targetSequence]
-    };
-  });
-  return { action, field };
-}
-registerMorphActionFactory((source, target, opts) => createMorphAction(source, target, opts).action);
-
 // dist/gpuStage3d.js
 var MAX_MIP_LEVELS = 6;
 var MAX_SHADOW_CASTERS = 16;
 var BUF_UNIFORM = 64;
-var BUF_STORAGE = 128;
 var BUF_COPY_DST = 8;
 var TEX_COPY_SRC = 1;
 var TEX_COPY_DST = 2;
@@ -10290,10 +7241,6 @@ var GpuStage3D = class _GpuStage3D {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   swapQuadPipeline = null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  morphPipeline = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  morphAdditivePipeline = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   liquidGlassPipeline = null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   convertPipeline = null;
@@ -10313,7 +7260,6 @@ var GpuStage3D = class _GpuStage3D {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   lookBindGroups = {};
   gpuCache = /* @__PURE__ */ new Map();
-  morphCache = /* @__PURE__ */ new Map();
   scratchCanvas = null;
   scratchCtx = null;
   // Canvas 2D fallback
@@ -10437,43 +7383,6 @@ var GpuStage3D = class _GpuStage3D {
             format: this.swapFormat,
             blend: {
               color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
-              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" }
-            }
-          }
-        ]
-      },
-      primitive: { topology: "triangle-list", cullMode: "none" }
-    });
-    const morphMod = dev.createShaderModule({ code: PARTICLE_MORPH_WGSL });
-    this.morphPipeline = dev.createRenderPipeline({
-      layout: "auto",
-      vertex: { module: morphMod, entryPoint: "vs_morph" },
-      fragment: {
-        module: morphMod,
-        entryPoint: "fs_morph",
-        targets: [
-          {
-            format: this.stageFormat,
-            blend: {
-              color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
-              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" }
-            }
-          }
-        ]
-      },
-      primitive: { topology: "triangle-list", cullMode: "none" }
-    });
-    this.morphAdditivePipeline = dev.createRenderPipeline({
-      layout: "auto",
-      vertex: { module: morphMod, entryPoint: "vs_morph" },
-      fragment: {
-        module: morphMod,
-        entryPoint: "fs_morph",
-        targets: [
-          {
-            format: this.stageFormat,
-            blend: {
-              color: { srcFactor: "one", dstFactor: "one", operation: "add" },
               alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" }
             }
           }
@@ -10617,10 +7526,9 @@ var GpuStage3D = class _GpuStage3D {
       await Promise.all(tasks);
     }
   }
-  /** Flattens visible renderable nodes + active GPU/2D particle morph fields, sorted back-to-front. */
+  /** Flattens visible renderable nodes, sorted back-to-front. */
   collectRenderables(stage, t, prevT, V, useLive) {
     const list = [];
-    const morphFields = [];
     const near = stage.camera.near;
     let orderIndex = 0;
     const walk = (node, parentOpacity, parentVisible) => {
@@ -10630,19 +7538,6 @@ var GpuStage3D = class _GpuStage3D {
       const op = parentOpacity * (useLive ? node.opacity.value : node.opacity.at(t));
       if (op <= 1e-4)
         return;
-      if (node instanceof ParticleMorphField) {
-        if (node.isActiveAt(t)) {
-          morphFields.push({
-            field: node,
-            worldOpacity: clamp(op, 0, 1),
-            emissive: Math.max(0, useLive ? node.emissive.value : node.emissive.at(t))
-          });
-        }
-        for (const child of node.children) {
-          walk(child, op, vis);
-        }
-        return;
-      }
       const isRenderable = Boolean(node.renderSurface || node.getTextureSource);
       if (isRenderable) {
         const w = useLive ? node.width.value : node.width.at(t);
@@ -10695,7 +7590,7 @@ var GpuStage3D = class _GpuStage3D {
       }
       return a.orderIndex - b.orderIndex;
     });
-    return { items: list, morphFields };
+    return list;
   }
   /** Renders `stage` at time `t` (or current live state when `opts.skipSeek === true`). */
   render(stage, t, opts = {}) {
@@ -10715,9 +7610,9 @@ var GpuStage3D = class _GpuStage3D {
     const VP = mat4Multiply(P, V);
     const prevVP = useLive ? VP : stage.camera.getViewProjectionMatrix(aspect, prevT);
     const hasGpu = Boolean(this.device && this.gpuCtx);
-    const { items, morphFields } = this.collectRenderables(stage, t, prevT, V, useLive);
+    const items = this.collectRenderables(stage, t, prevT, V, useLive);
     if (!hasGpu) {
-      this.renderCanvas2DFallback(stage, items, morphFields, evalT, t);
+      this.renderCanvas2DFallback(stage, items, evalT, t);
       return;
     }
     const dev = this.device;
@@ -10838,13 +7733,6 @@ var GpuStage3D = class _GpuStage3D {
       stagePass.setBindGroup(0, cache.quadBindGroup);
       stagePass.draw(6);
     }
-    if (morphFields.length > 0 && this.morphPipeline) {
-      for (const mf of morphFields) {
-        const useAdditive = mf.field.blend === "additive" && this.morphAdditivePipeline;
-        stagePass.setPipeline(useAdditive ? this.morphAdditivePipeline : this.morphPipeline);
-        this.encodeParticleMorph(stagePass, mf, VP, t, targetW, targetH, Boolean(useAdditive));
-      }
-    }
     stagePass.end();
     const swapView = this.gpuCtx.getCurrentTexture().createView();
     const outPass = encoder.beginRenderPass({
@@ -10928,40 +7816,6 @@ var GpuStage3D = class _GpuStage3D {
     uData[60] = Math.max(0.1, near);
     uData[61] = velScale;
     this.device.queue.writeBuffer(cache.uniformBuf, 0, uData);
-  }
-  encodeParticleMorph(pass, mf, VP, t, stageW, stageH, useAdditive = false) {
-    const dev = this.device;
-    const { field, worldOpacity, emissive } = mf;
-    const cpuData = field.buildGpuInstanceBuffer(t);
-    const cacheKey = `${field.id}:${useAdditive ? "add" : "alpha"}`;
-    let entry = this.morphCache.get(cacheKey);
-    const targetPipeline = useAdditive && this.morphAdditivePipeline ? this.morphAdditivePipeline : this.morphPipeline;
-    if (!entry || entry.bufferRef !== cpuData || entry.count !== field.count) {
-      entry?.storageBuf?.destroy?.();
-      const storageBuf = dev.createBuffer({
-        size: cpuData.byteLength,
-        usage: BUF_STORAGE | BUF_COPY_DST
-      });
-      dev.queue.writeBuffer(storageBuf, 0, cpuData);
-      const uniformBuf = entry?.uniformBuf ?? dev.createBuffer({
-        size: PARTICLE_MORPH_UNIFORM_BYTES,
-        usage: BUF_UNIFORM | BUF_COPY_DST
-      });
-      const bindGroup = dev.createBindGroup({
-        layout: targetPipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: uniformBuf } },
-          { binding: 1, resource: { buffer: storageBuf } }
-        ]
-      });
-      entry = { count: field.count, bufferRef: cpuData, storageBuf, uniformBuf, bindGroup };
-      this.morphCache.set(cacheKey, entry);
-    }
-    const pointScale = clamp(stageH / 720, 0.4, 3);
-    const uData = field.buildGpuUniformData(VP, t, stageW, stageH, pointScale, worldOpacity, emissive);
-    dev.queue.writeBuffer(entry.uniformBuf, 0, uData);
-    pass.setBindGroup(0, entry.bindGroup);
-    pass.draw(6, entry.count);
   }
   ensureNodeGpuTexture(item, t) {
     const dev = this.device;
@@ -11164,7 +8018,7 @@ var GpuStage3D = class _GpuStage3D {
     pass.setBindGroup(0, this.floorBindGroup);
     pass.draw(6);
   }
-  renderCanvas2DFallback(stage, items, morphFields, evalT, t) {
+  renderCanvas2DFallback(stage, items, evalT, t) {
     const ctx = this.ctx2d;
     if (!ctx)
       return;
@@ -11250,12 +8104,6 @@ var GpuStage3D = class _GpuStage3D {
         ctx.restore();
       }
     }
-    for (const mf of morphFields) {
-      ctx.save();
-      ctx.globalAlpha = mf.worldOpacity;
-      mf.field.renderSurface(ctx, cw, ch, t);
-      ctx.restore();
-    }
     ctx.restore();
   }
   dispose() {
@@ -11279,11 +8127,6 @@ var GpuStage3D = class _GpuStage3D {
       c.glassUniformBuf?.destroy?.();
     }
     this.gpuCache.clear();
-    for (const m of this.morphCache.values()) {
-      m.storageBuf?.destroy?.();
-      m.uniformBuf?.destroy?.();
-    }
-    this.morphCache.clear();
     this.cache2d.clear();
   }
 };
@@ -11296,28 +8139,9 @@ __export(nodes_exports, {
   Cursor3D: () => Cursor3D,
   DEFAULT_AUDIO_ORB_PALETTE: () => DEFAULT_AUDIO_ORB_PALETTE,
   HtmlSurface: () => HtmlSurface,
-  MORPH_INTERACTIVE_MODE_INDEX: () => MORPH_INTERACTIVE_MODE_INDEX,
-  MORPH_SHAPE_INDEX: () => MORPH_SHAPE_INDEX,
-  MORPH_STYLE_INDEX: () => MORPH_STYLE_INDEX,
-  PARTICLE_MORPH_DEFAULT_COUNT: () => PARTICLE_MORPH_DEFAULT_COUNT,
-  PARTICLE_MORPH_INSTANCE_BYTES: () => PARTICLE_MORPH_INSTANCE_BYTES,
-  PARTICLE_MORPH_INSTANCE_FLOATS: () => PARTICLE_MORPH_INSTANCE_FLOATS,
-  PARTICLE_MORPH_MAX_COUNT: () => PARTICLE_MORPH_MAX_COUNT,
-  PARTICLE_MORPH_MIN_COUNT: () => PARTICLE_MORPH_MIN_COUNT,
-  PARTICLE_MORPH_UNIFORM_BYTES: () => PARTICLE_MORPH_UNIFORM_BYTES,
-  PARTICLE_MORPH_UNIFORM_FLOATS: () => PARTICLE_MORPH_UNIFORM_FLOATS,
-  PARTICLE_MORPH_WGSL: () => PARTICLE_MORPH_WGSL,
-  ParticleMorphField: () => ParticleMorphField,
   Terminal3D: () => Terminal3D,
   VideoPlate: () => VideoPlate,
   Window3D: () => Window3D,
-  clampParticleCount: () => clampParticleCount,
-  createMorphAction: () => createMorphAction,
-  particleAlpha: () => particleAlpha,
-  sampleNodeParticles: () => sampleNodeParticles,
-  smoothstep: () => smoothstep2,
-  sourceFadeOut: () => sourceFadeOut,
-  targetFadeIn: () => targetFadeIn,
   tokenizeCodeLine: () => tokenizeCodeLine
 });
 
@@ -11760,7 +8584,7 @@ var WGSL_TYPES = /* @__PURE__ */ new Set([
   "texture_2d",
   "texture_storage_2d"
 ]);
-function fnv1a323(str) {
+function fnv1a322(str) {
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) {
     h ^= str.charCodeAt(i);
@@ -11981,7 +8805,7 @@ var CodeStream = class extends Node3D {
     const visChars = this.getVisibleCharCount(t);
     const cursorOn = this.isCursorVisibleAt(t, visChars) ? 1 : 0;
     const focusKey = this.focusLines?.join(",") ?? "";
-    return `code:${w}x${h}:${visChars}:${cursorOn}:${this.theme}:${this.language}:${this.fontSize}:${this.lineHeight}:${this.padding}:${this.lineNumbers ? 1 : 0}:${this.radius}:${focusKey}:${fnv1a323(this.code)}`;
+    return `code:${w}x${h}:${visChars}:${cursorOn}:${this.theme}:${this.language}:${this.fontSize}:${this.lineHeight}:${this.padding}:${this.lineNumbers ? 1 : 0}:${this.radius}:${focusKey}:${fnv1a322(this.code)}`;
   }
   renderSurface(ctx, w, h, t) {
     const pal = getCodePalette(this.theme);
@@ -12120,7 +8944,7 @@ var Terminal3D = class extends Node3D {
     const totalChars = this.getTotalChars(norm);
     const visChars = Math.round(clamp(this.progress.at(t), 0, 1) * totalChars);
     const cursorOn = this.isCursorVisibleAt(t, visChars, totalChars) ? 1 : 0;
-    const contentKey = fnv1a323(norm.map((l) => `${l.kind}:${l.text}`).join("\n"));
+    const contentKey = fnv1a322(norm.map((l) => `${l.kind}:${l.text}`).join("\n"));
     return `term:${w}x${h}:${visChars}:${cursorOn}:${this.theme}:${this.prompt}:${this.fontSize}:${this.radius}:${contentKey}`;
   }
   renderSurface(ctx, w, h, t) {
@@ -12339,8 +9163,256 @@ var Cursor3D = class extends Node3D {
   }
 };
 
+// dist/htmlRaster.js
+var DEFAULT_FONT_STACK = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif';
+var BASE_HTML_CSS = `
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+.bm-root {
+  width: 100%;
+  height: 100%;
+  font-family: ${DEFAULT_FONT_STACK};
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+  color: #18181B;
+}
+`;
+var loadedFontCache = /* @__PURE__ */ new Map();
+function arrayBufferToBase64(buf) {
+  const bytes2 = new Uint8Array(buf);
+  let bin = "";
+  const chunk = 32768;
+  for (let i = 0; i < bytes2.length; i += chunk) {
+    bin += String.fromCharCode(...bytes2.subarray(i, Math.min(bytes2.length, i + chunk)));
+  }
+  return btoa(bin);
+}
+function guessFontFormat(src) {
+  const lower = src.toLowerCase();
+  if (lower.includes(".woff2") || lower.startsWith("data:font/woff2")) {
+    return { mime: "font/woff2", format: "woff2" };
+  }
+  if (lower.includes(".woff") || lower.startsWith("data:font/woff")) {
+    return { mime: "font/woff", format: "woff" };
+  }
+  if (lower.includes(".otf") || lower.startsWith("data:font/otf")) {
+    return { mime: "font/otf", format: "opentype" };
+  }
+  return { mime: "font/ttf", format: "truetype" };
+}
+async function prepareSceneFonts(scene) {
+  if (!scene.fonts || scene.fonts.length === 0 || typeof document === "undefined" || typeof fetch === "undefined") {
+    return "";
+  }
+  const cssBlocks = [];
+  for (const font of scene.fonts) {
+    if (!font.family || !font.src)
+      continue;
+    const cacheKey = `${font.family}|${font.weight ?? ""}|${font.style ?? ""}|${font.src}`;
+    const cached = loadedFontCache.get(cacheKey);
+    if (cached !== void 0) {
+      if (cached)
+        cssBlocks.push(cached);
+      continue;
+    }
+    try {
+      const resp = await fetch(font.src);
+      if (!resp.ok) {
+        loadedFontCache.set(cacheKey, "");
+        continue;
+      }
+      const buf = await resp.arrayBuffer();
+      const { mime, format } = guessFontFormat(font.src);
+      if (typeof FontFace !== "undefined") {
+        const face = new FontFace(font.family, buf, {
+          weight: font.weight ?? "100 900",
+          style: font.style ?? "normal"
+        });
+        await face.load();
+        document.fonts.add(face);
+      }
+      const b64 = arrayBufferToBase64(buf);
+      const css = `@font-face {
+  font-family: '${font.family.replace(/'/g, "\\'")}';
+  font-style: ${font.style ?? "normal"};
+  font-weight: ${font.weight ?? "100 900"};
+  src: url('data:${mime};base64,${b64}') format('${format}');
+}`;
+      loadedFontCache.set(cacheKey, css);
+      cssBlocks.push(css);
+    } catch {
+      loadedFontCache.set(cacheKey, "");
+    }
+  }
+  if (document.fonts && "ready" in document.fonts) {
+    await document.fonts.ready;
+  }
+  return cssBlocks.join("\n");
+}
+function htmlLayerCacheKey(layer) {
+  const dpr = layer.dpr ?? 2;
+  return `__html__:${layer.id}:${layer.width}x${layer.height}@${dpr}:${layer.html.length}:${layer.css?.length ?? 0}`;
+}
+var MAX_HTML_TEXTURE_DIM = 4096;
+function peakAnimatableAbs(prop, fallback) {
+  if (prop === void 0)
+    return Math.abs(fallback);
+  if (typeof prop === "number")
+    return Number.isFinite(prop) ? Math.abs(prop) : Math.abs(fallback);
+  if (prop.length === 0)
+    return Math.abs(fallback);
+  let peak = 0;
+  for (let i = 0; i < prop.length; i++) {
+    const v = Math.abs(prop[i].value);
+    if (Number.isFinite(v) && v > peak)
+      peak = v;
+  }
+  return peak > 0 ? peak : Math.abs(fallback);
+}
+function peakAnimatableSigned(prop, fallback) {
+  if (prop === void 0)
+    return fallback;
+  if (typeof prop === "number")
+    return Number.isFinite(prop) ? prop : fallback;
+  if (prop.length === 0)
+    return fallback;
+  let peak = prop[0].value;
+  for (let i = 1; i < prop.length; i++) {
+    const v = prop[i].value;
+    if (Number.isFinite(v) && v > peak)
+      peak = v;
+  }
+  return Number.isFinite(peak) ? peak : fallback;
+}
+function peakLayerScaleFactor(layer) {
+  const s = peakAnimatableAbs(layer.scale, 1);
+  const sx = layer.scaleX !== void 0 ? peakAnimatableAbs(layer.scaleX, 1) : s;
+  const sy = layer.scaleY !== void 0 ? peakAnimatableAbs(layer.scaleY, 1) : s;
+  const peakZ = peakAnimatableSigned(layer.z, 0);
+  const persp = Math.max(200, layer.perspective ?? 1200);
+  const zBoost = peakZ > 0 ? persp / Math.max(200, persp - peakZ) : 1;
+  return Math.max(0.1, Math.max(sx, sy) * zBoost);
+}
+function peakSceneCameraZoom(scene) {
+  const kfs = scene.camera;
+  if (!kfs || kfs.length === 0)
+    return 1;
+  let peak = 1;
+  for (let i = 0; i < kfs.length; i++) {
+    const z = kfs[i].zoom;
+    if (Number.isFinite(z) && z > peak)
+      peak = z;
+  }
+  return peak;
+}
+function computeHtmlPeakDpr(scene, layer, ancestorPeakScale = 1, minDpr) {
+  const maxDim = Math.max(1, Math.round(layer.width), Math.round(layer.height));
+  const maxSafeDpr = Math.max(1, MAX_HTML_TEXTURE_DIM / maxDim);
+  if (layer.dpr !== void 0 && Number.isFinite(layer.dpr)) {
+    const pinned = clamp(layer.dpr, 1, 4);
+    return Math.max(1, Math.min(pinned, maxSafeDpr));
+  }
+  const camPeak = layer.fixed ? 1 : peakSceneCameraZoom(scene);
+  const peakScale = peakLayerScaleFactor(layer) * Math.max(0.1, ancestorPeakScale) * camPeak;
+  const baseDpr = clamp(Math.max(2, minDpr ?? 2), 2, 4);
+  const dynamicDpr = clamp(Math.ceil(peakScale * baseDpr), baseDpr, 4);
+  return Math.max(1, Math.min(dynamicDpr, maxSafeDpr));
+}
+function collectHtmlRasterItems(layers, ancestorPeakScale = 1, out = []) {
+  for (const layer of layers) {
+    if (layer.type === "html") {
+      out.push({ key: htmlLayerCacheKey(layer), layer, ancestorPeakScale });
+    } else if (layer.type === "group" || layer.type === "stack") {
+      const nextScale = ancestorPeakScale * peakLayerScaleFactor(layer);
+      collectHtmlRasterItems(layer.children, nextScale, out);
+    }
+  }
+  return out;
+}
+async function rasterizeHtmlLayer(layer, minDpr, extraCss = "", defaultFontFamily) {
+  const w = Math.max(1, Math.round(layer.width));
+  const h = Math.max(1, Math.round(layer.height));
+  const maxSafeDpr = Math.max(1, MAX_HTML_TEXTURE_DIM / Math.max(w, h));
+  const desiredDpr = layer.dpr !== void 0 && Number.isFinite(layer.dpr) ? clamp(layer.dpr, 1, 4) : clamp(Math.max(2, minDpr ?? 2), 1, 4);
+  const dpr = Math.max(1, Math.min(maxSafeDpr, desiredDpr));
+  const outW = Math.min(MAX_HTML_TEXTURE_DIM, Math.max(1, Math.round(w * dpr)));
+  const outH = Math.min(MAX_HTML_TEXTURE_DIM, Math.max(1, Math.round(h * dpr)));
+  const fontOverride = defaultFontFamily ? `.bm-root { font-family: ${defaultFontFamily}, ${DEFAULT_FONT_STACK}; }` : "";
+  const css = `${extraCss}
+${BASE_HTML_CSS}
+${fontOverride}
+${layer.css ?? ""}`.replaceAll("]]>", "]]]]><![CDATA[>");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${outW}" height="${outH}" viewBox="0 0 ${w} ${h}">
+  <foreignObject x="0" y="0" width="${w}" height="${h}">
+    <div xmlns="http://www.w3.org/1999/xhtml" class="bm-root">
+      <style><![CDATA[${css}]]></style>
+      ${layer.html}
+    </div>
+  </foreignObject>
+</svg>`;
+  const img = new Image();
+  img.decoding = "async";
+  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  await img.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  }
+  if (typeof createImageBitmap === "function") {
+    try {
+      return await createImageBitmap(canvas);
+    } catch {
+      return canvas;
+    }
+  }
+  return canvas;
+}
+async function prepareSceneHtmlAssets(scene, assets, options) {
+  const resolved = assets ?? { images: /* @__PURE__ */ new Map() };
+  if (typeof document === "undefined" || typeof Image === "undefined") {
+    return resolved;
+  }
+  const fontCss = await prepareSceneFonts(scene);
+  const minDpr = options?.minDpr;
+  const htmlItems = collectHtmlRasterItems(scene.layers);
+  const unique = /* @__PURE__ */ new Map();
+  for (const item of htmlItems) {
+    const l = item.layer;
+    const key = item.key;
+    const targetDpr = item.pinnedDpr !== void 0 ? item.pinnedDpr : computeHtmlPeakDpr(scene, l, item.ancestorPeakScale, minDpr);
+    const minNeededW = Math.min(MAX_HTML_TEXTURE_DIM, Math.round(Math.max(1, Math.round(l.width)) * targetDpr)) - 2;
+    const existing = resolved.images.get(key);
+    const existingW = existing && "width" in existing ? existing.width : 0;
+    const queued = unique.get(key);
+    if (!existing || existingW < minNeededW) {
+      if (!queued || targetDpr > queued.targetDpr) {
+        unique.set(key, { layer: l, targetDpr });
+      }
+    }
+  }
+  if (unique.size === 0)
+    return resolved;
+  const entries = [...unique.entries()];
+  const bitmaps = await Promise.all(entries.map(([, entry]) => rasterizeHtmlLayer(entry.layer, entry.targetDpr, fontCss, scene.fontFamily)));
+  for (let i = 0; i < entries.length; i++) {
+    const key = entries[i][0];
+    const prev = resolved.images.get(key);
+    resolved.images.set(key, bitmaps[i]);
+    if (prev && typeof prev.close === "function") {
+      try {
+        prev.close();
+      } catch {
+      }
+    }
+  }
+  return resolved;
+}
+
 // dist/nodes/htmlSurface.js
-function fnv1a324(str) {
+function fnv1a323(str) {
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) {
     h ^= str.charCodeAt(i);
@@ -12387,7 +9459,7 @@ var HtmlSurface = class extends Node3D {
     const w = Math.max(1, Math.round(this.width.at(t)));
     const h = Math.max(1, Math.round(this.height.at(t)));
     const dpr = clamp(this.dpr, 1, 4);
-    const hash = `html:${w}x${h}@${dpr}:${fnv1a324(`${html}\0${css}`)}`;
+    const hash = `html:${w}x${h}@${dpr}:${fnv1a323(`${html}\0${css}`)}`;
     return { html, css, hash };
   }
   touchCache(hash) {
@@ -12497,7 +9569,7 @@ var DEFAULT_AUDIO_ORB_PALETTE = [
   "#F472B6",
   "#FFD23F"
 ];
-var TAU2 = Math.PI * 2;
+var TAU = Math.PI * 2;
 var GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 function parseHexRgb(hex) {
   const clean = hex.trim().replace(/^#/, "");
@@ -12662,7 +9734,7 @@ var AudioOrb3D = class extends Node3D {
       ctx.fillStyle = rgba(primaryRgb, 0.18);
     }
     ctx.beginPath();
-    ctx.arc(cx, cy, haloRadius, 0, TAU2);
+    ctx.arc(cx, cy, haloRadius, 0, TAU);
     ctx.fill();
     const cavityR = baseR * 0.94;
     if (typeof ctx.createRadialGradient === "function") {
@@ -12676,7 +9748,7 @@ var AudioOrb3D = class extends Node3D {
       ctx.fillStyle = "rgba(9, 11, 22, 0.82)";
     }
     ctx.beginPath();
-    ctx.arc(cx, cy, cavityR, 0, TAU2);
+    ctx.arc(cx, cy, cavityR, 0, TAU);
     ctx.fill();
     const yaw = t * spinVal * 1.15;
     const pitch = 0.26 * Math.sin(t * spinVal * 0.65) + 0.16 * bands.mid;
@@ -12708,7 +9780,7 @@ var AudioOrb3D = class extends Node3D {
     const frontRibbons = [];
     for (let r = 0; r < ribbonCount; r++) {
       const u = r / ribbonCount;
-      const phiBase = u * TAU2;
+      const phiBase = u * TAU;
       const twist = 0.75 + 0.45 * bands.mid;
       const ribbonColor = samplePaletteRgb(paletteRgb, u + hueShift);
       const pts = [];
@@ -12736,7 +9808,7 @@ var AudioOrb3D = class extends Node3D {
         points: pts,
         avgZ,
         color: ribbonColor,
-        widthFactor: 1.35 + 1.45 * bands.rms + 0.65 * Math.sin(u * TAU2 * 2 + t * 2),
+        widthFactor: 1.35 + 1.45 * bands.rms + 0.65 * Math.sin(u * TAU * 2 + t * 2),
         alphaFactor: 0.42 + 0.45 * clamp(energyVal, 0, 1.4)
       };
       if (avgZ < 0) {
@@ -12793,7 +9865,7 @@ var AudioOrb3D = class extends Node3D {
         ctx.fillStyle = rgba(pearl.color, pearl.alpha);
       }
       ctx.beginPath();
-      ctx.arc(pearl.x, pearl.y, outerR, 0, TAU2);
+      ctx.arc(pearl.x, pearl.y, outerR, 0, TAU);
       ctx.fill();
     };
     const drawRibbon = (ribbon, isFront) => {
@@ -12837,7 +9909,7 @@ var AudioOrb3D = class extends Node3D {
       fresnelGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
       ctx.fillStyle = fresnelGrad;
       ctx.beginPath();
-      ctx.arc(cx, cy, rimOuter, 0, TAU2);
+      ctx.arc(cx, cy, rimOuter, 0, TAU);
       ctx.fill();
     }
     const specStart = -Math.PI * 0.72 + Math.sin(t * 0.7) * 0.25;
@@ -14184,2025 +11256,6 @@ var MetricCounter = class extends Node3D {
   }
 };
 
-// dist/gpuParticlesEngine.js
-var WORKGROUP_SIZE = 256;
-var PARTICLE_BYTES = 64;
-var STEP_UNIFORM_FLOATS = 80;
-var STEP_UNIFORM_STRIDE_BYTES = 512;
-var STEP_UNIFORM_STRIDE_FLOATS = STEP_UNIFORM_STRIDE_BYTES / 4;
-var MAX_STEPS_PER_BATCH = 240;
-var SNAPSHOT_INTERVAL = 120;
-var BUF_COPY_SRC = 4;
-var BUF_COPY_DST2 = 8;
-var BUF_UNIFORM2 = 64;
-var BUF_STORAGE2 = 128;
-var TEX_TEXTURE_BINDING2 = 4;
-var TEX_RENDER_ATTACHMENT2 = 16;
-var STAGE_VERTEX = 1;
-var STAGE_COMPUTE = 4;
-var COMPUTE_WGSL = (
-  /* wgsl */
-  `
-const PI: f32 = 3.14159265359;
-const TAU: f32 = 6.28318530718;
-
-struct Particle {
-  posVel: vec4<f32>, // xy = pos (layer px), zw = vel (px/s)
-  color:  vec4<f32>, // rgb = color [0..1], a = alpha/intensity
-  kin:    vec4<f32>, // x = seed01, y = rotAngle, z = angVel, w = shapeId + (isShard ? 16.0 : 0.0)
-  extra:  vec4<f32>, // x = lifePhase, y = speedSmooth, z = targetRank01, w = sizeJitter
-};
-
-struct TargetSample {
-  posWeight: vec4<f32>, // xy = target pos (layer px), z = edgeWeight (0..1), w = activeMask (0 or 1)
-  rgba:      vec4<f32>, // source pixel RGBA [0..1]
-};
-
-struct SimUniforms {
-  u: array<vec4<f32>, 20>,
-};
-
-@group(0) @binding(0) var<uniform> sim: SimUniforms;
-@group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
-@group(0) @binding(2) var<storage, read> targetPrev: array<TargetSample>;
-@group(0) @binding(3) var<storage, read> targetCurr: array<TargetSample>;
-
-fn hashU32(xin: u32) -> f32 {
-  var h = xin;
-  h = h ^ (h >> 16u);
-  h = h * 0x7feb352du;
-  h = h ^ (h >> 15u);
-  h = h * 0x846ca68bu;
-  h = h ^ (h >> 16u);
-  return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
-}
-
-fn hash2(ix: i32, iy: i32, seed: u32) -> f32 {
-  let hx = bitcast<u32>(ix) * 0x27d4eb2du;
-  let hy = bitcast<u32>(iy) * 0x165667b1u;
-  return hashU32((hx ^ hy) + seed);
-}
-
-fn valueNoise2D(p: vec2<f32>, seed: u32) -> f32 {
-  let fl = floor(p);
-  let i = vec2<i32>(i32(fl.x), i32(fl.y));
-  let f = p - fl;
-  let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-
-  let a = hash2(i.x,     i.y,     seed);
-  let b = hash2(i.x + 1, i.y,     seed);
-  let c = hash2(i.x,     i.y + 1, seed);
-  let d = hash2(i.x + 1, i.y + 1, seed);
-
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
-}
-
-fn psiField(q: vec2<f32>, seed: u32) -> f32 {
-  let n1 = valueNoise2D(q, seed);
-  let n2 = valueNoise2D(q * 2.03 + vec2<f32>(17.3, -11.7), seed ^ 0x9e3779b9u);
-  return n1 + 0.45 * n2;
-}
-
-fn curlNoise2D(pos: vec2<f32>, scale: f32, time: f32, seed: u32) -> vec2<f32> {
-  let q = pos * scale + vec2<f32>(time * 0.08, time * 0.18);
-  let eps = 0.015;
-  let dPsiDy = (psiField(q + vec2<f32>(0.0, eps), seed) - psiField(q - vec2<f32>(0.0, eps), seed)) / (2.0 * eps);
-  let dPsiDx = (psiField(q + vec2<f32>(eps, 0.0), seed) - psiField(q - vec2<f32>(eps, 0.0), seed)) / (2.0 * eps);
-  return vec2<f32>(dPsiDy, -dPsiDx);
-}
-
-fn samplePalette(tIn: f32) -> vec3<f32> {
-  let palCount = max(1.0, sim.u[10].w);
-  let t = clamp(tIn, 0.0, 1.0) * (palCount - 1.0);
-  let i = u32(floor(t));
-  let f = fract(t);
-
-  let c0 = sim.u[10].xyz;
-  let c1 = sim.u[11].xyz;
-  let c2 = sim.u[12].xyz;
-  let c3 = sim.u[13].xyz;
-  let c4 = sim.u[18].xyz;
-
-  if (i == 0u) { return mix(c0, c1, f); }
-  if (i == 1u) { return mix(c1, c2, f); }
-  if (i == 2u) { return mix(c2, c3, f); }
-  return mix(c3, c4, f);
-}
-
-fn sampleShardPalette(tIn: f32) -> vec3<f32> {
-  let palCount = max(1.0, sim.u[11].w);
-  let t = clamp(tIn, 0.0, 1.0) * (palCount - 1.0);
-  let i = u32(floor(t));
-  let f = fract(t);
-
-  let c0 = sim.u[14].xyz;
-  let c1 = sim.u[15].xyz;
-  let c2 = sim.u[16].xyz;
-  let c3 = sim.u[17].xyz;
-
-  if (i == 0u) { return mix(c0, c1, f); }
-  if (i == 1u) { return mix(c1, c2, f); }
-  return mix(c2, c3, f);
-}
-
-@compute @workgroup_size(256)
-fn init_particles(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let idx = gid.x;
-  let count = u32(sim.u[0].x);
-  if (idx >= count) { return; }
-
-  let seedU = u32(sim.u[0].y);
-  let w = sim.u[1].y;
-  let h = sim.u[1].z;
-  let cx = sim.u[12].w;
-  let cy = sim.u[13].w;
-  let repR = sim.u[2].z;
-  let shardRatio = sim.u[6].y;
-  let baseShape = sim.u[6].z;
-  let shardPoolCount = max(1u, u32(sim.u[6].w));
-  let initMode = sim.u[19].w; // 1.0 = start near targetCurr, 0.0 = start in field/vortex
-
-  let h0 = hashU32(seedU ^ (idx * 0x9e3779b9u + 1u));
-  let h1 = hashU32(seedU ^ (idx * 0x85ebca6bu + 17u));
-  let h2 = hashU32(seedU ^ (idx * 0xc2b2ae35u + 53u));
-  let h3 = hashU32(seedU ^ (idx * 0x27d4eb2fu + 97u));
-  let h4 = hashU32(seedU ^ (idx * 0x165667b1u + 131u));
-
-  let tCurr = targetCurr[idx];
-  var pos = vec2<f32>(0.0, 0.0);
-
-  if (initMode > 0.5 && tCurr.posWeight.w > 0.5) {
-    let jitAng = h2 * TAU;
-    let jitRad = (h3 * 22.0);
-    pos = tCurr.posWeight.xy + vec2<f32>(cos(jitAng), sin(jitAng)) * jitRad;
-  } else {
-    let minDim = min(w, h);
-    let ang = (f32(idx) + h0) / f32(max(1u, count)) * TAU;
-    if (repR > 1.0) {
-      let rMin = repR * 1.08;
-      let rMax = minDim * 0.48;
-      let r = rMin + pow(h1, 0.78) * max(32.0, rMax - rMin);
-      pos = vec2<f32>(cx + cos(ang) * r * 1.15, cy + sin(ang) * r * 0.96);
-    } else {
-      pos = vec2<f32>(w * (0.04 + h0 * 0.92), h * (0.04 + h1 * 0.92));
-    }
-  }
-
-  let d = pos - vec2<f32>(cx, cy);
-  let r = length(d);
-  var vel = vec2<f32>(0.0, 0.0);
-  if (r > 1.0) {
-    let tanDir = vec2<f32>(-d.y, d.x) / r;
-    let swirlSpd = sim.u[2].y * 0.35 * (0.65 + 0.7 * h3);
-    vel = tanDir * swirlSpd;
-  }
-
-  let isShard = h4 < shardRatio;
-  var shapeId = baseShape;
-  if (isShard) {
-    let poolSlot = u32(floor(h2 * f32(shardPoolCount))) % shardPoolCount;
-    if (poolSlot == 0u) { shapeId = sim.u[7].x; }
-    else if (poolSlot == 1u) { shapeId = sim.u[7].y; }
-    else if (poolSlot == 2u) { shapeId = sim.u[7].z; }
-    else { shapeId = sim.u[7].w; }
-  }
-  let packedMeta = shapeId + select(0.0, 16.0, isShard);
-
-  let rotAngle = h1 * TAU;
-  let angVel = (h3 - 0.5) * 2.8;
-  let sizeJitter = select(0.72 + h2 * 0.62, 0.68 + h2 * 0.75, isShard);
-
-  var col = vec3<f32>(1.0, 1.0, 1.0);
-  let colorMode = u32(round(sim.u[6].x));
-  if (colorMode == 1u && tCurr.posWeight.w > 0.5) {
-    col = tCurr.rgba.xyz;
-  } else if (isShard) {
-    col = sampleShardPalette(fract(h0 * 1.73));
-  } else {
-    col = samplePalette(h0);
-  }
-
-  var p: Particle;
-  p.posVel = vec4<f32>(pos, vel);
-  p.color = vec4<f32>(col, 1.0);
-  p.kin = vec4<f32>(h0, rotAngle, angVel, packedMeta);
-  p.extra = vec4<f32>(h1, length(vel), f32(idx) / f32(max(1u, count)), sizeJitter);
-  particles[idx] = p;
-}
-
-@compute @workgroup_size(256)
-fn step_particles(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let idx = gid.x;
-  let count = u32(sim.u[0].x);
-  if (idx >= count) { return; }
-
-  let seedU = u32(sim.u[0].y);
-  let dt = sim.u[0].z;
-  let simTime = sim.u[0].w;
-  let stepU = u32(sim.u[1].x);
-  let w = sim.u[1].y;
-  let h = sim.u[1].z;
-  let curlStrength = sim.u[1].w;
-
-  let curlScale = sim.u[2].x;
-  let vortex = sim.u[2].y;
-  let repellerRadius = sim.u[2].z;
-  let repellerStrength = sim.u[2].w;
-
-  let gravity = sim.u[3].x;
-  let drag = sim.u[3].y;
-  let springStiffness = sim.u[3].z;
-  let springDamping = sim.u[3].w;
-
-  let turbulence = sim.u[4].x;
-  let targetBlend = sim.u[4].y;
-  let springEnvelope = sim.u[4].z;
-  let springStrengthScale = sim.u[4].w;
-
-  let burstKind = u32(round(sim.u[5].x));
-  let burstImpulse = sim.u[5].y;
-  let burstCx = sim.u[5].z;
-  let burstCy = sim.u[5].w;
-
-  let colorMode = u32(round(sim.u[6].x));
-  let targetCx = sim.u[12].w;
-  let targetCy = sim.u[13].w;
-  let activeInnerR = sim.u[19].x;
-
-  let pointerPos = sim.u[8].xy;
-  let pointerVel = sim.u[8].zw;
-  let pointerActive = sim.u[9].x;
-  let pointerMode = u32(round(sim.u[9].y));
-  let pointerRadius = sim.u[9].z;
-  let pointerStrength = sim.u[9].w;
-
-  var p = particles[idx];
-  var pos = p.posVel.xy;
-  var vel = p.posVel.zw;
-  let seed01 = p.kin.x;
-  var rotAngle = p.kin.y;
-  let angVel = p.kin.z;
-  let isShard = p.kin.w >= 15.5;
-
-  let tPrev = targetPrev[idx];
-  let tCurr = targetCurr[idx];
-
-  let springLock = clamp(springEnvelope * springStrengthScale, 0.0, 1.0);
-  let isTightTarget = springStrengthScale > 0.85;
-  let isOuterDust = !isTightTarget && seed01 > 0.85;
-  let flowDamp = select(
-    clamp(1.0 - 0.52 * springEnvelope * min(1.0, springStrengthScale * 1.8), 0.58, 1.0),
-    1.0 - 0.96 * springLock,
-    isTightTarget
-  );
-
-  var acc = vec2<f32>(0.0, 0.0);
-
-  // 1. 2D divergence-free curl noise field
-  let curl = curlNoise2D(pos, curlScale, simTime, seedU);
-  acc = acc + curl * curlStrength * flowDamp * select(1.0, 1.18, isOuterDust);
-
-  // 2. Tangential vortex torque & gentle outer elliptical containment
-  let center = vec2<f32>(targetCx, targetCy);
-  let dCenter = pos - center;
-  let rCenter = length(dCenter);
-  let invR = 1.0 / max(rCenter, 1.0);
-  if (abs(vortex) > 0.01) {
-    let tangent = vec2<f32>(-dCenter.y, dCenter.x) * invR;
-    let falloff = smoothstep(12.0, 96.0, rCenter) / (1.0 + rCenter * 0.002);
-    acc = acc + tangent * vortex * falloff * flowDamp;
-  }
-
-  let dustExpand = select(1.0, 1.48, isOuterDust);
-  let rxBound = max(64.0, w * 0.47 * dustExpand);
-  let ryBound = max(64.0, h * 0.47 * dustExpand);
-  let normEllip = length(vec2<f32>(dCenter.x / rxBound, dCenter.y / ryBound));
-  if (normEllip > 1.0 && springLock < 0.7) {
-    let pullDir = select(vec2<f32>(0.0, 0.0), -dCenter * invR, rCenter > 1.0);
-    let containStr = select(680.0, 220.0, isOuterDust);
-    acc = acc + pullDir * (normEllip - 1.0) * containStr * (1.0 - springLock);
-  }
-
-  // 3. Smooth central repeller void (suppressed during text/image/HTML/figure8 targets unless innerRadius set)
-  let effRepR = activeInnerR;
-  if (effRepR > 1.0 && repellerStrength > 0.1 && springLock < 0.78) {
-    let outerVoid = effRepR * 1.45;
-    if (rCenter < outerVoid) {
-      let push = smoothstep(outerVoid, effRepR * 0.55, rCenter);
-      let fallbackAng = seed01 * TAU;
-      let radialOut = select(vec2<f32>(cos(fallbackAng), sin(fallbackAng)), dCenter * invR, rCenter > 0.5);
-      let voidGate = 1.0 - smoothstep(0.35, 0.76, springLock);
-      acc = acc + radialOut * push * repellerStrength * voidGate;
-    }
-  }
-
-  // 4. Target spring-damper attraction
-  if (springEnvelope > 0.001 && springStrengthScale > 0.001 && tCurr.posWeight.w > 0.5) {
-    var tPos = tCurr.posWeight.xy;
-    if (tPrev.posWeight.w > 0.5) {
-      tPos = mix(tPrev.posWeight.xy, tCurr.posWeight.xy, targetBlend);
-    }
-    let tightBoost = select(select(1.0, 0.28, isOuterDust), 1.0 + 1.6 * smoothstep(0.75, 1.0, springLock), isTightTarget);
-    let k = springStiffness * springEnvelope * springStrengthScale * tightBoost;
-    let dampScale = select(0.28, 1.0, isTightTarget);
-    let c = 2.0 * sqrt(max(0.01, k)) * springDamping * dampScale;
-    acc = acc + (tPos - pos) * k - vel * c * springEnvelope;
-  }
-
-  // 5. One-shot exact-step transition impulse ('shatter' / 'swirl')
-  if (burstKind > 0u && burstImpulse > 0.1) {
-    let db = pos - vec2<f32>(burstCx, burstCy);
-    let rb = length(db);
-    let bRand = hashU32(seedU ^ (idx * 0x9e3779b9u) ^ (stepU * 0x85ebca6bu));
-    let fallbackAng = seed01 * TAU;
-    let radDir = select(vec2<f32>(cos(fallbackAng), sin(fallbackAng)), db / rb, rb > 1.0);
-    if (burstKind == 1u) {
-      vel = vel + (radDir * (0.62 + 0.76 * bRand) + curl * 0.42) * burstImpulse;
-    } else if (burstKind == 2u) {
-      let tanDir = vec2<f32>(-radDir.y, radDir.x);
-      vel = vel + (tanDir * (0.72 + 0.56 * bRand) + radDir * 0.28) * burstImpulse;
-    }
-  }
-
-  // 6. Gravity & micro-turbulence
-  acc.y = acc.y + gravity * (1.0 - 0.86 * springLock);
-  if (turbulence > 0.05) {
-    let jx = hashU32((idx * 0x27d4eb2du) ^ (stepU * 0x9e3779b9u) ^ seedU) * 2.0 - 1.0;
-    let jy = hashU32((idx * 0x165667b1u) ^ (stepU * 0xc2b2ae35u) ^ (seedU + 37u)) * 2.0 - 1.0;
-    acc = acc + vec2<f32>(jx, jy) * turbulence * mix(1.0, 0.25, springLock);
-  }
-
-  // 7. Live pointer force (strictly disabled when pointerActive <= 0.5)
-  if (pointerActive > 0.5 && pointerRadius > 1.0) {
-    let dp = pos - pointerPos;
-    let dist = length(dp);
-    if (dist < pointerRadius) {
-      let fall0 = 1.0 - smoothstep(0.0, pointerRadius, dist);
-      let fall = fall0 * fall0;
-      let radDir = select(vec2<f32>(1.0, 0.0), dp / dist, dist > 0.5);
-      let tanDir = vec2<f32>(-radDir.y, radDir.x);
-      if (pointerMode == 0u) {
-        acc = acc + radDir * pointerStrength * fall;
-      } else if (pointerMode == 1u) {
-        acc = acc - radDir * pointerStrength * fall;
-      } else if (pointerMode == 2u) {
-        acc = acc + (tanDir * 0.92 + radDir * 0.36) * pointerStrength * fall;
-      } else {
-        acc = acc + (pointerVel * 2.6 + tanDir * pointerStrength * 0.65) * fall;
-      }
-    }
-  }
-
-  // 8. Semi-implicit Euler integration & safe clamping
-  vel = (vel + acc * dt) * exp(-drag * dt);
-  var spd = length(vel);
-  let maxSpeed = 2400.0;
-  if (spd > maxSpeed) {
-    vel = vel * (maxSpeed / spd);
-    spd = maxSpeed;
-  }
-  pos = pos + vel * dt;
-
-  // Keep runaway particles gently within generous outer margin
-  let padX = w * 0.32;
-  let padY = h * 0.32;
-  if (pos.x < -padX) { pos.x = -padX; vel.x = abs(vel.x) * 0.4; }
-  else if (pos.x > w + padX) { pos.x = w + padX; vel.x = -abs(vel.x) * 0.4; }
-  if (pos.y < -padY) { pos.y = -padY; vel.y = abs(vel.y) * 0.4; }
-  else if (pos.y > h + padY) { pos.y = h + padY; vel.y = -abs(vel.y) * 0.4; }
-
-  let curlCross = vel.x * curl.y - vel.y * curl.x;
-  rotAngle = rotAngle + (angVel + clamp(curlCross * 0.002, -4.0, 4.0)) * dt;
-
-  let speedSmooth = mix(p.extra.y, spd, 0.14);
-  let lifePhase = p.extra.x + dt;
-
-  // 9. Color update
-  var col = p.color.xyz;
-  var alpha = p.color.w;
-  if (colorMode == 1u) {
-    if (tCurr.posWeight.w > 0.5) {
-      let mixRate = clamp(dt * 7.5 + springEnvelope * 0.22, 0.04, 1.0);
-      col = mix(col, tCurr.rgba.xyz, mixRate);
-      alpha = mix(alpha, tCurr.rgba.w, mixRate);
-    } else {
-      let targetPal = select(samplePalette(clamp(speedSmooth / 480.0 * 0.6 + seed01 * 0.4, 0.0, 1.0)), sampleShardPalette(fract(seed01 * 1.73)), isShard);
-      col = mix(col, targetPal, dt * 3.0);
-    }
-  } else if (colorMode == 2u) {
-    let tVel = clamp(speedSmooth / 520.0, 0.0, 1.0);
-    let baseC = samplePalette(tVel);
-    let hotC = mix(baseC, vec3<f32>(1.0, 0.98, 0.93), smoothstep(0.62, 1.0, tVel) * 0.55);
-    col = mix(col, hotC, dt * 8.0);
-    alpha = 1.0;
-  } else {
-    let targetC = select(
-      samplePalette(clamp(speedSmooth / 460.0 * 0.62 + seed01 * 0.38, 0.0, 1.0)),
-      sampleShardPalette(fract(seed01 * 1.73 + lifePhase * 0.05)),
-      isShard
-    );
-    col = mix(col, targetC, clamp(dt * 6.5, 0.02, 1.0));
-    alpha = 1.0;
-  }
-
-  p.posVel = vec4<f32>(pos, vel);
-  p.color = vec4<f32>(col, alpha);
-  p.kin.y = rotAngle;
-  p.extra.x = lifePhase;
-  p.extra.y = speedSmooth;
-  particles[idx] = p;
-}
-`
-);
-var RENDER_WGSL = (
-  /* wgsl */
-  `
-struct Particle {
-  posVel: vec4<f32>,
-  color:  vec4<f32>,
-  kin:    vec4<f32>,
-  extra:  vec4<f32>,
-};
-
-struct RenderUniforms {
-  r: array<vec4<f32>, 6>,
-  // r[0]: sceneW, sceneH, srcW, srcH
-  // r[1]: camX, camY, camZoom, camRotRad
-  // r[2]: layerX, layerY, layerScaleX, layerScaleY
-  // r[3]: layerRotRad, layerOpacity, isFixed, blendMode (0 additive, 1 alpha)
-  // r[4]: size, shardSize, stretch, shardStroke
-  // r[5]: microGain, shardGain, count, reserved
-};
-
-@group(0) @binding(0) var<uniform> ru: RenderUniforms;
-@group(0) @binding(1) var<storage, read> particles: array<Particle>;
-
-struct VsOut {
-  @builtin(position) pos: vec4<f32>,
-  @location(0) localUv: vec2<f32>,
-  @location(1) color: vec4<f32>,
-  @location(2) shapeInfo: vec4<f32>, // x = shapeId, y = aspect, z = strokeHalf, w = aaWidth
-};
-
-@vertex
-fn vs_particle(
-  @builtin(vertex_index) vid: u32,
-  @builtin(instance_index) iid: u32
-) -> VsOut {
-  var corners = array<vec2<f32>, 6>(
-    vec2<f32>(-1.0, -1.0),
-    vec2<f32>( 1.0, -1.0),
-    vec2<f32>(-1.0,  1.0),
-    vec2<f32>(-1.0,  1.0),
-    vec2<f32>( 1.0, -1.0),
-    vec2<f32>( 1.0,  1.0)
-  );
-  let corner = corners[vid];
-  let p = particles[iid];
-
-  let sceneW = ru.r[0].x;
-  let sceneH = ru.r[0].y;
-  let srcW = ru.r[0].z;
-  let srcH = ru.r[0].w;
-
-  let camX = ru.r[1].x;
-  let camY = ru.r[1].y;
-  let camZoom = ru.r[1].z;
-  let camRot = ru.r[1].w;
-
-  let layerX = ru.r[2].x;
-  let layerY = ru.r[2].y;
-  let layerSx = ru.r[2].z;
-  let layerSy = ru.r[2].w;
-
-  let layerRot = ru.r[3].x;
-  let layerOpacity = ru.r[3].y;
-  let isFixed = ru.r[3].z > 0.5;
-  let isAlphaBlend = ru.r[3].w > 0.5;
-
-  let baseSize = ru.r[4].x;
-  let shardSize = ru.r[4].y;
-  let stretch = ru.r[4].z;
-  let shardStroke = ru.r[4].w;
-
-  let microGain = ru.r[5].x;
-  let shardGain = ru.r[5].y;
-  let tightLock = ru.r[5].w;
-
-  let isShard = p.kin.w >= 15.5;
-  let shapeId = round(p.kin.w - select(0.0, 16.0, isShard));
-  let sizeJitter = max(0.35, p.extra.w);
-  let effShardSize = mix(shardSize, max(baseSize * 1.75, shardSize * 0.36), tightLock);
-  let radius = select(baseSize, effShardSize, isShard) * sizeJitter;
-
-  // Compute local oriented quad offset in layer px
-  let vel = p.posVel.zw;
-  let spd = length(vel);
-  let rotAngle = p.kin.y;
-
-  var axisX = vec2<f32>(cos(rotAngle), sin(rotAngle));
-  var halfLen = radius;
-  var halfWid = radius;
-  var aspect = 1.0;
-
-  if (shapeId < 0.5) {
-    // Velocity-aligned capsule streak ('spark')
-    if (spd > 6.0) {
-      axisX = vel / spd;
-    }
-    halfLen = radius * clamp(1.0 + spd * stretch * 0.0045, 1.0, 9.0);
-    halfWid = radius * 0.82;
-    aspect = halfLen / max(halfWid, 0.001);
-  }
-
-  let axisY = vec2<f32>(-axisX.y, axisX.x);
-  let localPos = p.posVel.xy + axisX * (corner.x * halfLen) + axisY * (corner.y * halfWid);
-
-  // Layer transform: scale -> rotate -> translate
-  let lsx = localPos.x * layerSx;
-  let lsy = localPos.y * layerSy;
-  let cl = cos(layerRot);
-  let sl = sin(layerRot);
-  let worldPos = vec2<f32>(layerX + lsx * cl - lsy * sl, layerY + lsx * sl + lsy * cl);
-
-  // Camera transform (matches renderer2d.ts exact order) unless layer.fixed === true
-  var screenPos = worldPos;
-  var effZoom = 1.0;
-  if (!isFixed) {
-    let d = worldPos - vec2<f32>(camX, camY);
-    let cc = cos(camRot);
-    let sc = sin(camRot);
-    let rotD = vec2<f32>(d.x * cc - d.y * sc, d.x * sc + d.y * cc);
-    screenPos = vec2<f32>(sceneW * 0.5, sceneH * 0.5) + rotD * camZoom;
-    effZoom = camZoom;
-  }
-
-  let ndcX = (screenPos.x / max(sceneW, 1.0)) * 2.0 - 1.0;
-  let ndcY = 1.0 - (screenPos.y / max(sceneH, 1.0)) * 2.0;
-
-  // Screen-space AA half-width in normalized [-1..1] local quad units (uniform-safe, no fwidth!)
-  let pxScale = (srcW / max(sceneW, 1.0) + srcH / max(sceneH, 1.0)) * 0.5;
-  let quadPx = max(1.0, halfWid * max(abs(layerSx), abs(layerSy)) * effZoom * pxScale);
-  let aaWidth = clamp(1.35 / quadPx, 0.015, 0.45);
-
-  // Tame additive energy during high-velocity burst overlap so shatter waves keep rich color gradients
-  let velAtten = select(1.0 / (1.0 + spd * 0.00055), 1.0, isShard || isAlphaBlend);
-  let gain = select(
-    select(microGain * velAtten, shardGain, isShard),
-    1.0,
-    isAlphaBlend
-  );
-
-  let useLinearAlpha = ru.r[3].w > 1.5;
-  var outRgb = p.color.xyz;
-  if (useLinearAlpha) {
-    let clamped = clamp(outRgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    let lo = clamped / 12.92;
-    let hi = pow((clamped + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
-    let emissiveGain = max(1.0, ru.r[5].z);
-    outRgb = select(lo, hi, clamped > vec3<f32>(0.04045)) * emissiveGain;
-  }
-
-  var out: VsOut;
-  out.pos = vec4<f32>(ndcX, ndcY, 0.0, 1.0);
-  out.localUv = corner;
-  out.color = vec4<f32>(outRgb, p.color.w * layerOpacity * gain);
-  out.shapeInfo = vec4<f32>(shapeId, aspect, shardStroke * 0.5, aaWidth);
-  return out;
-}
-
-fn sdEquilateralTriangle(pIn: vec2<f32>, r: f32) -> f32 {
-  let k = 1.7320508;
-  var p = pIn;
-  p.x = abs(p.x) - r;
-  p.y = p.y + r / k;
-  if (p.x + k * p.y > 0.0) {
-    p = vec2<f32>(p.x - k * p.y, -k * p.x - p.y) * 0.5;
-  }
-  p.x = p.x - clamp(p.x, -2.0 * r, 0.0);
-  return -length(p) * sign(p.y);
-}
-
-fn evalShapeAlpha(uv: vec2<f32>, shapeId: u32, aspect: f32, strokeHalf: f32, aa: f32) -> f32 {
-  if (shapeId == 0u) {
-    // Oriented luminous capsule ('spark')
-    let pa = vec2<f32>(uv.x * aspect, uv.y);
-    let h = max(0.0, aspect - 1.0);
-    let d = length(vec2<f32>(max(0.0, abs(pa.x) - h), pa.y));
-    let core = 1.0 - smoothstep(max(0.0, 0.42 - aa), 0.92 + aa * 0.5, d);
-    let halo = exp(-d * d * 2.8) * 0.48 * (1.0 - smoothstep(0.75, 1.05, d));
-    return clamp(core + halo, 0.0, 1.0);
-  }
-  if (shapeId == 1u) {
-    // Crisp AA disc ('dot')
-    let d = length(uv);
-    return 1.0 - smoothstep(max(0.0, 0.86 - aa), 0.86 + aa, d);
-  }
-  if (shapeId == 2u) {
-    // Soft Gaussian glow ('soft')
-    let r2 = dot(uv, uv);
-    let r = sqrt(r2);
-    return exp(-3.2 * r2) * (1.0 - smoothstep(0.76, 1.0, r));
-  }
-  if (shapeId == 3u) {
-    // Hollow equilateral triangle ('tri')
-    let sd = sdEquilateralTriangle(uv * vec2<f32>(1.0, -1.0) + vec2<f32>(0.0, 0.1), 0.72);
-    let d = abs(sd) - strokeHalf;
-    return 1.0 - smoothstep(-aa, aa, d);
-  }
-  if (shapeId == 4u) {
-    // Hollow square ('square')
-    let q = abs(uv) - vec2<f32>(0.64, 0.64);
-    let sd = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0);
-    let d = abs(sd) - strokeHalf;
-    return 1.0 - smoothstep(-aa, aa, d);
-  }
-  if (shapeId == 5u) {
-    // Hollow diamond ('diamond')
-    let sd = (abs(uv.x) + abs(uv.y)) * 0.70710678 - 0.54;
-    let d = abs(sd) - strokeHalf;
-    return 1.0 - smoothstep(-aa, aa, d);
-  }
-  if (shapeId == 6u) {
-    // Hollow ring ('ring')
-    let sd = length(uv) - 0.68;
-    let d = abs(sd) - strokeHalf;
-    return 1.0 - smoothstep(-aa, aa, d);
-  }
-  // Crisp wireframe cross ('cross')
-  let p = abs(uv);
-  let q1 = p - vec2<f32>(0.74, strokeHalf);
-  let q2 = p - vec2<f32>(strokeHalf, 0.74);
-  let b1 = length(max(q1, vec2<f32>(0.0))) + min(max(q1.x, q1.y), 0.0);
-  let b2 = length(max(q2, vec2<f32>(0.0))) + min(max(q2.x, q2.y), 0.0);
-  let sd = min(b1, b2);
-  return 1.0 - smoothstep(-aa, aa, sd);
-}
-
-@fragment
-fn fs_particle_additive(inp: VsOut) -> @location(0) vec4<f32> {
-  let shapeId = u32(round(inp.shapeInfo.x));
-  let a = evalShapeAlpha(inp.localUv, shapeId, inp.shapeInfo.y, inp.shapeInfo.z, inp.shapeInfo.w);
-  if (a <= 0.002) { discard; }
-  let energy = a * inp.color.w;
-  return vec4<f32>(inp.color.xyz * energy, energy);
-}
-
-@fragment
-fn fs_particle_alpha(inp: VsOut) -> @location(0) vec4<f32> {
-  let shapeId = u32(round(inp.shapeInfo.x));
-  let a = evalShapeAlpha(inp.localUv, shapeId, inp.shapeInfo.y, inp.shapeInfo.z, inp.shapeInfo.w);
-  if (a <= 0.002) { discard; }
-  let alpha = clamp(a * inp.color.w, 0.0, 1.0);
-  return vec4<f32>(inp.color.xyz * alpha, alpha);
-}
-`
-);
-var HDR_COMPOSITE_WGSL = (
-  /* wgsl */
-  `
-struct CompositeUniforms {
-  // x = exposure, y = isHdrLinear (0 or 1), z = emissiveBoost (0..8), w = reserved
-  params: vec4<f32>,
-};
-
-@group(0) @binding(0) var samp: sampler;
-@group(0) @binding(1) var hdrTex: texture_2d<f32>;
-@group(0) @binding(2) var<uniform> cu: CompositeUniforms;
-
-struct VsOut {
-  @builtin(position) pos: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-};
-
-@vertex
-fn vs_full(@builtin(vertex_index) idx: u32) -> VsOut {
-  var positions = array<vec2<f32>, 3>(
-    vec2<f32>(-1.0, -1.0),
-    vec2<f32>( 3.0, -1.0),
-    vec2<f32>(-1.0,  3.0)
-  );
-  let p = positions[idx];
-  var out: VsOut;
-  out.pos = vec4<f32>(p, 0.0, 1.0);
-  out.uv = vec2<f32>((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
-  return out;
-}
-
-fn srgbToLinearC(c: vec3<f32>) -> vec3<f32> {
-  let clamped = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-  let lo = clamped / 12.92;
-  let hi = pow((clamped + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
-  return select(lo, hi, clamped > vec3<f32>(0.04045));
-}
-
-@fragment
-fn fs_tonemap(inp: VsOut) -> @location(0) vec4<f32> {
-  let hdr = max(textureSampleLevel(hdrTex, samp, inp.uv, 0.0).rgb, vec3<f32>(0.0));
-  let effExp = max(0.05, cu.params.x) * 0.74;
-  let lum = max(hdr.r, max(hdr.g, hdr.b));
-  let mappedLum = 1.0 - exp(-lum * effExp);
-  let huePreserved = hdr * (mappedLum / max(lum, 1e-4));
-  // Subtle incandescent hot-core lift only in extreme overlap hotspots (preserves rich hue gradients during bursts)
-  let hotCore = smoothstep(3.2, 9.5, lum * effExp) * 0.30;
-  let mapped = clamp(mix(huePreserved, vec3<f32>(1.0, 0.99, 0.96), hotCore * mappedLum), vec3<f32>(0.0), vec3<f32>(1.0));
-  if (cu.params.y > 0.5) {
-    // Convert perceptual tone-shaped particle field to linear HDR + allow hotspots & emissive to exceed 1.0 for Kawase bloom
-    let emissive = max(0.0, cu.params.z);
-    let hdrTail = smoothstep(1.2, 5.0, lum * effExp) * 0.65;
-    let lin = srgbToLinearC(mapped) * (1.0 + emissive + hdrTail);
-    return vec4<f32>(lin, 1.0);
-  }
-  return vec4<f32>(mapped, 1.0);
-}
-`
-);
-var sharedPipelinesByDevice = /* @__PURE__ */ new WeakMap();
-function getOrCreatePipelines(device) {
-  const existing = sharedPipelinesByDevice.get(device);
-  if (existing)
-    return existing;
-  const computeBindGroupLayout = device.createBindGroupLayout({
-    entries: [
-      {
-        binding: 0,
-        visibility: STAGE_COMPUTE,
-        buffer: {
-          type: "uniform",
-          hasDynamicOffset: true,
-          minBindingSize: STEP_UNIFORM_FLOATS * 4
-        }
-      },
-      { binding: 1, visibility: STAGE_COMPUTE, buffer: { type: "storage" } },
-      { binding: 2, visibility: STAGE_COMPUTE, buffer: { type: "read-only-storage" } },
-      { binding: 3, visibility: STAGE_COMPUTE, buffer: { type: "read-only-storage" } }
-    ]
-  });
-  const computePipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [computeBindGroupLayout]
-  });
-  const computeModule = device.createShaderModule({ code: COMPUTE_WGSL });
-  const initPipeline = device.createComputePipeline({
-    layout: computePipelineLayout,
-    compute: { module: computeModule, entryPoint: "init_particles" }
-  });
-  const stepPipeline = device.createComputePipeline({
-    layout: computePipelineLayout,
-    compute: { module: computeModule, entryPoint: "step_particles" }
-  });
-  const renderBindGroupLayout = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: STAGE_VERTEX, buffer: { type: "uniform", minBindingSize: 96 } },
-      { binding: 1, visibility: STAGE_VERTEX, buffer: { type: "read-only-storage" } }
-    ]
-  });
-  const renderPipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [renderBindGroupLayout]
-  });
-  const renderModule = device.createShaderModule({ code: RENDER_WGSL });
-  const renderAdditivePipeline = device.createRenderPipeline({
-    layout: renderPipelineLayout,
-    vertex: { module: renderModule, entryPoint: "vs_particle" },
-    fragment: {
-      module: renderModule,
-      entryPoint: "fs_particle_additive",
-      targets: [
-        {
-          format: "rgba16float",
-          blend: {
-            color: { srcFactor: "one", dstFactor: "one", operation: "add" },
-            alpha: { srcFactor: "one", dstFactor: "one", operation: "add" }
-          }
-        }
-      ]
-    },
-    primitive: { topology: "triangle-list" }
-  });
-  const renderAlphaPipeline = device.createRenderPipeline({
-    layout: renderPipelineLayout,
-    vertex: { module: renderModule, entryPoint: "vs_particle" },
-    fragment: {
-      module: renderModule,
-      entryPoint: "fs_particle_alpha",
-      targets: [
-        {
-          format: "rgba8unorm",
-          blend: {
-            color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
-            alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
-          }
-        }
-      ]
-    },
-    primitive: { topology: "triangle-list" }
-  });
-  const renderAlphaHdrPipeline = device.createRenderPipeline({
-    layout: renderPipelineLayout,
-    vertex: { module: renderModule, entryPoint: "vs_particle" },
-    fragment: {
-      module: renderModule,
-      entryPoint: "fs_particle_alpha",
-      targets: [
-        {
-          format: "rgba16float",
-          blend: {
-            color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
-            alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
-          }
-        }
-      ]
-    },
-    primitive: { topology: "triangle-list" }
-  });
-  const compositeModule = device.createShaderModule({ code: HDR_COMPOSITE_WGSL });
-  const compositePipeline = device.createRenderPipeline({
-    layout: "auto",
-    vertex: { module: compositeModule, entryPoint: "vs_full" },
-    fragment: {
-      module: compositeModule,
-      entryPoint: "fs_tonemap",
-      targets: [
-        {
-          format: "rgba8unorm",
-          blend: {
-            color: { srcFactor: "one", dstFactor: "one-minus-src", operation: "add" },
-            alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
-          }
-        }
-      ]
-    },
-    primitive: { topology: "triangle-list" }
-  });
-  const compositeHdrSdrPipeline = device.createRenderPipeline({
-    layout: "auto",
-    vertex: { module: compositeModule, entryPoint: "vs_full" },
-    fragment: {
-      module: compositeModule,
-      entryPoint: "fs_tonemap",
-      targets: [
-        {
-          format: "rgba16float",
-          blend: {
-            color: { srcFactor: "one", dstFactor: "one-minus-src", operation: "add" },
-            alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
-          }
-        }
-      ]
-    },
-    primitive: { topology: "triangle-list" }
-  });
-  const compositeHdrPipeline = device.createRenderPipeline({
-    layout: "auto",
-    vertex: { module: compositeModule, entryPoint: "vs_full" },
-    fragment: {
-      module: compositeModule,
-      entryPoint: "fs_tonemap",
-      targets: [
-        {
-          format: "rgba16float",
-          blend: {
-            color: { srcFactor: "one", dstFactor: "one", operation: "add" },
-            alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" }
-          }
-        }
-      ]
-    },
-    primitive: { topology: "triangle-list" }
-  });
-  const sampler = device.createSampler({
-    magFilter: "linear",
-    minFilter: "linear",
-    addressModeU: "clamp-to-edge",
-    addressModeV: "clamp-to-edge"
-  });
-  const bundle = {
-    device,
-    computeBindGroupLayout,
-    renderBindGroupLayout,
-    initPipeline,
-    stepPipeline,
-    renderAdditivePipeline,
-    renderAlphaPipeline,
-    renderAlphaHdrPipeline,
-    compositePipeline,
-    compositeHdrSdrPipeline,
-    compositeHdrPipeline,
-    sampler
-  };
-  sharedPipelinesByDevice.set(device, bundle);
-  return bundle;
-}
-function buildConfigSignature(config, layerFrom) {
-  return fnv1aHash(JSON.stringify({
-    from: layerFrom,
-    w: config.width,
-    h: config.height,
-    count: config.count,
-    shape: config.shape,
-    sr: config.shardRatio,
-    ss: config.shardShapes,
-    curl: config.curlStrength,
-    cs: config.curlScale,
-    v: config.vortex,
-    rr: config.repellerRadius,
-    rs: config.repellerStrength,
-    g: config.gravity,
-    d: config.drag,
-    sk: config.springStiffness,
-    sd: config.springDamping,
-    tb: config.turbulence,
-    bi: config.burstImpulse,
-    seed: config.seed,
-    cm: config.colorMode,
-    pal: config.palette,
-    spal: config.shardPalette,
-    targets: config.targets.map((t) => ({
-      at: t.at,
-      kind: t.kind,
-      tr: t.transition,
-      td: t.transitionDuration,
-      hold: t.hold,
-      ox: t.offsetX,
-      oy: t.offsetY,
-      w: t.width,
-      h: t.height,
-      r: t.radius,
-      ir: t.innerRadius,
-      ls: t.lobeSpread,
-      txt: t.text,
-      fs: t.fontSize,
-      fw: t.fontWeight,
-      ff: t.fontFamily,
-      aid: t.assetId,
-      fit: t.fit,
-      htmlLen: t.html?.length ?? 0,
-      cssLen: t.css?.length ?? 0,
-      cm: t.colorMode,
-      pal: t.palette,
-      bi: t.burstImpulse
-    }))
-  }));
-}
-function writePaletteColors(dst, offset, palette, shardPalette, targetCx, targetCy) {
-  const palLen = Math.min(5, Math.max(1, palette.length));
-  const c0 = parseHexRgb01(palette[0] ?? "#FFFFFF");
-  const c1 = parseHexRgb01(palette[Math.min(1, palLen - 1)] ?? palette[0] ?? "#FFFFFF");
-  const c2 = parseHexRgb01(palette[Math.min(2, palLen - 1)] ?? palette[0] ?? "#FFFFFF");
-  const c3 = parseHexRgb01(palette[Math.min(3, palLen - 1)] ?? palette[0] ?? "#FFFFFF");
-  const c4 = parseHexRgb01(palette[Math.min(4, palLen - 1)] ?? palette[0] ?? "#FFFFFF");
-  const sLen = Math.min(4, Math.max(1, shardPalette.length));
-  const s0 = parseHexRgb01(shardPalette[0] ?? "#38BDF8");
-  const s1 = parseHexRgb01(shardPalette[Math.min(1, sLen - 1)] ?? shardPalette[0] ?? "#38BDF8");
-  const s2 = parseHexRgb01(shardPalette[Math.min(2, sLen - 1)] ?? shardPalette[0] ?? "#38BDF8");
-  const s3 = parseHexRgb01(shardPalette[Math.min(3, sLen - 1)] ?? shardPalette[0] ?? "#38BDF8");
-  dst[offset + 40] = c0[0];
-  dst[offset + 41] = c0[1];
-  dst[offset + 42] = c0[2];
-  dst[offset + 43] = palLen;
-  dst[offset + 44] = c1[0];
-  dst[offset + 45] = c1[1];
-  dst[offset + 46] = c1[2];
-  dst[offset + 47] = sLen;
-  dst[offset + 48] = c2[0];
-  dst[offset + 49] = c2[1];
-  dst[offset + 50] = c2[2];
-  dst[offset + 51] = targetCx;
-  dst[offset + 52] = c3[0];
-  dst[offset + 53] = c3[1];
-  dst[offset + 54] = c3[2];
-  dst[offset + 55] = targetCy;
-  dst[offset + 56] = s0[0];
-  dst[offset + 57] = s0[1];
-  dst[offset + 58] = s0[2];
-  dst[offset + 59] = 0;
-  dst[offset + 60] = s1[0];
-  dst[offset + 61] = s1[1];
-  dst[offset + 62] = s1[2];
-  dst[offset + 63] = 0;
-  dst[offset + 64] = s2[0];
-  dst[offset + 65] = s2[1];
-  dst[offset + 66] = s2[2];
-  dst[offset + 67] = 0;
-  dst[offset + 68] = s3[0];
-  dst[offset + 69] = s3[1];
-  dst[offset + 70] = s3[2];
-  dst[offset + 71] = 0;
-  dst[offset + 72] = c4[0];
-  dst[offset + 73] = c4[1];
-  dst[offset + 74] = c4[2];
-  dst[offset + 75] = 0;
-}
-var GpuParticlesEngine = class _GpuParticlesEngine {
-  device;
-  pipelines;
-  layers = /* @__PURE__ */ new Map();
-  hdrTexture = null;
-  hdrView = null;
-  hdrW = 0;
-  hdrH = 0;
-  compositeBindGroups = /* @__PURE__ */ new Map();
-  constructor(device) {
-    this.device = device;
-    this.pipelines = getOrCreatePipelines(device);
-  }
-  static async create() {
-    const device = await getSharedWebGPUDevice();
-    if (!device)
-      return null;
-    return new _GpuParticlesEngine(device);
-  }
-  ensureHdrTexture(w, h) {
-    if (!this.hdrTexture || this.hdrW !== w || this.hdrH !== h) {
-      try {
-        this.hdrTexture?.destroy();
-      } catch {
-      }
-      this.hdrTexture = this.device.createTexture({
-        size: [w, h, 1],
-        format: "rgba16float",
-        usage: TEX_RENDER_ATTACHMENT2 | TEX_TEXTURE_BINDING2
-      });
-      this.hdrView = this.hdrTexture.createView();
-      this.hdrW = w;
-      this.hdrH = h;
-      this.compositeBindGroups.clear();
-    }
-    return this.hdrView;
-  }
-  getCompositeBindGroup(state, pipe, pipeKey) {
-    const key = `${state.layerId}:${this.hdrW}x${this.hdrH}:${pipeKey}`;
-    let bg = this.compositeBindGroups.get(key);
-    if (!bg) {
-      bg = this.device.createBindGroup({
-        layout: pipe.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: this.pipelines.sampler },
-          { binding: 1, resource: this.hdrView },
-          { binding: 2, resource: { buffer: state.compositeUniformBuffer } }
-        ]
-      });
-      this.compositeBindGroups.set(key, bg);
-    }
-    return bg;
-  }
-  disposeLayerState(state) {
-    try {
-      state.particleBuffer?.destroy();
-      state.stepUniformRingBuffer?.destroy();
-      state.renderUniformBuffer?.destroy();
-      state.compositeUniformBuffer?.destroy();
-      for (const snap of state.snapshots) {
-        snap.buffer?.destroy();
-      }
-      for (const tb of state.targetBuffers.values()) {
-        tb.buffer?.destroy();
-      }
-    } catch {
-    }
-    state.snapshots.length = 0;
-    state.targetBuffers.clear();
-    state.stepBindGroups.clear();
-  }
-  getOrCreateLayerState(layerId, config, layerFrom) {
-    const sig = buildConfigSignature(config, layerFrom);
-    const existing = this.layers.get(layerId);
-    if (existing && existing.configSignature === sig) {
-      return existing;
-    }
-    if (existing) {
-      this.disposeLayerState(existing);
-      this.layers.delete(layerId);
-    }
-    const count = config.count;
-    const particleBuffer = this.device.createBuffer({
-      size: count * PARTICLE_BYTES,
-      usage: BUF_STORAGE2 | BUF_COPY_SRC | BUF_COPY_DST2
-    });
-    const stepUniformRingBuffer = this.device.createBuffer({
-      size: MAX_STEPS_PER_BATCH * STEP_UNIFORM_STRIDE_BYTES,
-      usage: BUF_UNIFORM2 | BUF_COPY_DST2
-    });
-    const renderUniformBuffer = this.device.createBuffer({
-      size: 6 * 16,
-      // 6 x vec4<f32> = 96 bytes
-      usage: BUF_UNIFORM2 | BUF_COPY_DST2
-    });
-    const compositeUniformBuffer = this.device.createBuffer({
-      size: 16,
-      usage: BUF_UNIFORM2 | BUF_COPY_DST2
-    });
-    const renderBindGroup = this.device.createBindGroup({
-      layout: this.pipelines.renderBindGroupLayout,
-      entries: [
-        { binding: 0, resource: { buffer: renderUniformBuffer } },
-        { binding: 1, resource: { buffer: particleBuffer } }
-      ]
-    });
-    const state = {
-      layerId,
-      configSignature: sig,
-      count,
-      particleBuffer,
-      stepUniformRingBuffer,
-      stepStaging: new Float32Array(MAX_STEPS_PER_BATCH * STEP_UNIFORM_STRIDE_FLOATS),
-      renderUniformBuffer,
-      renderBindGroup,
-      compositeUniformBuffer,
-      snapshots: [],
-      snapshotUseCounter: 0,
-      targetBuffers: /* @__PURE__ */ new Map(),
-      stepBindGroups: /* @__PURE__ */ new Map(),
-      currentStep: -1,
-      initialized: false,
-      hadLivePointerPerturbation: false
-    };
-    this.layers.set(layerId, state);
-    return state;
-  }
-  getTargetGpuBuffer(state, config, targetIdx, assets) {
-    const target = targetIdx >= 0 && targetIdx < config.targets.length ? config.targets[targetIdx] : null;
-    const sampled = sampleGpuParticleTarget(state.layerId, target, config, assets, state.count);
-    const cached = state.targetBuffers.get(sampled.key);
-    if (cached)
-      return cached;
-    if (state.targetBuffers.size >= 10) {
-      const oldestKey = state.targetBuffers.keys().next().value;
-      if (oldestKey !== void 0) {
-        const old = state.targetBuffers.get(oldestKey);
-        try {
-          old?.buffer?.destroy();
-        } catch {
-        }
-        state.targetBuffers.delete(oldestKey);
-        state.stepBindGroups.clear();
-      }
-    }
-    const buf = this.device.createBuffer({
-      size: sampled.data.byteLength,
-      usage: BUF_STORAGE2 | BUF_COPY_DST2
-    });
-    this.device.queue.writeBuffer(buf, 0, sampled.data);
-    const entry = { key: sampled.key, buffer: buf, count: sampled.count };
-    state.targetBuffers.set(sampled.key, entry);
-    return entry;
-  }
-  getStepBindGroup(state, prevTargetBuf, currTargetBuf) {
-    const key = `${prevTargetBuf.key}|${currTargetBuf.key}`;
-    let bg = state.stepBindGroups.get(key);
-    if (!bg) {
-      bg = this.device.createBindGroup({
-        layout: this.pipelines.computeBindGroupLayout,
-        entries: [
-          {
-            binding: 0,
-            resource: {
-              buffer: state.stepUniformRingBuffer,
-              offset: 0,
-              size: STEP_UNIFORM_FLOATS * 4
-            }
-          },
-          { binding: 1, resource: { buffer: state.particleBuffer } },
-          { binding: 2, resource: { buffer: prevTargetBuf.buffer } },
-          { binding: 3, resource: { buffer: currTargetBuf.buffer } }
-        ]
-      });
-      state.stepBindGroups.set(key, bg);
-    }
-    return bg;
-  }
-  captureSnapshot(encoder, state, step) {
-    const maxSnapshots = state.count > 15e4 ? 6 : 12;
-    const byteSize = state.count * PARTICLE_BYTES;
-    const existing = state.snapshots.find((s) => s.step === step);
-    if (existing) {
-      existing.lastUsed = ++state.snapshotUseCounter;
-      encoder.copyBufferToBuffer(state.particleBuffer, 0, existing.buffer, 0, byteSize);
-      return;
-    }
-    let buf;
-    if (state.snapshots.length >= maxSnapshots) {
-      let victimIdx = 0;
-      let minUse = Number.POSITIVE_INFINITY;
-      for (let i = 0; i < state.snapshots.length; i++) {
-        if (state.snapshots[i].lastUsed < minUse) {
-          minUse = state.snapshots[i].lastUsed;
-          victimIdx = i;
-        }
-      }
-      buf = state.snapshots[victimIdx].buffer;
-      state.snapshots.splice(victimIdx, 1);
-    } else {
-      buf = this.device.createBuffer({
-        size: byteSize,
-        usage: BUF_COPY_SRC | BUF_COPY_DST2
-      });
-    }
-    encoder.copyBufferToBuffer(state.particleBuffer, 0, buf, 0, byteSize);
-    state.snapshots.push({ step, buffer: buf, lastUsed: ++state.snapshotUseCounter });
-  }
-  fillStepUniforms(dst, slotIndex, config, layerFrom, step, pointerLocal) {
-    const off = slotIndex * STEP_UNIFORM_STRIDE_FLOATS;
-    const evalT = evaluateGpuParticleTargetsAtStep(config, layerFrom, step);
-    const simTime = step * GPU_PARTICLE_FIXED_DT;
-    dst[off + 0] = config.count;
-    dst[off + 1] = config.seed;
-    dst[off + 2] = GPU_PARTICLE_FIXED_DT;
-    dst[off + 3] = simTime;
-    dst[off + 4] = step;
-    dst[off + 5] = config.width;
-    dst[off + 6] = config.height;
-    dst[off + 7] = config.curlStrength;
-    dst[off + 8] = config.curlScale;
-    dst[off + 9] = config.vortex;
-    dst[off + 10] = config.repellerRadius;
-    dst[off + 11] = config.repellerStrength;
-    dst[off + 12] = config.gravity;
-    dst[off + 13] = config.drag;
-    dst[off + 14] = config.springStiffness;
-    dst[off + 15] = config.springDamping;
-    dst[off + 16] = config.turbulence;
-    dst[off + 17] = evalT.targetBlend;
-    dst[off + 18] = evalT.springEnvelope;
-    dst[off + 19] = evalT.springStrengthScale;
-    dst[off + 20] = evalT.burstKind;
-    dst[off + 21] = evalT.burstImpulse;
-    dst[off + 22] = evalT.burstCx;
-    dst[off + 23] = evalT.burstCy;
-    const shardPool = config.shardShapes;
-    const poolCount = Math.min(4, Math.max(1, shardPool.length));
-    dst[off + 24] = GPU_PARTICLE_COLOR_MODE_INDEX[evalT.colorMode] ?? 0;
-    dst[off + 25] = config.shardRatio;
-    dst[off + 26] = GPU_PARTICLE_SHAPE_INDEX[config.shape] ?? 0;
-    dst[off + 27] = poolCount;
-    dst[off + 28] = GPU_PARTICLE_SHAPE_INDEX[shardPool[0] ?? "tri"] ?? 3;
-    dst[off + 29] = GPU_PARTICLE_SHAPE_INDEX[shardPool[1 % poolCount] ?? "square"] ?? 4;
-    dst[off + 30] = GPU_PARTICLE_SHAPE_INDEX[shardPool[2 % poolCount] ?? "diamond"] ?? 5;
-    dst[off + 31] = GPU_PARTICLE_SHAPE_INDEX[shardPool[3 % poolCount] ?? "ring"] ?? 6;
-    if (pointerLocal && pointerLocal.active) {
-      dst[off + 32] = pointerLocal.x;
-      dst[off + 33] = pointerLocal.y;
-      dst[off + 34] = pointerLocal.vx;
-      dst[off + 35] = pointerLocal.vy;
-      dst[off + 36] = 1;
-      dst[off + 37] = GPU_PARTICLE_POINTER_MODE_INDEX[config.interactive.mode] ?? 2;
-      dst[off + 38] = config.interactive.radius;
-      dst[off + 39] = pointerLocal.strength;
-    } else {
-      dst[off + 32] = 0;
-      dst[off + 33] = 0;
-      dst[off + 34] = 0;
-      dst[off + 35] = 0;
-      dst[off + 36] = 0;
-      dst[off + 37] = 0;
-      dst[off + 38] = 0;
-      dst[off + 39] = 0;
-    }
-    writePaletteColors(dst, off, evalT.palette, evalT.shardPalette, evalT.targetCx, evalT.targetCy);
-    const currKind = evalT.currTarget?.kind ?? "field";
-    const initNearTarget = step === 0 && evalT.currTarget !== null && (currKind === "vortex" || currKind === "ring" || currKind === "figure8");
-    dst[off + 76] = evalT.activeInnerRadius;
-    dst[off + 77] = evalT.activeOuterRadius;
-    dst[off + 78] = GPU_PARTICLE_TARGET_KIND_INDEX[currKind] ?? 0;
-    dst[off + 79] = initNearTarget ? 1 : 0;
-    return { prevIdx: evalT.prevIdx, activeIdx: evalT.activeIdx };
-  }
-  /**
-   * Advances simulation to `tSec` (using deterministic fixed 120 Hz steps and 1 s GPU snapshots)
-   * and encodes the instanced SDF render (+ HDR soft-shoulder composite for additive) directly
-   * onto `srcTextureView` inside `frameEncoder` with zero CPU readback.
-   */
-  encodeLayer(frameEncoder, args) {
-    const { scene, layer, tSec, cam, srcTextureView, srcW, srcH, assets, pointer, deterministic } = args;
-    const layerFrom = layer.from ?? 0;
-    const layerTo = layer.to ?? Number.POSITIVE_INFINITY;
-    if (tSec < layerFrom || tSec > layerTo)
-      return;
-    const opacity = clamp(evalAnimatable(layer.opacity, tSec, 1), 0, 1);
-    if (opacity <= 2e-3)
-      return;
-    const config = resolveGpuParticlesConfig(layer, scene.width, scene.height);
-    const state = this.getOrCreateLayerState(layer.id, config, layerFrom);
-    const targetStep = Math.max(0, Math.round((tSec - layerFrom) * 120));
-    const lx = evalAnimatable(layer.x, tSec, 0);
-    const ly = evalAnimatable(layer.y, tSec, 0);
-    const ls = evalAnimatable(layer.scale, tSec, 1);
-    const lsx = layer.scaleX !== void 0 ? evalAnimatable(layer.scaleX, tSec, 1) : ls;
-    const lsy = layer.scaleY !== void 0 ? evalAnimatable(layer.scaleY, tSec, 1) : ls;
-    const lrotDeg = evalAnimatable(layer.rotate, tSec, 0);
-    const lrotRad = lrotDeg * Math.PI / 180;
-    let pointerLocal = null;
-    if (!deterministic && config.interactive.enabled && pointer && pointer.active) {
-      const screenX = pointer.x * scene.width;
-      const screenY = pointer.y * scene.height;
-      const screenVx = pointer.vx * scene.width;
-      const screenVy = pointer.vy * scene.height;
-      let wx = screenX;
-      let wy = screenY;
-      let wvx = screenVx;
-      let wvy = screenVy;
-      if (!layer.fixed) {
-        const invZoom = 1 / Math.max(0.05, cam.zoom);
-        const cr = Math.cos(-cam.rotate * Math.PI / 180);
-        const sr = Math.sin(-cam.rotate * Math.PI / 180);
-        const dx = (screenX - scene.width * 0.5) * invZoom;
-        const dy = (screenY - scene.height * 0.5) * invZoom;
-        wx = cam.x + dx * cr - dy * sr;
-        wy = cam.y + dx * sr + dy * cr;
-        wvx = screenVx * invZoom * cr - screenVy * invZoom * sr;
-        wvy = screenVx * invZoom * sr + screenVy * invZoom * cr;
-      }
-      const cl = Math.cos(-lrotRad);
-      const sl = Math.sin(-lrotRad);
-      const rlx = (wx - lx) * cl - (wy - ly) * sl;
-      const rly = (wx - lx) * sl + (wy - ly) * cl;
-      const invSx = Math.abs(lsx) > 1e-4 ? 1 / lsx : 1;
-      const invSy = Math.abs(lsy) > 1e-4 ? 1 / lsy : 1;
-      pointerLocal = {
-        active: true,
-        x: rlx * invSx,
-        y: rly * invSy,
-        vx: (wvx * cl - wvy * sl) * invSx,
-        vy: (wvx * sl + wvy * cl) * invSy,
-        strength: config.interactive.strength * (pointer.down ? config.interactive.dragBoost : 1)
-      };
-    }
-    let needInit = !state.initialized;
-    let restoreSnapshot = null;
-    const mustRestoreClean = deterministic && state.hadLivePointerPerturbation || targetStep < state.currentStep || targetStep - state.currentStep > 24 && state.initialized;
-    if (mustRestoreClean && state.initialized) {
-      let best = null;
-      for (const snap of state.snapshots) {
-        if (snap.step <= targetStep && (!best || snap.step > best.step)) {
-          best = snap;
-        }
-      }
-      const canContinueCurrent = !state.hadLivePointerPerturbation && targetStep >= state.currentStep && (!best || state.currentStep >= best.step);
-      if (!canContinueCurrent) {
-        if (best) {
-          restoreSnapshot = best;
-          best.lastUsed = ++state.snapshotUseCounter;
-          state.currentStep = best.step;
-        } else {
-          needInit = true;
-          state.currentStep = -1;
-        }
-        state.hadLivePointerPerturbation = false;
-      }
-    }
-    const startStep = needInit ? 0 : Math.max(0, state.currentStep);
-    const totalSimSteps = Math.max(0, targetStep - startStep);
-    const totalDispatches = (needInit ? 1 : 0) + totalSimSteps;
-    const applyPointerInBatch = pointerLocal !== null && totalSimSteps <= 24 && !needInit && !restoreSnapshot;
-    const cleanRun = !applyPointerInBatch && !state.hadLivePointerPerturbation;
-    if (applyPointerInBatch) {
-      state.hadLivePointerPerturbation = true;
-    }
-    const workgroups = Math.ceil(state.count / WORKGROUP_SIZE);
-    if (restoreSnapshot && totalDispatches === 0) {
-      frameEncoder.copyBufferToBuffer(restoreSnapshot.buffer, 0, state.particleBuffer, 0, state.count * PARTICLE_BYTES);
-      state.currentStep = restoreSnapshot.step;
-    } else if (totalDispatches > 0) {
-      let dispatchIdx = 0;
-      let didRestore = false;
-      while (dispatchIdx < totalDispatches) {
-        const chunkCount = Math.min(MAX_STEPS_PER_BATCH, totalDispatches - dispatchIdx);
-        const isFinalChunk = dispatchIdx + chunkCount >= totalDispatches;
-        const enc = isFinalChunk ? frameEncoder : this.device.createCommandEncoder();
-        if (restoreSnapshot && !didRestore) {
-          enc.copyBufferToBuffer(restoreSnapshot.buffer, 0, state.particleBuffer, 0, state.count * PARTICLE_BYTES);
-          didRestore = true;
-        }
-        const chunkOps = [];
-        for (let slot = 0; slot < chunkCount; slot++) {
-          const globalOp = dispatchIdx + slot;
-          const isInit = needInit && globalOp === 0;
-          const step = isInit ? 0 : startStep + (globalOp - (needInit ? 1 : 0)) + 1;
-          const stepPointer = !isInit && applyPointerInBatch ? pointerLocal : null;
-          const { prevIdx, activeIdx } = this.fillStepUniforms(state.stepStaging, slot, config, layerFrom, step, stepPointer);
-          const currBuf = this.getTargetGpuBuffer(state, config, activeIdx, assets);
-          const prevBuf = prevIdx >= 0 ? this.getTargetGpuBuffer(state, config, prevIdx, assets) : currBuf;
-          const bg = this.getStepBindGroup(state, prevBuf, currBuf);
-          chunkOps.push({ slot, isInit, step, bg });
-        }
-        this.device.queue.writeBuffer(state.stepUniformRingBuffer, 0, state.stepStaging, 0, chunkCount * STEP_UNIFORM_STRIDE_FLOATS);
-        for (const op of chunkOps) {
-          const pass = enc.beginComputePass();
-          pass.setPipeline(op.isInit ? this.pipelines.initPipeline : this.pipelines.stepPipeline);
-          pass.setBindGroup(0, op.bg, [op.slot * STEP_UNIFORM_STRIDE_BYTES]);
-          pass.dispatchWorkgroups(workgroups);
-          pass.end();
-          if (cleanRun && !op.isInit && op.step > 0 && op.step % SNAPSHOT_INTERVAL === 0) {
-            this.captureSnapshot(enc, state, op.step);
-          }
-        }
-        if (!isFinalChunk) {
-          this.device.queue.submit([enc.finish()]);
-        }
-        dispatchIdx += chunkCount;
-      }
-      state.initialized = true;
-      state.currentStep = targetStep;
-    }
-    const targetFormat = args.targetFormat ?? "rgba8unorm";
-    const isHdrTarget = targetFormat === "rgba16float";
-    const hdrLinear = isHdrTarget && (args.hdrLinear ?? true);
-    const layerEmissive = clamp(evalAnimatable(layer.emissive, tSec, 0), 0, 8);
-    const isAdditive = config.blend === "additive";
-    const evalFinal = evaluateGpuParticleTargetsAtStep(config, layerFrom, targetStep);
-    const springLockNow = clamp(evalFinal.springEnvelope * evalFinal.springStrengthScale, 0, 1);
-    const tightLockRaw = clamp((springLockNow - 0.72) / 0.26, 0, 1);
-    const tightLock = tightLockRaw * tightLockRaw * (3 - 2 * tightLockRaw);
-    const microGain = clamp(0.075 / Math.sqrt(Math.max(config.count, 1e4) / 8e4), 0.036, 0.18);
-    const shardGain = 0.85;
-    const ruData = new Float32Array([
-      scene.width,
-      scene.height,
-      srcW,
-      srcH,
-      cam.x,
-      cam.y,
-      cam.zoom,
-      cam.rotate * Math.PI / 180,
-      lx,
-      ly,
-      lsx,
-      lsy,
-      lrotRad,
-      opacity,
-      layer.fixed ? 1 : 0,
-      isAdditive ? 0 : hdrLinear ? 2 : 1,
-      config.size,
-      config.shardSize,
-      config.stretch,
-      config.shardStroke,
-      microGain,
-      shardGain,
-      hdrLinear ? 1 + layerEmissive : 1,
-      tightLock
-    ]);
-    this.device.queue.writeBuffer(state.renderUniformBuffer, 0, ruData);
-    if (isAdditive) {
-      const hdrView = this.ensureHdrTexture(srcW, srcH);
-      const accumPass = frameEncoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: hdrView,
-            loadOp: "clear",
-            clearValue: { r: 0, g: 0, b: 0, a: 0 },
-            storeOp: "store"
-          }
-        ]
-      });
-      accumPass.setPipeline(this.pipelines.renderAdditivePipeline);
-      accumPass.setBindGroup(0, state.renderBindGroup);
-      accumPass.draw(6, state.count, 0, 0);
-      accumPass.end();
-      this.device.queue.writeBuffer(state.compositeUniformBuffer, 0, new Float32Array([config.exposure, hdrLinear ? 1 : 0, layerEmissive, 0]));
-      const compPipe = isHdrTarget ? hdrLinear ? this.pipelines.compositeHdrPipeline : this.pipelines.compositeHdrSdrPipeline : this.pipelines.compositePipeline;
-      const compKey = isHdrTarget ? hdrLinear ? "hdr16" : "sdr16" : "sdr8";
-      const compPass = frameEncoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: srcTextureView,
-            loadOp: "load",
-            storeOp: "store"
-          }
-        ]
-      });
-      compPass.setPipeline(compPipe);
-      compPass.setBindGroup(0, this.getCompositeBindGroup(state, compPipe, compKey));
-      compPass.draw(3, 1, 0, 0);
-      compPass.end();
-    } else {
-      const alphaPass = frameEncoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: srcTextureView,
-            loadOp: "load",
-            storeOp: "store"
-          }
-        ]
-      });
-      alphaPass.setPipeline(isHdrTarget ? this.pipelines.renderAlphaHdrPipeline : this.pipelines.renderAlphaPipeline);
-      alphaPass.setBindGroup(0, state.renderBindGroup);
-      alphaPass.draw(6, state.count, 0, 0);
-      alphaPass.end();
-    }
-  }
-  dispose() {
-    for (const state of this.layers.values()) {
-      this.disposeLayerState(state);
-    }
-    this.layers.clear();
-    this.compositeBindGroups.clear();
-    try {
-      this.hdrTexture?.destroy();
-    } catch {
-    }
-    this.hdrTexture = null;
-    this.hdrView = null;
-    this.hdrW = 0;
-    this.hdrH = 0;
-  }
-};
-
-// dist/gpuParticlesFallback2d.js
-var FALLBACK_2D_MAX_PARTICLES = 4e3;
-var TAU3 = Math.PI * 2;
-var CPU_SNAPSHOT_INTERVAL = 120;
-var CPU_MAX_SNAPSHOTS = 8;
-var fallbackCache = /* @__PURE__ */ new Map();
-function clearGpuParticlesFallback2DCache() {
-  fallbackCache.clear();
-}
-function hash01U32(x) {
-  return (hashU32(x) & 16777215) / 16777216;
-}
-function hash2(ix, iy, seed) {
-  const hx = Math.imul(ix | 0, 668265261) >>> 0;
-  const hy = Math.imul(iy | 0, 374761393) >>> 0;
-  return hash01U32((hx ^ hy) + (seed >>> 0) >>> 0);
-}
-function valueNoise2D(px, py, seed) {
-  const fx = Math.floor(px);
-  const fy = Math.floor(py);
-  const tx = px - fx;
-  const ty = py - fy;
-  const ux = tx * tx * tx * (tx * (tx * 6 - 15) + 10);
-  const uy = ty * ty * ty * (ty * (ty * 6 - 15) + 10);
-  const a = hash2(fx, fy, seed);
-  const b = hash2(fx + 1, fy, seed);
-  const c = hash2(fx, fy + 1, seed);
-  const d = hash2(fx + 1, fy + 1, seed);
-  const m0 = a + (b - a) * ux;
-  const m1 = c + (d - c) * ux;
-  return (m0 + (m1 - m0) * uy) * 2 - 1;
-}
-function psiField(qx, qy, seed) {
-  const n1 = valueNoise2D(qx, qy, seed);
-  const n2 = valueNoise2D(qx * 2.03 + 17.3, qy * 2.03 - 11.7, (seed ^ 2654435769) >>> 0);
-  return n1 + 0.45 * n2;
-}
-function curlNoise2D(x, y, scale, time, seed) {
-  const qx = x * scale + time * 0.08;
-  const qy = y * scale + time * 0.18;
-  const eps = 0.015;
-  const inv2Eps = 1 / (2 * eps);
-  const dPsiDy = (psiField(qx, qy + eps, seed) - psiField(qx, qy - eps, seed)) * inv2Eps;
-  const dPsiDx = (psiField(qx + eps, qy, seed) - psiField(qx - eps, qy, seed)) * inv2Eps;
-  return [dPsiDy, -dPsiDx];
-}
-function smoothstep3(e0, e1, x) {
-  if (e1 <= e0)
-    return x >= e1 ? 1 : 0;
-  const t = clamp((x - e0) / (e1 - e0), 0, 1);
-  return t * t * (3 - 2 * t);
-}
-function samplePaletteRgb2(palette, u) {
-  if (palette.length === 0)
-    return [1, 1, 1];
-  if (palette.length === 1)
-    return palette[0];
-  const scaled = clamp(u, 0, 1) * (palette.length - 1);
-  const i = Math.min(palette.length - 2, Math.floor(scaled));
-  const f = scaled - i;
-  const a = palette[i];
-  const b = palette[i + 1];
-  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
-}
-function initCpuState(layerId, config, layerFrom, count, sig, assets) {
-  const st = {
-    sig,
-    count,
-    currentStep: 0,
-    x: new Float32Array(count),
-    y: new Float32Array(count),
-    vx: new Float32Array(count),
-    vy: new Float32Array(count),
-    r: new Float32Array(count),
-    g: new Float32Array(count),
-    b: new Float32Array(count),
-    a: new Float32Array(count),
-    seed01: new Float32Array(count),
-    rot: new Float32Array(count),
-    angVel: new Float32Array(count),
-    shapeId: new Uint8Array(count),
-    isShard: new Uint8Array(count),
-    sizeJitter: new Float32Array(count),
-    speedSmooth: new Float32Array(count),
-    lifePhase: new Float32Array(count),
-    snapshots: []
-  };
-  const eval0 = evaluateGpuParticleTargetsAtStep(config, layerFrom, 0);
-  const currTarget = eval0.activeIdx >= 0 ? config.targets[eval0.activeIdx] : null;
-  const sampled0 = sampleGpuParticleTarget(layerId, currTarget, config, assets, count).data;
-  const initNearTarget = currTarget !== null && (currTarget.kind === "vortex" || currTarget.kind === "ring" || currTarget.kind === "figure8");
-  const palRgb = eval0.palette.map(parseHexRgb01);
-  const shardPalRgb = eval0.shardPalette.map(parseHexRgb01);
-  const baseShape = GPU_PARTICLE_SHAPE_INDEX[config.shape] ?? 0;
-  const shardPool = config.shardShapes.map((s) => GPU_PARTICLE_SHAPE_INDEX[s] ?? 3);
-  const poolLen = Math.max(1, shardPool.length);
-  const w = config.width;
-  const h = config.height;
-  const cx = eval0.targetCx;
-  const cy = eval0.targetCy;
-  const repR = config.repellerRadius;
-  const seed = config.seed >>> 0;
-  for (let i = 0; i < count; i++) {
-    const h0 = hash01U32((seed ^ Math.imul(i, 2654435769) + 1) >>> 0);
-    const h1 = hash01U32((seed ^ Math.imul(i, 2246822507) + 17) >>> 0);
-    const h2 = hash01U32((seed ^ Math.imul(i, 3266489909) + 53) >>> 0);
-    const h3 = hash01U32((seed ^ Math.imul(i, 668265263) + 97) >>> 0);
-    const h4 = hash01U32((seed ^ Math.imul(i, 374761393) + 131) >>> 0);
-    const tb = i * GPU_PARTICLE_TARGET_FLOATS;
-    let px = 0;
-    let py = 0;
-    if (initNearTarget && sampled0[tb + 3] > 0.5) {
-      const ja = h2 * TAU3;
-      const jr = h3 * 22;
-      px = sampled0[tb] + Math.cos(ja) * jr;
-      py = sampled0[tb + 1] + Math.sin(ja) * jr;
-    } else if (repR > 1) {
-      const ang = (i + h0) / count * TAU3;
-      const rMin = repR * 1.08;
-      const rMax = Math.min(w, h) * 0.48;
-      const rad = rMin + Math.pow(h1, 0.78) * Math.max(32, rMax - rMin);
-      px = cx + Math.cos(ang) * rad * 1.15;
-      py = cy + Math.sin(ang) * rad * 0.96;
-    } else {
-      px = w * (0.04 + h0 * 0.92);
-      py = h * (0.04 + h1 * 0.92);
-    }
-    const dx = px - cx;
-    const dy = py - cy;
-    const r = Math.hypot(dx, dy);
-    let vx = 0;
-    let vy = 0;
-    if (r > 1) {
-      const spd = config.vortex * 0.35 * (0.65 + 0.7 * h3);
-      vx = -dy / r * spd;
-      vy = dx / r * spd;
-    }
-    const isShard = h4 < config.shardRatio ? 1 : 0;
-    const shapeId = isShard ? shardPool[Math.floor(h2 * poolLen) % poolLen] : baseShape;
-    let rgb;
-    if (eval0.colorMode === "source" && sampled0[tb + 3] > 0.5) {
-      rgb = [sampled0[tb + 4], sampled0[tb + 5], sampled0[tb + 6]];
-    } else if (isShard) {
-      rgb = samplePaletteRgb2(shardPalRgb, h0 * 1.73 % 1);
-    } else {
-      rgb = samplePaletteRgb2(palRgb, h0);
-    }
-    st.x[i] = px;
-    st.y[i] = py;
-    st.vx[i] = vx;
-    st.vy[i] = vy;
-    st.r[i] = rgb[0];
-    st.g[i] = rgb[1];
-    st.b[i] = rgb[2];
-    st.a[i] = 1;
-    st.seed01[i] = h0;
-    st.rot[i] = h1 * TAU3;
-    st.angVel[i] = (h3 - 0.5) * 2.8;
-    st.shapeId[i] = shapeId;
-    st.isShard[i] = isShard;
-    st.sizeJitter[i] = isShard ? 0.68 + h2 * 0.75 : 0.72 + h2 * 0.62;
-    st.speedSmooth[i] = Math.hypot(vx, vy);
-    st.lifePhase[i] = h1;
-  }
-  return st;
-}
-function captureCpuSnapshot(st, step) {
-  if (st.snapshots.some((s) => s.step === step))
-    return;
-  if (st.snapshots.length >= CPU_MAX_SNAPSHOTS) {
-    st.snapshots.shift();
-  }
-  st.snapshots.push({
-    step,
-    x: new Float32Array(st.x),
-    y: new Float32Array(st.y),
-    vx: new Float32Array(st.vx),
-    vy: new Float32Array(st.vy),
-    r: new Float32Array(st.r),
-    g: new Float32Array(st.g),
-    b: new Float32Array(st.b),
-    a: new Float32Array(st.a),
-    rot: new Float32Array(st.rot),
-    speedSmooth: new Float32Array(st.speedSmooth),
-    lifePhase: new Float32Array(st.lifePhase)
-  });
-}
-function stepCpuSimulation(st, layerId, config, layerFrom, step, assets) {
-  const dt = GPU_PARTICLE_FIXED_DT;
-  const simTime = step * dt;
-  const evalT = evaluateGpuParticleTargetsAtStep(config, layerFrom, step);
-  const currTarget = evalT.activeIdx >= 0 ? config.targets[evalT.activeIdx] : null;
-  const prevTarget = evalT.prevIdx >= 0 ? config.targets[evalT.prevIdx] : null;
-  const currData = sampleGpuParticleTarget(layerId, currTarget, config, assets, st.count).data;
-  const prevData = prevTarget ? sampleGpuParticleTarget(layerId, prevTarget, config, assets, st.count).data : currData;
-  const palRgb = evalT.palette.map(parseHexRgb01);
-  const shardPalRgb = evalT.shardPalette.map(parseHexRgb01);
-  const springLock = clamp(evalT.springEnvelope * evalT.springStrengthScale, 0, 1);
-  const isTightTarget = evalT.springStrengthScale > 0.85;
-  const flowDamp = isTightTarget ? 1 - 0.96 * springLock : clamp(1 - 0.52 * evalT.springEnvelope * Math.min(1, evalT.springStrengthScale * 1.8), 0.58, 1);
-  const dragMul = Math.exp(-config.drag * dt);
-  const w = config.width;
-  const h = config.height;
-  const rxBound = Math.max(64, w * 0.47);
-  const ryBound = Math.max(64, h * 0.47);
-  const effRepR = evalT.activeInnerRadius;
-  const voidGate = 1 - smoothstep3(0.35, 0.76, springLock);
-  const kBase = config.springStiffness * evalT.springEnvelope * evalT.springStrengthScale;
-  const dampScale = isTightTarget ? 1 : 0.28;
-  const seed = config.seed >>> 0;
-  const padX = w * 0.32;
-  const padY = h * 0.32;
-  for (let i = 0; i < st.count; i++) {
-    let px = st.x[i];
-    let py = st.y[i];
-    let vx = st.vx[i];
-    let vy = st.vy[i];
-    const s01 = st.seed01[i];
-    const isShard = st.isShard[i] !== 0;
-    const tb = i * GPU_PARTICLE_TARGET_FLOATS;
-    let ax = 0;
-    let ay = 0;
-    const isOuterDust = !isTightTarget && s01 > 0.85;
-    const [cxN, cyN] = curlNoise2D(px, py, config.curlScale, simTime, seed);
-    const dustCurl = isOuterDust ? 1.18 : 1;
-    ax += cxN * config.curlStrength * flowDamp * dustCurl;
-    ay += cyN * config.curlStrength * flowDamp * dustCurl;
-    const dx = px - evalT.targetCx;
-    const dy = py - evalT.targetCy;
-    const rCenter = Math.hypot(dx, dy);
-    const invR = 1 / Math.max(rCenter, 1);
-    if (Math.abs(config.vortex) > 0.01) {
-      const falloff = smoothstep3(12, 96, rCenter) / (1 + rCenter * 2e-3);
-      ax += -dy * invR * config.vortex * falloff * flowDamp;
-      ay += dx * invR * config.vortex * falloff * flowDamp;
-    }
-    const dustExpand = isOuterDust ? 1.48 : 1;
-    const normE = Math.hypot(dx / (rxBound * dustExpand), dy / (ryBound * dustExpand));
-    if (normE > 1 && springLock < 0.7 && rCenter > 1) {
-      const fPull = (normE - 1) * (isOuterDust ? 220 : 680) * (1 - springLock);
-      ax += -dx * invR * fPull;
-      ay += -dy * invR * fPull;
-    }
-    if (effRepR > 1 && config.repellerStrength > 0.1 && springLock < 0.78) {
-      const outerVoid = effRepR * 1.45;
-      if (rCenter < outerVoid) {
-        const push = smoothstep3(outerVoid, effRepR * 0.55, rCenter) * config.repellerStrength * voidGate;
-        const rxDir = rCenter > 0.5 ? dx * invR : Math.cos(s01 * TAU3);
-        const ryDir = rCenter > 0.5 ? dy * invR : Math.sin(s01 * TAU3);
-        ax += rxDir * push;
-        ay += ryDir * push;
-      }
-    }
-    if (evalT.springEnvelope > 1e-3 && evalT.springStrengthScale > 1e-3 && currData[tb + 3] > 0.5) {
-      let tx = currData[tb];
-      let ty = currData[tb + 1];
-      if (prevData[tb + 3] > 0.5) {
-        tx = prevData[tb] + (tx - prevData[tb]) * evalT.targetBlend;
-        ty = prevData[tb + 1] + (ty - prevData[tb + 1]) * evalT.targetBlend;
-      }
-      const kEff = kBase * (isTightTarget ? 1 + 1.6 * smoothstep3(0.75, 1, springLock) : isOuterDust ? 0.28 : 1);
-      const cSpring = 2 * Math.sqrt(Math.max(0.01, kEff)) * config.springDamping * dampScale;
-      ax += (tx - px) * kEff - vx * cSpring * evalT.springEnvelope;
-      ay += (ty - py) * kEff - vy * cSpring * evalT.springEnvelope;
-    }
-    if (evalT.burstKind > 0 && evalT.burstImpulse > 0.1) {
-      const dbx = px - evalT.burstCx;
-      const dby = py - evalT.burstCy;
-      const rb = Math.hypot(dbx, dby);
-      const bRand = hash01U32((seed ^ Math.imul(i, 2654435769) ^ Math.imul(step, 2246822507)) >>> 0);
-      const rdx = rb > 1 ? dbx / rb : Math.cos(s01 * TAU3);
-      const rdy = rb > 1 ? dby / rb : Math.sin(s01 * TAU3);
-      if (evalT.burstKind === 1) {
-        vx += (rdx * (0.62 + 0.76 * bRand) + cxN * 0.42) * evalT.burstImpulse;
-        vy += (rdy * (0.62 + 0.76 * bRand) + cyN * 0.42) * evalT.burstImpulse;
-      } else {
-        vx += (-rdy * (0.72 + 0.56 * bRand) + rdx * 0.28) * evalT.burstImpulse;
-        vy += (rdx * (0.72 + 0.56 * bRand) + rdy * 0.28) * evalT.burstImpulse;
-      }
-    }
-    ay += config.gravity * (1 - 0.86 * springLock);
-    if (config.turbulence > 0.05) {
-      const jx = hash01U32((Math.imul(i, 668265261) ^ Math.imul(step, 2654435769) ^ seed) >>> 0) * 2 - 1;
-      const jy = hash01U32((Math.imul(i, 374761393) ^ Math.imul(step, 3266489909) ^ seed + 37) >>> 0) * 2 - 1;
-      const tm = config.turbulence * (1 - 0.75 * springLock);
-      ax += jx * tm;
-      ay += jy * tm;
-    }
-    vx = (vx + ax * dt) * dragMul;
-    vy = (vy + ay * dt) * dragMul;
-    let spd = Math.hypot(vx, vy);
-    if (spd > 2400) {
-      const s = 2400 / spd;
-      vx *= s;
-      vy *= s;
-      spd = 2400;
-    }
-    px += vx * dt;
-    py += vy * dt;
-    if (px < -padX) {
-      px = -padX;
-      vx = Math.abs(vx) * 0.4;
-    } else if (px > w + padX) {
-      px = w + padX;
-      vx = -Math.abs(vx) * 0.4;
-    }
-    if (py < -padY) {
-      py = -padY;
-      vy = Math.abs(vy) * 0.4;
-    } else if (py > h + padY) {
-      py = h + padY;
-      vy = -Math.abs(vy) * 0.4;
-    }
-    const curlCross = vx * cyN - vy * cxN;
-    st.rot[i] += (st.angVel[i] + clamp(curlCross * 2e-3, -4, 4)) * dt;
-    const speedSmooth = st.speedSmooth[i] + (spd - st.speedSmooth[i]) * 0.14;
-    const lifePhase = st.lifePhase[i] + dt;
-    let tr = st.r[i];
-    let tg = st.g[i];
-    let tbC = st.b[i];
-    let ta = st.a[i];
-    if (evalT.colorMode === "source" && currData[tb + 3] > 0.5) {
-      const mr = clamp(dt * 7.5 + evalT.springEnvelope * 0.22, 0.04, 1);
-      tr += (currData[tb + 4] - tr) * mr;
-      tg += (currData[tb + 5] - tg) * mr;
-      tbC += (currData[tb + 6] - tbC) * mr;
-      ta += (currData[tb + 7] - ta) * mr;
-    } else if (evalT.colorMode === "velocity") {
-      const tv = clamp(speedSmooth / 520, 0, 1);
-      const base = samplePaletteRgb2(palRgb, tv);
-      const hot = smoothstep3(0.62, 1, tv) * 0.55;
-      const mr = clamp(dt * 8, 0.02, 1);
-      tr += (base[0] + (1 - base[0]) * hot - tr) * mr;
-      tg += (base[1] + (0.98 - base[1]) * hot - tg) * mr;
-      tbC += (base[2] + (0.93 - base[2]) * hot - tbC) * mr;
-      ta = 1;
-    } else {
-      const targetRgb = isShard ? samplePaletteRgb2(shardPalRgb, (s01 * 1.73 + lifePhase * 0.05) % 1) : samplePaletteRgb2(palRgb, clamp(speedSmooth / 460 * 0.62 + s01 * 0.38, 0, 1));
-      const mr = clamp(dt * 6.5, 0.02, 1);
-      tr += (targetRgb[0] - tr) * mr;
-      tg += (targetRgb[1] - tg) * mr;
-      tbC += (targetRgb[2] - tbC) * mr;
-      ta = 1;
-    }
-    st.x[i] = px;
-    st.y[i] = py;
-    st.vx[i] = vx;
-    st.vy[i] = vy;
-    st.r[i] = tr;
-    st.g[i] = tg;
-    st.b[i] = tbC;
-    st.a[i] = ta;
-    st.speedSmooth[i] = speedSmooth;
-    st.lifePhase[i] = lifePhase;
-  }
-}
-function drawWireframeShape2D(ctx, shapeId, x, y, rad, rot, strokeRatio, colorCss) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(rot);
-  ctx.strokeStyle = colorCss;
-  ctx.lineWidth = Math.max(1, rad * strokeRatio * 1.4);
-  ctx.beginPath();
-  if (shapeId === 3) {
-    const r = rad * 0.85;
-    for (let k = 0; k < 3; k++) {
-      const a = -Math.PI / 2 + k * TAU3 / 3;
-      const px = Math.cos(a) * r;
-      const py = Math.sin(a) * r;
-      if (k === 0)
-        ctx.moveTo(px, py);
-      else
-        ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-  } else if (shapeId === 4) {
-    const s = rad * 0.65;
-    ctx.rect(-s, -s, s * 2, s * 2);
-  } else if (shapeId === 5) {
-    const s = rad * 0.82;
-    ctx.moveTo(0, -s);
-    ctx.lineTo(s, 0);
-    ctx.lineTo(0, s);
-    ctx.lineTo(-s, 0);
-    ctx.closePath();
-  } else if (shapeId === 6) {
-    ctx.arc(0, 0, rad * 0.72, 0, TAU3);
-  } else {
-    const s = rad * 0.75;
-    ctx.moveTo(-s, 0);
-    ctx.lineTo(s, 0);
-    ctx.moveTo(0, -s);
-    ctx.lineTo(0, s);
-  }
-  ctx.stroke();
-  ctx.restore();
-}
-function renderGpuParticlesFallback2D(ctx, layer, tSec, sceneW, sceneH, assets) {
-  const layerFrom = layer.from ?? 0;
-  const config = resolveGpuParticlesConfig(layer, sceneW, sceneH);
-  const count = Math.min(config.count, FALLBACK_2D_MAX_PARTICLES);
-  const targetStep = Math.max(0, Math.round((tSec - layerFrom) * 120));
-  const sig = fnv1aHash(JSON.stringify({
-    id: layer.id,
-    from: layerFrom,
-    count,
-    w: config.width,
-    h: config.height,
-    seed: config.seed,
-    preset: config.preset,
-    curl: config.curlStrength,
-    vortex: config.vortex,
-    targets: config.targets.map((t) => `${t.at}:${t.kind}:${t.text ?? ""}:${t.assetId ?? ""}`)
-  }));
-  let st = fallbackCache.get(layer.id);
-  if (!st || st.sig !== sig) {
-    st = initCpuState(layer.id, config, layerFrom, count, sig, assets);
-    fallbackCache.set(layer.id, st);
-  }
-  if (targetStep < st.currentStep) {
-    let bestSnap = null;
-    for (const snap of st.snapshots) {
-      if (snap.step <= targetStep && (!bestSnap || snap.step > bestSnap.step)) {
-        bestSnap = snap;
-      }
-    }
-    if (bestSnap) {
-      st.x.set(bestSnap.x);
-      st.y.set(bestSnap.y);
-      st.vx.set(bestSnap.vx);
-      st.vy.set(bestSnap.vy);
-      st.r.set(bestSnap.r);
-      st.g.set(bestSnap.g);
-      st.b.set(bestSnap.b);
-      st.a.set(bestSnap.a);
-      st.rot.set(bestSnap.rot);
-      st.speedSmooth.set(bestSnap.speedSmooth);
-      st.lifePhase.set(bestSnap.lifePhase);
-      st.currentStep = bestSnap.step;
-    } else {
-      st = initCpuState(layer.id, config, layerFrom, count, sig, assets);
-      fallbackCache.set(layer.id, st);
-    }
-  }
-  const maxSteps = Math.min(targetStep, st.currentStep + 1440);
-  for (let s = st.currentStep + 1; s <= maxSteps; s++) {
-    stepCpuSimulation(st, layer.id, config, layerFrom, s, assets);
-    if (s % CPU_SNAPSHOT_INTERVAL === 0) {
-      captureCpuSnapshot(st, s);
-    }
-  }
-  st.currentStep = maxSteps;
-  ctx.save();
-  const baseAlpha = ctx.globalAlpha;
-  if (config.blend === "additive") {
-    ctx.globalCompositeOperation = "lighter";
-  }
-  ctx.lineCap = "round";
-  const microAlphaScale = config.blend === "additive" ? 0.72 : 0.92;
-  for (let i = 0; i < st.count; i++) {
-    const px = st.x[i];
-    const py = st.y[i];
-    const r255 = Math.round(clamp(st.r[i], 0, 1) * 255);
-    const g255 = Math.round(clamp(st.g[i], 0, 1) * 255);
-    const b255 = Math.round(clamp(st.b[i], 0, 1) * 255);
-    const isShard = st.isShard[i] !== 0;
-    const shapeId = st.shapeId[i];
-    const rad = (isShard ? config.shardSize : config.size) * st.sizeJitter[i];
-    const alpha = clamp(st.a[i] * (isShard ? 0.95 : microAlphaScale) * baseAlpha, 0, 1);
-    if (alpha <= 0.01)
-      continue;
-    const css = `rgba(${r255},${g255},${b255},${alpha.toFixed(3)})`;
-    if (shapeId >= 3) {
-      drawWireframeShape2D(ctx, shapeId, px, py, rad, st.rot[i], config.shardStroke, css);
-    } else if (shapeId === 0) {
-      const vx = st.vx[i];
-      const vy = st.vy[i];
-      const spd = Math.hypot(vx, vy);
-      const halfLen = rad * clamp(1 + spd * config.stretch * 4e-3, 1, 8.5);
-      const dx = spd > 6 ? vx / spd * halfLen : Math.cos(st.rot[i]) * halfLen;
-      const dy = spd > 6 ? vy / spd * halfLen : Math.sin(st.rot[i]) * halfLen;
-      ctx.strokeStyle = css;
-      ctx.lineWidth = Math.max(1, rad * 1.45);
-      ctx.beginPath();
-      ctx.moveTo(px - dx, py - dy);
-      ctx.lineTo(px + dx, py + dy);
-      ctx.stroke();
-    } else {
-      ctx.fillStyle = css;
-      ctx.beginPath();
-      ctx.arc(px, py, Math.max(0.8, rad * (shapeId === 2 ? 1.35 : 0.95)), 0, TAU3);
-      ctx.fill();
-    }
-  }
-  ctx.restore();
-}
-
 // dist/gpuLightingEngine.js
 var MAX_GPU_LIGHT_LOBES = 32;
 var HEADER_FLOATS = 20;
@@ -16668,10 +11721,10 @@ var FLOATS_PER_INSTANCE = 12;
 var BYTES_PER_INSTANCE = FLOATS_PER_INSTANCE * 4;
 var UNIFORM_FLOATS2 = 20;
 var UNIFORM_BYTES = UNIFORM_FLOATS2 * 4;
-var BUF_STORAGE3 = 128;
-var BUF_UNIFORM3 = 64;
-var BUF_COPY_DST3 = 8;
-function smoothstep4(edge0, edge1, x) {
+var BUF_STORAGE = 128;
+var BUF_UNIFORM2 = 64;
+var BUF_COPY_DST2 = 8;
+function smoothstep(edge0, edge1, x) {
   const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
 }
@@ -17073,15 +12126,15 @@ var GpuFieldEngine = class {
       const cap = Math.pow(2, Math.ceil(Math.log2(minCap)));
       const uniformBuffer = this.device.createBuffer({
         size: UNIFORM_BYTES,
-        usage: BUF_UNIFORM3 | BUF_COPY_DST3
+        usage: BUF_UNIFORM2 | BUF_COPY_DST2
       });
       const uniformBufferExcess = this.device.createBuffer({
         size: UNIFORM_BYTES,
-        usage: BUF_UNIFORM3 | BUF_COPY_DST3
+        usage: BUF_UNIFORM2 | BUF_COPY_DST2
       });
       const instanceBuffer = this.device.createBuffer({
         size: cap * BYTES_PER_INSTANCE,
-        usage: BUF_STORAGE3 | BUF_COPY_DST3
+        usage: BUF_STORAGE | BUF_COPY_DST2
       });
       const bindGroup = this.device.createBindGroup({
         layout: this.bindGroupLayout,
@@ -17115,7 +12168,7 @@ var GpuFieldEngine = class {
       }
       slot.instanceBuffer = this.device.createBuffer({
         size: cap * BYTES_PER_INSTANCE,
-        usage: BUF_STORAGE3 | BUF_COPY_DST3
+        usage: BUF_STORAGE | BUF_COPY_DST2
       });
       slot.instanceCapacity = cap;
       slot.staging = new Float32Array(cap * FLOATS_PER_INSTANCE);
@@ -17245,7 +12298,7 @@ var GpuFieldEngine = class {
         const rawU = (s / colCount + colPhase) % 1;
         const sliceU = rawU < 0 ? rawU + 1 : rawU;
         const tCol = sliceU * 2 - 1;
-        const wrapFade = 1 - smoothstep4(0.92, 1, Math.abs(tCol));
+        const wrapFade = 1 - smoothstep(0.92, 1, Math.abs(tCol));
         if (wrapFade <= 0.01)
           continue;
         const ux = Math.sin(tCol * Math.PI * 0.465);
@@ -17269,7 +12322,7 @@ var GpuFieldEngine = class {
         const isPillCol = pillWave > 0.64;
         const frontCutY = -0.21 + 0.17 * Math.sin(ux * 2.8 + localT * speed * 1.7 + phase) + 0.09 * Math.cos(ux * 4.6 - localT * speed * 1.25 + seed * 0.37) + 0.11 * ux * Math.cos(localT * speed * 0.48 + 0.4) + (merEnergy - 0.5) * 0.12;
         const lowerBowlStart = clamp(frontCutY + 0.42 + cavityLevel * 0.56, 0.3, 0.76);
-        const sideLimb = smoothstep4(0.75, 0.96, Math.abs(ux));
+        const sideLimb = smoothstep(0.75, 0.96, Math.abs(ux));
         for (const side of [-1, 1]) {
           const isBack = side < 0;
           const steps = isBack ? backSteps : frontSteps;
@@ -17301,20 +12354,20 @@ var GpuFieldEngine = class {
             const zNorm = clamp(z2 / (radius * 1.08), -1, 1);
             const depth01 = (zNorm + 1) * 0.5;
             const ny = clamp(y3 / (radius * 1.02), -1, 1);
-            const upperBand = 1 - smoothstep4(frontCutY - 0.05, frontCutY + 0.07, ny);
-            const lowerBowl = smoothstep4(lowerBowlStart - 0.12, lowerBowlStart + 0.26, ny);
-            const rimArc = sideLimb * (1 - smoothstep4(0.68, 0.94, ny)) * smoothstep4(-0.72, -0.35, ny);
+            const upperBand = 1 - smoothstep(frontCutY - 0.05, frontCutY + 0.07, ny);
+            const lowerBowl = smoothstep(lowerBowlStart - 0.12, lowerBowlStart + 0.26, ny);
+            const rimArc = sideLimb * (1 - smoothstep(0.68, 0.94, ny)) * smoothstep(-0.72, -0.35, ny);
             let alpha = 0;
             let crest = 0;
             if (!isBack) {
               const cavityMask = cavityLevel > 0.04 ? Math.max(upperBand, rimArc * 0.96) : 1;
-              crest = upperBand * smoothstep4(-0.08, 0.32, zNorm);
+              crest = upperBand * smoothstep(-0.08, 0.32, zNorm);
               const archAlpha = upperBand * (0.9 + 0.1 * merEnergy) * (0.78 + 0.22 * depth01);
               const rimAlpha = rimArc * (0.8 + 0.18 * merEnergy);
               alpha = clamp(Math.max(archAlpha, rimAlpha) * lerp(1, cavityMask, clamp(cavityLevel * 2.5, 0, 1)) * wrapFade, 0, 0.99);
             } else {
-              const bowlAlpha = lowerBowl * (0.24 + 0.34 * sideLimb + 0.12 * merEnergy) * (1 - smoothstep4(0.92, 1.04, ny));
-              const backSideAlpha = sideLimb * smoothstep4(-0.1, 0.72, ny) * 0.32;
+              const bowlAlpha = lowerBowl * (0.24 + 0.34 * sideLimb + 0.12 * merEnergy) * (1 - smoothstep(0.92, 1.04, ny));
+              const backSideAlpha = sideLimb * smoothstep(-0.1, 0.72, ny) * 0.32;
               alpha = clamp(Math.max(bowlAlpha, backSideAlpha) * wrapFade, 0, 0.52);
             }
             const dotR = baseDotR * proj * lerp(0.72, 1.18, depth01) * (0.86 + 0.22 * crest + 0.12 * merEnergy);
@@ -17662,6 +12715,575 @@ var GpuFieldEngine = class {
     this.pipelines.clear();
   }
 };
+
+// dist/pixelFont.js
+var PIXEL_GLYPHS = {
+  A: [
+    "..###..",
+    ".##.##.",
+    "##...##",
+    "#######",
+    "##...##",
+    "##...##",
+    "##...##"
+  ],
+  B: [
+    "######.",
+    "##...##",
+    "##...##",
+    "######.",
+    "##...##",
+    "##...##",
+    "######."
+  ],
+  C: [
+    ".#####.",
+    "##...##",
+    "##.....",
+    "##.....",
+    "##.....",
+    "##...##",
+    ".#####."
+  ],
+  D: [
+    "#####..",
+    "##..##.",
+    "##...##",
+    "##...##",
+    "##...##",
+    "##..##.",
+    "#####.."
+  ],
+  E: [
+    "#######",
+    "##.....",
+    "##.....",
+    "#####..",
+    "##.....",
+    "##.....",
+    "#######"
+  ],
+  F: [
+    "#######",
+    "##.....",
+    "##.....",
+    "#####..",
+    "##.....",
+    "##.....",
+    "##....."
+  ],
+  G: [
+    ".#####.",
+    "##...##",
+    "##.....",
+    "##..###",
+    "##...##",
+    "##...##",
+    ".#####."
+  ],
+  H: [
+    "##...##",
+    "##...##",
+    "##...##",
+    "#######",
+    "##...##",
+    "##...##",
+    "##...##"
+  ],
+  I: [
+    "####",
+    ".##.",
+    ".##.",
+    ".##.",
+    ".##.",
+    ".##.",
+    "####"
+  ],
+  J: [
+    "..#####",
+    "....##.",
+    "....##.",
+    "....##.",
+    "##..##.",
+    "##..##.",
+    ".####.."
+  ],
+  K: [
+    "##...##",
+    "##..##.",
+    "##.##..",
+    "####...",
+    "##.##..",
+    "##..##.",
+    "##...##"
+  ],
+  L: [
+    "##....",
+    "##....",
+    "##....",
+    "##....",
+    "##....",
+    "##....",
+    "######"
+  ],
+  M: [
+    "##...##",
+    "###.###",
+    "#######",
+    "##.#.##",
+    "##...##",
+    "##...##",
+    "##...##"
+  ],
+  N: [
+    "##...##",
+    "###..##",
+    "####.##",
+    "##.####",
+    "##..###",
+    "##...##",
+    "##...##"
+  ],
+  O: [
+    ".#####.",
+    "##...##",
+    "##...##",
+    "##...##",
+    "##...##",
+    "##...##",
+    ".#####."
+  ],
+  P: [
+    "######.",
+    "##...##",
+    "##...##",
+    "######.",
+    "##.....",
+    "##.....",
+    "##....."
+  ],
+  Q: [
+    ".#####.",
+    "##...##",
+    "##...##",
+    "##...##",
+    "##.#.##",
+    "##..##.",
+    ".####.#"
+  ],
+  R: [
+    "######.",
+    "##...##",
+    "##...##",
+    "######.",
+    "##.##..",
+    "##..##.",
+    "##...##"
+  ],
+  S: [
+    ".#####.",
+    "##...##",
+    "##.....",
+    ".#####.",
+    ".....##",
+    "##...##",
+    ".#####."
+  ],
+  T: [
+    "######",
+    "..##..",
+    "..##..",
+    "..##..",
+    "..##..",
+    "..##..",
+    "..##.."
+  ],
+  U: [
+    "##...##",
+    "##...##",
+    "##...##",
+    "##...##",
+    "##...##",
+    "##...##",
+    ".#####."
+  ],
+  V: [
+    "##...##",
+    "##...##",
+    "##...##",
+    "##...##",
+    ".##.##.",
+    "..###..",
+    "...#..."
+  ],
+  W: [
+    "##...##",
+    "##...##",
+    "##...##",
+    "##.#.##",
+    "#######",
+    "###.###",
+    "##...##"
+  ],
+  X: [
+    "##...##",
+    ".##.##.",
+    "..###..",
+    "..###..",
+    ".##.##.",
+    "##...##",
+    "##...##"
+  ],
+  Y: [
+    "##..##",
+    "##..##",
+    ".####.",
+    "..##..",
+    "..##..",
+    "..##..",
+    "..##.."
+  ],
+  Z: [
+    "#######",
+    "....##.",
+    "...##..",
+    "..##...",
+    ".##....",
+    "##.....",
+    "#######"
+  ],
+  "0": [
+    ".#####.",
+    "##..###",
+    "##.###.",
+    "####.##",
+    "###..##",
+    "##...##",
+    ".#####."
+  ],
+  "1": [
+    "..###.",
+    ".####.",
+    "...##.",
+    "...##.",
+    "...##.",
+    "...##.",
+    ".#####"
+  ],
+  "2": [
+    ".#####.",
+    "##...##",
+    ".....##",
+    "..####.",
+    ".##....",
+    "##.....",
+    "#######"
+  ],
+  "3": [
+    ".#####.",
+    "##...##",
+    ".....##",
+    "..####.",
+    ".....##",
+    "##...##",
+    ".#####."
+  ],
+  "4": [
+    "...###.",
+    "..####.",
+    ".##.##.",
+    "##..##.",
+    "#######",
+    "....##.",
+    "....##."
+  ],
+  "5": [
+    "#######",
+    "##.....",
+    "######.",
+    ".....##",
+    ".....##",
+    "##...##",
+    ".#####."
+  ],
+  "6": [
+    ".#####.",
+    "##.....",
+    "######.",
+    "##...##",
+    "##...##",
+    "##...##",
+    ".#####."
+  ],
+  "7": [
+    "#######",
+    ".....##",
+    "....##.",
+    "...##..",
+    "..##...",
+    "..##...",
+    "..##..."
+  ],
+  "8": [
+    ".#####.",
+    "##...##",
+    "##...##",
+    ".#####.",
+    "##...##",
+    "##...##",
+    ".#####."
+  ],
+  "9": [
+    ".#####.",
+    "##...##",
+    "##...##",
+    ".######",
+    ".....##",
+    "##...##",
+    ".#####."
+  ],
+  " ": [
+    "....",
+    "....",
+    "....",
+    "....",
+    "....",
+    "....",
+    "...."
+  ],
+  ".": [
+    "..",
+    "..",
+    "..",
+    "..",
+    "..",
+    "##",
+    "##"
+  ],
+  ",": [
+    "..",
+    "..",
+    "..",
+    "..",
+    "..",
+    "##",
+    "#."
+  ],
+  ":": [
+    "..",
+    "##",
+    "##",
+    "..",
+    "##",
+    "##",
+    ".."
+  ],
+  "!": [
+    "##",
+    "##",
+    "##",
+    "##",
+    "..",
+    "##",
+    "##"
+  ],
+  "?": [
+    ".####.",
+    "##..##",
+    "...##.",
+    "..##..",
+    "..##..",
+    "......",
+    "..##.."
+  ],
+  "-": [
+    ".....",
+    ".....",
+    ".....",
+    "#####",
+    ".....",
+    ".....",
+    "....."
+  ],
+  "+": [
+    ".....",
+    "..#..",
+    "..#..",
+    "#####",
+    "..#..",
+    "..#..",
+    "....."
+  ],
+  "&": [
+    ".####..",
+    "##..##.",
+    ".####..",
+    "##..##.",
+    "##...##",
+    "##..##.",
+    ".####.#"
+  ],
+  "\xB7": [
+    "..",
+    "..",
+    "##",
+    "##",
+    "..",
+    "..",
+    ".."
+  ],
+  "\u2022": [
+    "..",
+    "..",
+    "##",
+    "##",
+    "..",
+    "..",
+    ".."
+  ],
+  "/": [
+    ".....#",
+    "....##",
+    "...##.",
+    "..##..",
+    ".##...",
+    "##....",
+    "#....."
+  ],
+  "=": [
+    ".....",
+    ".....",
+    "#####",
+    ".....",
+    "#####",
+    ".....",
+    "....."
+  ],
+  '"': [
+    "##.##",
+    "##.##",
+    ".....",
+    ".....",
+    ".....",
+    ".....",
+    "....."
+  ],
+  "'": [
+    "##",
+    "##",
+    "..",
+    "..",
+    "..",
+    "..",
+    ".."
+  ],
+  "[": [
+    "###",
+    "##.",
+    "##.",
+    "##.",
+    "##.",
+    "##.",
+    "###"
+  ],
+  "]": [
+    "###",
+    ".##",
+    ".##",
+    ".##",
+    ".##",
+    ".##",
+    "###"
+  ],
+  "(": [
+    ".##",
+    "##.",
+    "##.",
+    "##.",
+    "##.",
+    "##.",
+    ".##"
+  ],
+  ")": [
+    "##.",
+    ".##",
+    ".##",
+    ".##",
+    ".##",
+    ".##",
+    "##."
+  ],
+  "_": [
+    ".....",
+    ".....",
+    ".....",
+    ".....",
+    ".....",
+    ".....",
+    "#####"
+  ]
+};
+function glyphFor(ch) {
+  const upper = ch.toUpperCase();
+  return PIXEL_GLYPHS[upper] ?? PIXEL_GLYPHS[ch] ?? PIXEL_GLYPHS[" "];
+}
+function measurePixelBitmapText(text, fontSize, letterSpacing = 0) {
+  const cell = fontSize / 7;
+  const gap = cell + letterSpacing;
+  const chars = [...text];
+  let total = 0;
+  for (let i = 0; i < chars.length; i++) {
+    const g = glyphFor(chars[i]);
+    total += (g[0]?.length ?? 4) * cell;
+    if (i < chars.length - 1)
+      total += gap;
+  }
+  return total;
+}
+function drawPixelBitmapText(ctx, text, x, y, fontSize, color, align = "left", baseline = "top", letterSpacing = 0) {
+  const cell = fontSize / 7;
+  const gap = cell + letterSpacing;
+  const chars = [...text];
+  const totalW = measurePixelBitmapText(text, fontSize, letterSpacing);
+  let startX = x;
+  if (align === "center")
+    startX = x - totalW * 0.5;
+  else if (align === "right")
+    startX = x - totalW;
+  let startY = y;
+  if (baseline === "middle")
+    startY = y - fontSize * 0.5;
+  else if (baseline === "alphabetic" || baseline === "bottom")
+    startY = y - fontSize;
+  const shadowOff = Math.max(1, cell * 0.85);
+  const drawPass = (ox, oy, fill) => {
+    ctx.fillStyle = fill;
+    let cx = startX + ox;
+    for (let i = 0; i < chars.length; i++) {
+      const g = glyphFor(chars[i]);
+      const cols = g[0]?.length ?? 4;
+      for (let r = 0; r < g.length; r++) {
+        const row2 = g[r];
+        let c = 0;
+        while (c < row2.length) {
+          if (row2[c] === "#") {
+            let run = 1;
+            while (c + run < row2.length && row2[c + run] === "#")
+              run++;
+            ctx.fillRect(cx + c * cell, startY + oy + r * cell, run * cell + 0.15, cell + 0.15);
+            c += run;
+          } else {
+            c++;
+          }
+        }
+      }
+      cx += cols * cell + gap;
+    }
+  };
+  drawPass(shadowOff, shadowOff, "rgba(6, 5, 12, 0.88)");
+  drawPass(0, 0, color);
+  return totalW;
+}
 
 // dist/gpuLayerEngine.js
 var UNIFORM_FLOATS3 = 56;
@@ -18126,7 +13748,7 @@ function computeLayer2DPivot(layer, t, sx, sy, rotDeg) {
   return [0, 0];
 }
 function needsGpuLayerPass(layer, t, cam) {
-  if (layer.fixed || layer.type === "gpuParticles")
+  if (layer.fixed)
     return false;
   if (layer.blendMode === "overlay" || layer.blendMode === "soft-light")
     return false;
@@ -18975,7 +14597,7 @@ __export(primitives_exports, {
   drawGradient: () => drawGradient,
   drawRichText: () => drawRichText
 });
-function smoothstep5(edge0, edge1, x) {
+function smoothstep2(edge0, edge1, x) {
   const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
 }
@@ -19687,7 +15309,7 @@ function drawField(ctx, layer, t) {
       const rawU = (s / colCount + colPhase) % 1;
       const sliceU = rawU < 0 ? rawU + 1 : rawU;
       const tCol = sliceU * 2 - 1;
-      const wrapFade = 1 - smoothstep5(0.92, 1, Math.abs(tCol));
+      const wrapFade = 1 - smoothstep2(0.92, 1, Math.abs(tCol));
       if (wrapFade <= 0.01)
         continue;
       const ux = Math.sin(tCol * Math.PI * 0.465);
@@ -19711,7 +15333,7 @@ function drawField(ctx, layer, t) {
       const isPillCol = pillWave > 0.64;
       const frontCutY = -0.21 + 0.17 * Math.sin(ux * 2.8 + localT * speed * 1.7 + phase) + 0.09 * Math.cos(ux * 4.6 - localT * speed * 1.25 + seed * 0.37) + 0.11 * ux * Math.cos(localT * speed * 0.48 + 0.4) + (merEnergy - 0.5) * 0.12;
       const lowerBowlStart = clamp(frontCutY + 0.42 + cavityLevel * 0.56, 0.3, 0.76);
-      const sideLimb = smoothstep5(0.75, 0.96, Math.abs(ux));
+      const sideLimb = smoothstep2(0.75, 0.96, Math.abs(ux));
       for (const side of [-1, 1]) {
         const isBack = side < 0;
         const steps = isBack ? backSteps : frontSteps;
@@ -19743,20 +15365,20 @@ function drawField(ctx, layer, t) {
           const zNorm = clamp(z2 / (radius * 1.08), -1, 1);
           const depth01 = (zNorm + 1) * 0.5;
           const ny = clamp(y3 / (radius * 1.02), -1, 1);
-          const upperBand = 1 - smoothstep5(frontCutY - 0.05, frontCutY + 0.07, ny);
-          const lowerBowl = smoothstep5(lowerBowlStart - 0.12, lowerBowlStart + 0.26, ny);
-          const rimArc = sideLimb * (1 - smoothstep5(0.68, 0.94, ny)) * smoothstep5(-0.72, -0.35, ny);
+          const upperBand = 1 - smoothstep2(frontCutY - 0.05, frontCutY + 0.07, ny);
+          const lowerBowl = smoothstep2(lowerBowlStart - 0.12, lowerBowlStart + 0.26, ny);
+          const rimArc = sideLimb * (1 - smoothstep2(0.68, 0.94, ny)) * smoothstep2(-0.72, -0.35, ny);
           let alpha = 0;
           let crest = 0;
           if (!isBack) {
             const cavityMask = cavityLevel > 0.04 ? Math.max(upperBand, rimArc * 0.96) : 1;
-            crest = upperBand * smoothstep5(-0.08, 0.32, zNorm);
+            crest = upperBand * smoothstep2(-0.08, 0.32, zNorm);
             const archAlpha = upperBand * (0.9 + 0.1 * merEnergy) * (0.78 + 0.22 * depth01);
             const rimAlpha = rimArc * (0.8 + 0.18 * merEnergy);
             alpha = clamp(Math.max(archAlpha, rimAlpha) * lerp(1, cavityMask, clamp(cavityLevel * 2.5, 0, 1)) * wrapFade, 0, 0.99);
           } else {
-            const bowlAlpha = lowerBowl * (0.24 + 0.34 * sideLimb + 0.12 * merEnergy) * (1 - smoothstep5(0.92, 1.04, ny));
-            const backSideAlpha = sideLimb * smoothstep5(-0.1, 0.72, ny) * 0.32;
+            const bowlAlpha = lowerBowl * (0.24 + 0.34 * sideLimb + 0.12 * merEnergy) * (1 - smoothstep2(0.92, 1.04, ny));
+            const backSideAlpha = sideLimb * smoothstep2(-0.1, 0.72, ny) * 0.32;
             alpha = clamp(Math.max(bowlAlpha, backSideAlpha) * wrapFade, 0, 0.52);
           }
           const dotR = baseDotR * proj * lerp(0.72, 1.18, depth01) * (0.86 + 0.22 * crest + 0.12 * merEnergy);
@@ -20191,7 +15813,7 @@ function drawRichText(ctx, layer, t, helpers) {
 }
 
 // dist/renderer2d.js
-var FONT_STACKS2 = {
+var FONT_STACKS = {
   sans: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif',
   rounded: 'ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif',
   mono: 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace'
@@ -20248,15 +15870,15 @@ var motionBlurScratchCtx = null;
 function fontString(size, weight = 500, family = "sans") {
   if (family === "sans") {
     if (activeSceneFontFamily) {
-      return `${weight} ${size}px ${activeSceneFontFamily}, ${FONT_STACKS2.sans}`;
+      return `${weight} ${size}px ${activeSceneFontFamily}, ${FONT_STACKS.sans}`;
     }
-    return `${weight} ${size}px ${FONT_STACKS2.sans}`;
+    return `${weight} ${size}px ${FONT_STACKS.sans}`;
   }
   if (family === "mono" || family === "rounded") {
-    return `${weight} ${size}px ${FONT_STACKS2[family]}`;
+    return `${weight} ${size}px ${FONT_STACKS[family]}`;
   }
   if (family === "pixel") {
-    return `${weight} ${size}px ${FONT_STACKS2.mono}`;
+    return `${weight} ${size}px ${FONT_STACKS.mono}`;
   }
   return `${weight} ${size}px ${family}`;
 }
@@ -21439,7 +17061,7 @@ function measureChildExtent(layer, t) {
   }
   return { w: 120, h: 48 };
 }
-function hash012(n) {
+function hash01(n) {
   const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
   return s - Math.floor(s);
 }
@@ -21474,10 +17096,10 @@ function drawParticles(ctx, layer, t) {
     ctx.globalCompositeOperation = "lighter";
   }
   for (let i = 0; i < count; i++) {
-    const h0 = hash012(seed + i * 13.7);
-    const h1 = hash012(seed + i * 29.3 + 5.1);
-    const h2 = hash012(seed + i * 47.9 + 11.7);
-    const h3 = hash012(seed + i * 71.1 + 19.3);
+    const h0 = hash01(seed + i * 13.7);
+    const h1 = hash01(seed + i * 29.3 + 5.1);
+    const h2 = hash01(seed + i * 47.9 + 11.7);
+    const h3 = hash01(seed + i * 71.1 + 19.3);
     if (preset === "fire") {
       const lifeDur = (layer.lifetime ?? 0.95) * (0.65 + h2 * 0.7);
       const life = ((t / lifeDur + h0) % 1 + 1) % 1;
@@ -21704,15 +17326,15 @@ function drawLight(ctx, layer, t) {
   }
   ctx.restore();
 }
-function drawGroup(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false) {
+function drawGroup(ctx, layer, t, sceneW, sceneH, assets) {
   const stagger = layer.staggerDelay ?? 0;
   for (let i = 0; i < layer.children.length; i++) {
     const child = layer.children[i];
     const shiftedT = stagger > 0 ? t - i * stagger : t;
-    drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets, skipGpuParticles);
+    drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets);
   }
 }
-function drawStack(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false) {
+function drawStack(ctx, layer, t, sceneW, sceneH, assets) {
   const dir = layer.direction ?? "column";
   const gap = layer.gap ?? 16;
   const pad = layer.padding ?? 0;
@@ -21727,7 +17349,7 @@ function drawStack(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = fal
       ctx.translate(offset, pad);
     else
       ctx.translate(pad, offset);
-    drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets, skipGpuParticles);
+    drawSingleLayer(ctx, child, shiftedT, sceneW, sceneH, assets);
     ctx.restore();
     offset += (dir === "row" ? ext.w : ext.h) + gap;
   }
@@ -21752,7 +17374,7 @@ function ensureScratchCanvas(canvas, ctx, w, h) {
   }
   return { canvas, ctx };
 }
-function drawLayerContentBody(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false, skipTextBlur = false) {
+function drawLayerContentBody(targetCtx, layer, t, sceneW, sceneH, assets, skipTextBlur = false) {
   switch (layer.type) {
     case "grid":
       drawGrid(targetCtx, layer, sceneW, sceneH);
@@ -21815,17 +17437,14 @@ function drawLayerContentBody(targetCtx, layer, t, sceneW, sceneH, assets, skipG
     case "particles":
       drawParticles(targetCtx, layer, t);
       break;
-    case "gpuParticles":
-      renderGpuParticlesFallback2D(targetCtx, layer, t, sceneW, sceneH, assets);
-      break;
     case "light":
       drawLight(targetCtx, layer, t);
       break;
     case "group":
-      drawGroup(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
+      drawGroup(targetCtx, layer, t, sceneW, sceneH, assets);
       break;
     case "stack":
-      drawStack(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles);
+      drawStack(targetCtx, layer, t, sceneW, sceneH, assets);
       break;
   }
 }
@@ -21913,9 +17532,7 @@ function applyLayerClipAndFade(ctx, layer, t, sceneW, sceneH, drawBody) {
     }
   }
 }
-function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles = false, subSampled = false, skipMotionBlur = false, cameraDepth) {
-  if (skipGpuParticles && layer.type === "gpuParticles")
-    return;
+function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, subSampled = false, skipMotionBlur = false, cameraDepth) {
   const from = layer.from ?? 0;
   const to = layer.to ?? Number.POSITIVE_INFINITY;
   if (t < from || t > to)
@@ -21957,7 +17574,7 @@ function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles
           const tk = clamp(t + frac * halfSpan, from, to);
           mb.save();
           mb.globalAlpha = weights[k];
-          drawSingleLayer(mb, layer, tk, sceneW, sceneH, assets, skipGpuParticles, true, true, cameraDepth);
+          drawSingleLayer(mb, layer, tk, sceneW, sceneH, assets, true, true, cameraDepth);
           mb.restore();
         }
         mb.restore();
@@ -22022,7 +17639,7 @@ function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles
   if (layerBlur > 0.15) {
     ctx.filter = `blur(${layerBlur.toFixed(2)}px)`;
   }
-  const drawBody = (targetCtx) => drawLayerContentBody(targetCtx, layer, t, sceneW, sceneH, assets, skipGpuParticles, false);
+  const drawBody = (targetCtx) => drawLayerContentBody(targetCtx, layer, t, sceneW, sceneH, assets, false);
   const bm = layer.blurMask;
   const hasBlurMask = Boolean(bm) && ((bm.left ?? 0) > 0.5 || (bm.right ?? 0) > 0.5 || (bm.top ?? 0) > 0.5 || (bm.bottom ?? 0) > 0.5);
   const canOffscreenBlurMask = hasBlurMask && lw > 2 && lh > 2 && typeof document !== "undefined" && typeof ctx.drawImage === "function" && typeof ctx.filter === "string";
@@ -22122,7 +17739,7 @@ function drawSingleLayer(ctx, layer, t, sceneW, sceneH, assets, skipGpuParticles
   }
   ctx.restore();
 }
-function renderLayerLocalToCanvas(ctx, scene, layer, tSec, assets, originX, originY, scale, skipGpuParticles = true) {
+function renderLayerLocalToCanvas(ctx, scene, layer, tSec, assets, originX, originY, scale) {
   const t = clamp(tSec, 0, scene.duration);
   const prevFontFamily = activeSceneFontFamily;
   activeSceneFontFamily = scene.fontFamily ?? null;
@@ -22134,7 +17751,7 @@ function renderLayerLocalToCanvas(ctx, scene, layer, tSec, assets, originX, orig
     ctx.filter = "none";
     ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
     ctx.setTransform(scale, 0, 0, scale, -originX * scale, -originY * scale);
-    applyLayerClipAndFade(ctx, layer, t, scene.width, scene.height, (targetCtx) => drawLayerContentBody(targetCtx, layer, t, scene.width, scene.height, assets, skipGpuParticles, true));
+    applyLayerClipAndFade(ctx, layer, t, scene.width, scene.height, (targetCtx) => drawLayerContentBody(targetCtx, layer, t, scene.width, scene.height, assets, true));
   } finally {
     activeSceneFontFamily = prevFontFamily;
     ctx.restore();
@@ -22143,7 +17760,7 @@ function renderLayerLocalToCanvas(ctx, scene, layer, tSec, assets, originX, orig
 function hasVisibleFixedLayers(scene, tSec) {
   const t = clamp(tSec, 0, scene.duration);
   for (const layer of scene.layers) {
-    if (!layer.fixed || layer.type === "gpuParticles")
+    if (!layer.fixed)
       continue;
     const from = layer.from ?? 0;
     const to = layer.to ?? Number.POSITIVE_INFINITY;
@@ -22155,7 +17772,6 @@ function hasVisibleFixedLayers(scene, tSec) {
 function renderScene2D(ctx, scene, tSec, assets, pixelScale = 1, layerFilter = "all", options) {
   const t = clamp(tSec, 0, scene.duration);
   const cam = evalCamera(scene, t);
-  const skipGpu = options?.skipGpuParticles ?? false;
   const skipMb = options?.skipMotionBlur ?? false;
   const startIdx = options?.layerRange ? Math.max(0, options.layerRange[0]) : 0;
   const endIdx = options?.layerRange ? Math.min(scene.layers.length, options.layerRange[1]) : scene.layers.length;
@@ -22170,7 +17786,7 @@ function renderScene2D(ctx, scene, tSec, assets, pixelScale = 1, layerFilter = "
       for (let i = startIdx; i < endIdx; i++) {
         const layer = scene.layers[i];
         if (layer.fixed) {
-          drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu, false, skipMb);
+          drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, false, skipMb);
         }
       }
       return cam;
@@ -22190,7 +17806,7 @@ function renderScene2D(ctx, scene, tSec, assets, pixelScale = 1, layerFilter = "
     for (let i = startIdx; i < endIdx; i++) {
       const layer = scene.layers[i];
       if (!layer.fixed) {
-        drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu, false, skipMb, camDepth);
+        drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, false, skipMb, camDepth);
       }
     }
     ctx.restore();
@@ -22198,7 +17814,7 @@ function renderScene2D(ctx, scene, tSec, assets, pixelScale = 1, layerFilter = "
       for (let i = startIdx; i < endIdx; i++) {
         const layer = scene.layers[i];
         if (layer.fixed) {
-          drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, skipGpu, false, skipMb);
+          drawSingleLayer(ctx, layer, t, scene.width, scene.height, assets, false, skipMb);
         }
       }
     }
@@ -22227,7 +17843,6 @@ var MotionCompositor = class _MotionCompositor {
   gpuLighting = null;
   gpuField = null;
   gpuLayer = null;
-  gpuParticles = null;
   pixelScale;
   frameCounter = 0;
   constructor(outputCanvas, stageCanvas, stageCtx, gpu, pixelScale) {
@@ -22283,7 +17898,6 @@ var MotionCompositor = class _MotionCompositor {
     const outH = Math.max(2, Math.round(scene.height * this.pixelScale / 2) * 2);
     const opts = typeof shutterOrOpts === "number" ? { shutterAngle: shutterOrOpts } : shutterOrOpts ?? {};
     const shutter = opts.shutterAngle ?? scene.shutterAngle ?? 180;
-    const deterministic = opts.deterministic === true;
     const { shader, background: activeBg } = resolveSceneShaderAtTime(scene, tClamped, opts.shader);
     const maxStageH = this.gpu && shader.pixelSize >= 1.5 ? 1080 : outH;
     const stageScale = Math.min(outH, maxStageH) / Math.max(1, scene.height);
@@ -22323,10 +17937,7 @@ var MotionCompositor = class _MotionCompositor {
       const layer = scene.layers[i];
       if (layer.fixed || !isLayerActiveAt(layer.from, layer.to, tClamped))
         continue;
-      if (layer.type === "gpuParticles") {
-        rawOps.push({ kind: "gpuParticles", layer });
-        hasGpuWorldOps = true;
-      } else if (isGpuFieldLayer(layer)) {
+      if (isGpuFieldLayer(layer)) {
         rawOps.push({ kind: "gpuField", layer });
         hasGpuWorldOps = true;
       } else if (needsGpuLayerPass(layer, tClamped, cam)) {
@@ -22344,7 +17955,6 @@ var MotionCompositor = class _MotionCompositor {
     let gpuOverlay;
     if (!useGpuLighting && !hasGpuWorldOps) {
       renderScene2D(this.stageCtx, scene, tClamped, assets, effectiveStageScale, "world", {
-        skipGpuParticles: true,
         backgroundOverride: activeBg
       });
     } else {
@@ -22362,7 +17972,6 @@ var MotionCompositor = class _MotionCompositor {
               layerRange: [op.startIdx, op.endIdx],
               clearTransparent: !isOpaqueBase,
               backgroundOverride: isOpaqueBase ? activeBg : void 0,
-              skipGpuParticles: true,
               skipMotionBlur: false
             });
             this.gpu.uploadOverlayCanvas(overlaySlot, chunk.canvas, !isOpaqueBase);
@@ -22389,19 +17998,13 @@ var MotionCompositor = class _MotionCompositor {
             this.gpuLayer = new GpuLayerEngine(this.gpu.getDevice());
           }
           const prepared = this.gpuLayer.prepareQuad(quadSlot, scene, op.layer, tClamped, cam, effectiveStageScale, frameIndex, hdrLinear, (qCtx, ox, oy, sc) => {
-            renderLayerLocalToCanvas(qCtx, scene, op.layer, tClamped, assets, ox, oy, sc, true);
+            renderLayerLocalToCanvas(qCtx, scene, op.layer, tClamped, assets, ox, oy, sc);
           });
           if (prepared) {
             preparedOps.push({ kind: "gpuQuad", layer: op.layer, prepared });
             stageHasBackdrop = true;
             quadSlot++;
           }
-        } else if (op.kind === "gpuParticles") {
-          if (!this.gpuParticles) {
-            this.gpuParticles = new GpuParticlesEngine(this.gpu.getDevice());
-          }
-          preparedOps.push({ kind: "gpuParticles", layer: op.layer });
-          stageHasBackdrop = true;
         }
       }
       if (useGpuLighting && !this.gpuLighting) {
@@ -22410,8 +18013,6 @@ var MotionCompositor = class _MotionCompositor {
       const lightingEngine = this.gpuLighting;
       const fieldEngine = this.gpuField;
       const layerEngine = this.gpuLayer;
-      const particleEngine = this.gpuParticles;
-      const activePointer = deterministic ? null : opts.pointer ?? null;
       const needInitialClear = !useGpuLighting && !(preparedOps[0]?.kind === "2d" && preparedOps[0].clearFirst);
       gpuOverlay = {
         encodeStage: (stage) => {
@@ -22427,21 +18028,6 @@ var MotionCompositor = class _MotionCompositor {
               fieldEngine.encodeLayer(op.fieldSlot, stage.encoder, stage.srcView, stage.stageFormat, stage.hdrLinear, scene, op.layer, tClamped, cam, stage.srcW, stage.srcH);
             } else if (op.kind === "gpuQuad" && layerEngine) {
               layerEngine.encodeQuad(stage.encoder, stage.srcView, stage.stageFormat, op.prepared);
-            } else if (op.kind === "gpuParticles" && particleEngine) {
-              particleEngine.encodeLayer(stage.encoder, {
-                scene,
-                layer: op.layer,
-                tSec: tClamped,
-                cam,
-                srcTextureView: stage.srcView,
-                srcW: stage.srcW,
-                srcH: stage.srcH,
-                assets,
-                pointer: activePointer,
-                deterministic,
-                targetFormat: stage.stageFormat,
-                hdrLinear: stage.hdrLinear
-              });
             }
           }
         }
@@ -22458,7 +18044,7 @@ var MotionCompositor = class _MotionCompositor {
           this.hudCanvas.width = outW;
           this.hudCanvas.height = outH;
         }
-        renderScene2D(this.hudCtx, scene, tClamped, assets, outW / Math.max(1, scene.width), "fixed", { skipGpuParticles: true });
+        renderScene2D(this.hudCtx, scene, tClamped, assets, outW / Math.max(1, scene.width), "fixed");
         activeHudCanvas = this.hudCanvas;
       }
     }
@@ -22530,8 +18116,6 @@ var MotionCompositor = class _MotionCompositor {
     this.gpuField = null;
     this.gpuLayer?.dispose();
     this.gpuLayer = null;
-    this.gpuParticles?.dispose();
-    this.gpuParticles = null;
     this.chunkCanvases.length = 0;
     this.gpu?.dispose();
     this.gpu = null;
@@ -57785,18 +53369,6 @@ function disposeStageNodes(stage) {
     }
   });
 }
-function syncMorphPointer(stage, nx, ny, active, interactive) {
-  const worldX = (nx - 0.5) * stage.width;
-  const worldY = (0.5 - ny) * stage.height;
-  stage.traverse((node) => {
-    if (node instanceof ParticleMorphField) {
-      if (interactive && node.interactive.enabled) {
-        node.deterministic = false;
-      }
-      node.setPointer(worldX, worldY, active);
-    }
-  });
-}
 async function mountBebouStage(target, sceneFn, opts = {}) {
   let width = opts.width ?? 1280;
   let height = opts.height ?? 720;
@@ -57962,13 +53534,11 @@ async function mountBebouStage(target, sceneFn, opts = {}) {
     stage.pointer.x.set(nx);
     stage.pointer.y.set(ny);
     stage.pointer.active.set(true);
-    syncMorphPointer(stage, nx, ny, true, interactive);
   };
   const onPointerLeave = () => {
     if (disposed)
       return;
     stage.pointer.active.set(false);
-    syncMorphPointer(stage, stage.pointer.x.value, stage.pointer.y.value, false, interactive);
   };
   const updateScrollSignal = () => {
     if (disposed || typeof window === "undefined")
@@ -57996,7 +53566,6 @@ async function mountBebouStage(target, sceneFn, opts = {}) {
       window.addEventListener("scroll", updateScrollSignal, { passive: true });
       updateScrollSignal();
     }
-    syncMorphPointer(stage, stage.pointer.x.value, stage.pointer.y.value, false, true);
   }
   let resizeObserver = null;
   if (typeof ResizeObserver !== "undefined") {
@@ -58117,7 +53686,6 @@ async function mountBebouStage(target, sceneFn, opts = {}) {
         built.stage.pointer.y.set(stage.pointer.y.value);
         built.stage.pointer.active.set(stage.pointer.active.value);
         built.stage.scroll.set(stage.scroll.value);
-        syncMorphPointer(built.stage, built.stage.pointer.x.value, built.stage.pointer.y.value, built.stage.pointer.active.value, interactive);
         const prevStage = stage;
         stage = built.stage;
         handles = built.handles;
@@ -58245,18 +53813,11 @@ async function exportStageToMp4(stage, opts = {}) {
     toneMap: opts.toneMap,
     preferWebGPU: opts.preferWebGPU ?? true
   });
-  const savedDeterministic = [];
   let videoSource = null;
   let videoSourceClosed = false;
   let audioSource = null;
   let audioSourceClosed = false;
   try {
-    stage.traverse((node) => {
-      if (node instanceof ParticleMorphField) {
-        savedDeterministic.push({ node, prev: node.deterministic });
-        node.deterministic = true;
-      }
-    });
     const soundtrack = await resolveStageSoundtrack(stage, opts.soundtrack);
     const rawAudioSlice = soundtrack && soundtrack.durationSec > 0 ? soundtrack.slicePcm(range.fromSec, range.toSec) : null;
     const audioSlice = rawAudioSlice && Math.min(rawAudioSlice.left.length, rawAudioSlice.right.length) > 0 && Number.isFinite(rawAudioSlice.sampleRate) && rawAudioSlice.sampleRate >= 8e3 && rawAudioSlice.sampleRate <= 96e3 ? rawAudioSlice : null;
@@ -58366,9 +53927,6 @@ async function exportStageToMp4(stage, opts = {}) {
       } catch {
       }
     }
-    for (const entry of savedDeterministic) {
-      entry.node.deterministic = entry.prev;
-    }
     renderer.dispose();
   }
 }
@@ -58392,18 +53950,9 @@ export {
   DITHER_POST_WGSL,
   DitherLook,
   EdgeGlowFrame,
-  FALLBACK_2D_MAX_PARTICLES,
-  GPU_PARTICLE_COLOR_MODE_INDEX,
-  GPU_PARTICLE_FIXED_DT,
-  GPU_PARTICLE_POINTER_MODE_INDEX,
-  GPU_PARTICLE_PRESETS,
-  GPU_PARTICLE_SHAPE_INDEX,
-  GPU_PARTICLE_TARGET_FLOATS,
-  GPU_PARTICLE_TARGET_KIND_INDEX,
   GpuFieldEngine,
   GpuLayerEngine,
   GpuLightingEngine,
-  GpuParticlesEngine,
   GpuStage3D,
   Group3D,
   HALATION_TINT_INDEX,
@@ -58419,25 +53968,13 @@ export {
   LetterPortal,
   LiquidGlass3D,
   MAX_GPU_LIGHT_LOBES,
-  MORPH_INTERACTIVE_MODE_INDEX,
-  MORPH_SHAPE_INDEX,
-  MORPH_STYLE_INDEX,
   MetricCounter,
   MotionCompositor,
   Node3D,
-  PARTICLE_MORPH_DEFAULT_COUNT,
-  PARTICLE_MORPH_INSTANCE_BYTES,
-  PARTICLE_MORPH_INSTANCE_FLOATS,
-  PARTICLE_MORPH_MAX_COUNT,
-  PARTICLE_MORPH_MIN_COUNT,
-  PARTICLE_MORPH_UNIFORM_BYTES,
-  PARTICLE_MORPH_UNIFORM_FLOATS,
-  PARTICLE_MORPH_WGSL,
   PIXEL_PALETTES,
   PIXEL_PALETTE_INDEX,
   PIXEL_PALETTE_PRESET_INDEX,
   PIXEL_POST_WGSL,
-  ParticleMorphField,
   PixelLook,
   ProductCard3D,
   Prop,
@@ -58460,9 +53997,6 @@ export {
   asciiLook,
   autoChoreographTake,
   clamp,
-  clampParticleCount,
-  clearGpuParticleSamplerCache,
-  clearGpuParticlesFallback2DCache,
   compileAct,
   compileLiveSceneTs,
   computeHtmlPeakDpr,
@@ -58472,7 +54006,6 @@ export {
   createBeatGrid,
   createChainAction,
   createDeferredAction,
-  createMorphAction,
   createSoundtrackFromPcm,
   createSoundtrackHandle,
   createVec3Proxy,
@@ -58492,16 +54025,11 @@ export {
   evalLookProp,
   evaluateDitherPixel,
   evaluateDitherThreshold,
-  evaluateGpuParticleTargetsAtStep,
   exportSceneToMp4,
   exportStageToMp4,
-  fnv1aHash,
   getSharedWebGPUDevice,
-  gpuParticleHtmlCacheKey,
   halftoneLook,
   hasVisibleFixedLayers,
-  hash01,
-  hashU32,
   htmlLayerCacheKey,
   inferPropKind,
   interpolate,
@@ -58532,44 +54060,32 @@ export {
   packSpatialGlassUniforms,
   parseHexRgb01,
   parseShaderPresetSpec,
-  particleAlpha,
   perceptualLinearAlpha,
   pixelLook,
   prepareSceneFonts,
   prepareSceneHtmlAssets,
   quadraticArcPoint,
   rasterizeHtmlLayer,
-  registerMorphActionFactory,
   renderContactSheetPng,
-  renderGpuParticlesFallback2D,
   renderLayerLocalToCanvas,
   renderScene2D,
   resolveEaseDuration,
-  resolveGpuParticlesConfig,
   resolveLookColorProp,
   resolveLookProp,
   resolveSceneShaderAtTime,
   resolveSceneTimeRange,
   resolveShaderPreset,
   row,
-  sampleGeometricTarget,
-  sampleGpuParticleTarget,
-  sampleImageDataImportance,
-  sampleNodeParticles,
   samplePolyline,
   sliceSoundtrackPcm,
-  smoothstep2 as smoothstep,
   solveCubicBezier,
   solveSpring,
-  sourceFadeOut,
   spatialGlassLook,
   spring,
   springTo,
   srgbChannelToLinear,
   stack,
   stripTypeScript,
-  targetFadeIn,
-  targetSpringStrengthScale,
   tokenizeCodeLine,
   unpackVec3
 };

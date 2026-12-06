@@ -2,13 +2,11 @@
  * v2 Stage hardware-accelerated MP4 exporter (`exportStageToMp4`).
  *
  * Renders any reactive `Stage` deterministically via `GpuStage3D` (`prepareFrame` + `render`),
- * forces deterministic mode on all `ParticleMorphField` nodes during export, and encodes
- * a faststart H.264 MP4 via WebCodecs + Mediabunny.
+ * and encodes a faststart H.264 MP4 via WebCodecs + Mediabunny.
  */
 import { AudioSample, AudioSampleSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, QUALITY_HIGH, QUALITY_VERY_HIGH, } from 'mediabunny';
 import { GpuStage3D } from './gpuStage3d.js';
 import { clamp } from './math.js';
-import { ParticleMorphField } from './nodes/particleMorph.js';
 import { decodeSoundtrack, Soundtrack } from './soundtrack.js';
 import { resolveSceneTimeRange } from './timeline.js';
 async function resolveStageSoundtrack(stage, input) {
@@ -60,19 +58,11 @@ export async function exportStageToMp4(stage, opts = {}) {
         toneMap: opts.toneMap,
         preferWebGPU: opts.preferWebGPU ?? true,
     });
-    const savedDeterministic = [];
     let videoSource = null;
     let videoSourceClosed = false;
     let audioSource = null;
     let audioSourceClosed = false;
     try {
-        // Force deterministic mode on all ParticleMorphField nodes for 0.000-drift export
-        stage.traverse((node) => {
-            if (node instanceof ParticleMorphField) {
-                savedDeterministic.push({ node, prev: node.deterministic });
-                node.deterministic = true;
-            }
-        });
         const soundtrack = await resolveStageSoundtrack(stage, opts.soundtrack);
         const rawAudioSlice = soundtrack && soundtrack.durationSec > 0
             ? soundtrack.slicePcm(range.fromSec, range.toSec)
@@ -195,9 +185,6 @@ export async function exportStageToMp4(stage, opts = {}) {
             catch {
                 // Ignore close errors during abort cleanup
             }
-        }
-        for (const entry of savedDeterministic) {
-            entry.node.deterministic = entry.prev;
         }
         renderer.dispose();
     }

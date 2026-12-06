@@ -382,8 +382,8 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
  *
  * Renders an analytical 3D rounded-bevel slab with physical depth, real-time Snell refraction
  * of the live stage behind it, RGB chromatic dispersion, studio 3-point PBR speculars,
- * and crisp transparent etched front-face artwork (which also powers `morphTo()` particle
- * sampling and Canvas 2D fallback).
+ * and crisp transparent etched front-face artwork (used as `labelTex` in WebGPU and as
+ * the etched foreground in Canvas 2D fallback).
  */
 export class LiquidGlass3D extends Node3D {
     type = 'liquidGlass3d';
@@ -525,8 +525,8 @@ export class LiquidGlass3D extends Node3D {
     }
     /**
      * Renders ONLY the crisp etched front-face artwork on a 100% transparent background.
-     * Used as `labelTex` inside the WebGPU raymarched glass shader, for `morphTo()` particle
-     * importance sampling, and as the etched foreground in Canvas 2D fallback.
+     * Used as `labelTex` inside the WebGPU raymarched glass shader and as the etched foreground
+     * in Canvas 2D fallback.
      */
     renderSurface(ctx, w, h, t) {
         ctx.clearRect(0, 0, w, h);

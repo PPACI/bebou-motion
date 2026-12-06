@@ -89,26 +89,9 @@ export async function prepareSceneFonts(scene) {
     }
     return cssBlocks.join('\n');
 }
-function fnv1a32(str) {
-    let h = 0x811c9dc5;
-    for (let i = 0; i < str.length; i++) {
-        h ^= str.charCodeAt(i);
-        h = Math.imul(h, 0x01000193);
-    }
-    return (h >>> 0).toString(16).padStart(8, '0');
-}
 export function htmlLayerCacheKey(layer) {
     const dpr = layer.dpr ?? 2;
     return `__html__:${layer.id}:${layer.width}x${layer.height}@${dpr}:${layer.html.length}:${layer.css?.length ?? 0}`;
-}
-export function gpuParticleHtmlCacheKey(layerId, target) {
-    const w = Math.max(1, Math.round(target.htmlWidth ?? target.width ?? 760));
-    const h = Math.max(1, Math.round(target.htmlHeight ?? target.height ?? 420));
-    const dpr = Math.min(4, Math.max(1, target.dpr ?? 2));
-    const html = target.html ?? '';
-    const css = target.css ?? '';
-    const hash = fnv1a32(`${html}\0${css}`);
-    return `__gpup_html__:${layerId}:${w}x${h}@${dpr}:${hash}`;
 }
 const MAX_HTML_TEXTURE_DIM = 4096;
 function peakAnimatableAbs(prop, fallback) {
@@ -184,32 +167,6 @@ function collectHtmlRasterItems(layers, ancestorPeakScale = 1, out = []) {
     for (const layer of layers) {
         if (layer.type === 'html') {
             out.push({ key: htmlLayerCacheKey(layer), layer, ancestorPeakScale });
-        }
-        else if (layer.type === 'gpuParticles') {
-            const gp = layer;
-            const targets = gp.targets ?? [];
-            for (let ti = 0; ti < targets.length; ti++) {
-                const t = targets[ti];
-                if (t.kind === 'html' && t.html) {
-                    const w = Math.max(1, Math.round(t.htmlWidth ?? t.width ?? 760));
-                    const h = Math.max(1, Math.round(t.htmlHeight ?? t.height ?? 420));
-                    const dpr = Math.min(4, Math.max(1, t.dpr ?? 2));
-                    out.push({
-                        key: gpuParticleHtmlCacheKey(gp.id, t),
-                        layer: {
-                            id: `${gp.id}__t${ti}`,
-                            type: 'html',
-                            html: t.html,
-                            css: t.css,
-                            width: w,
-                            height: h,
-                            dpr,
-                        },
-                        ancestorPeakScale: 1,
-                        pinnedDpr: dpr,
-                    });
-                }
-            }
         }
         else if (layer.type === 'group' || layer.type === 'stack') {
             const nextScale = ancestorPeakScale * peakLayerScaleFactor(layer);

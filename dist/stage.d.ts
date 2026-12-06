@@ -1,15 +1,11 @@
 import { type BeatGrid, type BeatGridOptions } from './beats.js';
 import { Camera3D } from './camera3d.js';
 import type { BaseStageLook, NodeGlassOptions } from './looks/types.js';
-import type { MorphToOptions } from './nodes/particleMorph.js';
 import { Prop, type ActHelpers, type Action, type SpringSpec, type TweenOptions, type Vec3 } from './reactive.js';
 import { Soundtrack, type SoundtrackHandle, type SoundtrackOptions, type SoundtrackSource } from './soundtrack.js';
 import type { RenderAssetSource, SpringConfig } from './types.js';
 export type { CameraFlyToTarget } from './camera3d.js';
 export { Camera3D as CameraProxy } from './camera3d.js';
-type MorphActionFactory = (source: Node3D, target: Node3D, opts?: MorphToOptions) => Action;
-/** Internal registration hook called by `nodes/particleMorph.ts` to avoid ESM cycles. */
-export declare function registerMorphActionFactory(factory: MorphActionFactory): void;
 /** 16-element column-major 4x4 transformation matrix (WGSL `mat4x4<f32>` compatible). */
 export type Mat4 = Float32Array;
 export declare function mat4Identity(): Mat4;
@@ -109,11 +105,6 @@ export declare class Node3D {
     _stage: Stage | null;
     private readonly _children;
     constructor(opts?: Node3DOptions);
-    /**
-     * 1-line 150k GPU particle morph transition: shatters this node into physical GPU particles
-     * and reassembles them seamlessly into `target` with zero 1-frame pop.
-     */
-    morphTo(target: Node3D, opts?: MorphToOptions): Action;
     /** Optional dirty-hash cache key for GPU texture reuse (`null` = upload every frame). */
     getDirtyHash?(t: number): string | null;
     /** Optional zero-copy GPU texture source (e.g. HTMLVideoElement, ImageBitmap). */

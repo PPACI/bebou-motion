@@ -11,8 +11,7 @@ import {
  * Flagship Showcase: Pre-Projected Pixel CRT Retro Trailer (10s)
  *
  * `pixelLook({ virtualHeight: 240, palette: 'amberP3', crt: true })` amber phosphor
- * retro terminal booting a WebGPU core, then erupting into a 120k molten-spark
- * `morphTo` into the crisp trailer emblem.
+ * retro terminal booting a WebGPU core, hard-cutting on cue into the crisp trailer emblem.
  */
 export default function showcasePixelCrtTrailer(stage: Stage) {
   stage.background.setInitial('#120800');
@@ -33,7 +32,7 @@ export default function showcasePixelCrtTrailer(stage: Stage) {
       { text: 'SYS // BEBOU-MOTION KERNEL v2.0', kind: 'cmd' },
       { text: 'MOUNT WEBGPU COMPUTE PIPELINE... OK', kind: 'ok' },
       { text: 'VIRTUAL FRAMEBUFFER: 427x240 AMBER-P3', kind: 'out' },
-      { text: 'ALLOCATING 120,000 MOLTEN SPARKS...', kind: 'dim' },
+      { text: 'LOCKING SONY PVM PHOSPHOR MASK...', kind: 'dim' },
       { text: 'IGNITION SEQUENCE ENGAGED', kind: 'ok' },
     ],
     prompt: '>',
@@ -47,7 +46,7 @@ export default function showcasePixelCrtTrailer(stage: Stage) {
     bloomBoost: 0.5,
   });
 
-  // Crisp vector emblem revealed after the 120k molten spark morph
+  // Crisp vector emblem revealed on the hard CRT cut
   const emblem = new Node3D({
     id: 'crt-emblem',
     x: 0,
@@ -90,7 +89,7 @@ export default function showcasePixelCrtTrailer(stage: Stage) {
 
     ctx.fillStyle = '#FFB000';
     ctx.font = '700 22px ui-monospace, "SF Mono", Menlo, monospace';
-    ctx.fillText('SONY PVM CRT · 120K PARTICLES', cx, h * 0.82);
+    ctx.fillText('SONY PVM CRT · PRE-PROJECTED 240P', cx, h * 0.82);
   };
 
   rig.add(terminal, emblem);
@@ -110,15 +109,12 @@ export default function showcasePixelCrtTrailer(stage: Stage) {
         ),
         rig.rotY.fromTo(-14, 6, { duration: 3.4, ease: 'easeInOutSine' })
       ),
-      // Act 2 (3.6s - 6.0s): 120k molten amber spark morph into the retro emblem
+      // Act 2 (3.6s - 6.0s): Crisp CRT hard cut + 3D camera sweep into the retro emblem
       all(
-        terminal.morphTo(emblem, {
-          particles: 120_000,
-          duration: 2.1,
-          style: 'vortex',
-          shape: 'spark',
-          palette: ['#FFF0A8', '#FFB000', '#FF6B00', '#8F4200'],
-        }),
+        terminal.opacity.to(0, { duration: 0 }),
+        emblem.opacity.to(1, { duration: 0 }),
+        emblem.scale.fromTo(0.84, 1.0, { duration: 0.45, ease: spring.snappy }),
+        emblem.z.fromTo(-80, 40, { duration: 0.6, ease: 'easeOutCubic' }),
         stage.camera.flyTo(
           { x: 140, y: -16, z: 680, lookAt: emblem },
           { duration: 2.2, ease: 'easeInOutCubic' }

@@ -1,7 +1,7 @@
 import {
   CommandPalette3D,
+  LiquidGlass3D,
   MetricCounter,
-  ProductCard3D,
   spatialGlassLook,
   spring,
   Stage,
@@ -9,7 +9,7 @@ import {
 
 /**
  * 48-line Linear / Raycast Spatial Command Keynote Showcase (8s, 120 BPM)
- * Pairs `CommandPalette3D` (`⌘K` spotlight) + rolling `MetricCounter` + 3D `Camera3D` depth sweep.
+ * Pairs `CommandPalette3D` (`⌘K` spotlight) + rolling `MetricCounter` + raymarched `LiquidGlass3D` card.
  */
 export default function showcaseLinearCommand(stage: Stage) {
   const beat = stage.beats(120);
@@ -45,14 +45,20 @@ export default function showcaseLinearCommand(stage: Stage) {
     opacity: 0,
   });
 
-  const badge = new ProductCard3D({
+  const badge = new LiquidGlass3D({
     id: 'ship-badge',
-    variant: 'bento',
-    theme: 'dark',
+    material: 'obsidianGlass',
     kicker: '48 LINES OF TYPESCRIPT',
     title: 'bebou-motion',
-    subtitle: 'CommandPalette3D · MetricCounter · Live WebGPU',
+    subtitle: 'CommandPalette3D · MetricCounter · LiquidGlass3D',
     pills: ['120 Hz', 'Zero FFmpeg', 'MIT'],
+    accent: '#FFD23F',
+    width: 880,
+    height: 390,
+    depth: 64,
+    bevel: 20,
+    rotY: -16,
+    rotX: 6,
     z: 40,
     opacity: 0,
   });
@@ -74,8 +80,10 @@ export default function showcaseLinearCommand(stage: Stage) {
       stage.camera.orbitAround(metric, { yaw: 14, pitch: 4, distance: 820, duration: beat.dur(3.5), ease: spring.gentle }),
     )),
     beat.on(11, all(
-      metric.morphTo(badge, { particles: 100_000, duration: beat.dur(3.5), style: 'vortex', shape: 'spark', palette: ['#FFD23F', '#38BDF8', '#FFFFFF'] }),
-      stage.camera.flyTo({ x: 0, y: 0, z: 900, lookAt: badge }, { duration: beat.dur(4), ease: spring.gentle }),
+      metric.opacity.to(0, { duration: 0 }),
+      badge.reveal({ duration: beat.dur(1.5), fromZ: -90, fromRotY: -24, fromRotX: 10 }),
+      badge.rotY.to(12, { duration: beat.dur(4.5), ease: 'easeInOutCubic' }),
+      stage.camera.flyTo({ x: 0, y: 0, z: 900, lookAt: badge }, { duration: beat.dur(3.5), ease: spring.gentle }),
     )),
     beat.on(16, badge.scale.to(1, { duration: 0.01 })),
   ]);

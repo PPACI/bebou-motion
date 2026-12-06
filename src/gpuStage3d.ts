@@ -40,11 +40,6 @@ import {
 } from './looks/index.js';
 import { clamp } from './math.js';
 import {
-  PARTICLE_MORPH_UNIFORM_BYTES,
-  PARTICLE_MORPH_WGSL,
-  ParticleMorphField,
-} from './nodes/particleMorph.js';
-import {
   mat4Invert,
   mat4Multiply,
   mat4TransformPoint,
@@ -90,7 +85,6 @@ export interface RenderStageOptions {
 const MAX_MIP_LEVELS = 6;
 const MAX_SHADOW_CASTERS = 16;
 const BUF_UNIFORM = 0x0040;
-const BUF_STORAGE = 0x0080;
 const BUF_COPY_DST = 0x0008;
 const TEX_COPY_SRC = 0x01;
 const TEX_COPY_DST = 0x02;
@@ -438,23 +432,6 @@ interface FlattenedNode {
   orderIndex: number;
 }
 
-interface FlattenedMorphField {
-  field: ParticleMorphField;
-  worldOpacity: number;
-  emissive: number;
-}
-
-interface MorphGpuCacheEntry {
-  count: number;
-  bufferRef: Float32Array;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  storageBuf: any;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  uniformBuf: any;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  bindGroup: any;
-}
-
 interface NodeGpuCacheEntry {
   hash: string | null;
   texW: number;
@@ -530,10 +507,6 @@ export class GpuStage3D {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private swapQuadPipeline: any = null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private morphPipeline: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private morphAdditivePipeline: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private liquidGlassPipeline: any = null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private convertPipeline: any = null;
@@ -554,7 +527,6 @@ export class GpuStage3D {
   private lookBindGroups: Record<string, any> = {};
 
   private gpuCache = new Map<string, NodeGpuCacheEntry>();
-  private morphCache = new Map<string, MorphGpuCacheEntry>();
   private scratchCanvas: HTMLCanvasElement | null = null;
   private scratchCtx: CanvasRenderingContext2D | null = null;
 
@@ -707,44 +679,6 @@ export class GpuStage3D {
       primitive: { topology: 'triangle-list', cullMode: 'none' },
     });
 
-    const morphMod = dev.createShaderModule({ code: PARTICLE_MORPH_WGSL });
-    this.morphPipeline = dev.createRenderPipeline({
-      layout: 'auto',
-      vertex: { module: morphMod, entryPoint: 'vs_morph' },
-      fragment: {
-        module: morphMod,
-        entryPoint: 'fs_morph',
-        targets: [
-          {
-            format: this.stageFormat,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-            },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-    });
-    this.morphAdditivePipeline = dev.createRenderPipeline({
-      layout: 'auto',
-      vertex: { module: morphMod, entryPoint: 'vs_morph' },
-      fragment: {
-        module: morphMod,
-        entryPoint: 'fs_morph',
-        targets: [
-          {
-            format: this.stageFormat,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-            },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-    });
-
     const glassMod = dev.createShaderModule({ code: LIQUID_GLASS_3D_WGSL });
     this.liquidGlassPipeline = dev.createRenderPipeline({
       layout: 'auto',
@@ -887,16 +821,15 @@ export class GpuStage3D {
     }
   }
 
-  /** Flattens visible renderable nodes + active GPU/2D particle morph fields, sorted back-to-front. */
+  /** Flattens visible renderable nodes, sorted back-to-front. */
   private collectRenderables(
     stage: Stage,
     t: number,
     prevT: number,
     V: Mat4,
     useLive: boolean
-  ): { items: FlattenedNode[]; morphFields: FlattenedMorphField[] } {
+  ): FlattenedNode[] {
     const list: FlattenedNode[] = [];
-    const morphFields: FlattenedMorphField[] = [];
     const near = stage.camera.near;
     let orderIndex = 0;
 
@@ -905,20 +838,6 @@ export class GpuStage3D {
       if (!vis) return;
       const op = parentOpacity * (useLive ? node.opacity.value : node.opacity.at(t));
       if (op <= 1e-4) return;
-
-      if (node instanceof ParticleMorphField) {
-        if (node.isActiveAt(t)) {
-          morphFields.push({
-            field: node,
-            worldOpacity: clamp(op, 0, 1),
-            emissive: Math.max(0, useLive ? node.emissive.value : node.emissive.at(t)),
-          });
-        }
-        for (const child of node.children) {
-          walk(child, op, vis);
-        }
-        return;
-      }
 
       const isRenderable = Boolean(node.renderSurface || node.getTextureSource);
       if (isRenderable) {
@@ -978,7 +897,7 @@ export class GpuStage3D {
       return a.orderIndex - b.orderIndex;
     });
 
-    return { items: list, morphFields };
+    return list;
   }
 
   /** Renders `stage` at time `t` (or current live state when `opts.skipSeek === true`). */
@@ -1004,10 +923,10 @@ export class GpuStage3D {
       : stage.camera.getViewProjectionMatrix(aspect, prevT);
 
     const hasGpu = Boolean(this.device && this.gpuCtx);
-    const { items, morphFields } = this.collectRenderables(stage, t, prevT, V, useLive);
+    const items = this.collectRenderables(stage, t, prevT, V, useLive);
 
     if (!hasGpu) {
-      this.renderCanvas2DFallback(stage, items, morphFields, evalT, t);
+      this.renderCanvas2DFallback(stage, items, evalT, t);
       return;
     }
 
@@ -1052,7 +971,7 @@ export class GpuStage3D {
       this.encodeMipChain(encoder, cache);
     }
 
-    // 2. Render Linear HDR stage (background clear + optional studio floor + 3D quads + GPU particle morphs)
+    // 2. Render Linear HDR stage (background clear + optional studio floor + 3D quads + raymarched LiquidGlass3D)
     const bgHex = useLive ? stage.background.value : stage.background.at(t);
     const [bgSr, bgSg, bgSb] = parseHexRgb01(bgHex);
     const bgR = srgbChannelToLinear(bgSr);
@@ -1174,14 +1093,6 @@ export class GpuStage3D {
       stagePass.draw(6);
     }
 
-    // Native single-draw-call GPU instanced particle morph fields (up to 150k particles each)
-    if (morphFields.length > 0 && this.morphPipeline) {
-      for (const mf of morphFields) {
-        const useAdditive = mf.field.blend === 'additive' && this.morphAdditivePipeline;
-        stagePass.setPipeline(useAdditive ? this.morphAdditivePipeline : this.morphPipeline);
-        this.encodeParticleMorph(stagePass, mf, VP, t, targetW, targetH, Boolean(useAdditive));
-      }
-    }
     stagePass.end();
 
     // 3. Post-process Look (or default AgX/ACES tone-map when look is null or mix <= 0.001) -> swapchain sRGB
@@ -1300,53 +1211,6 @@ export class GpuStage3D {
     uData[61] = velScale;
 
     this.device.queue.writeBuffer(cache.uniformBuf, 0, uData);
-  }
-
-  private encodeParticleMorph(
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    pass: any,
-    mf: FlattenedMorphField,
-    VP: Mat4,
-    t: number,
-    stageW: number,
-    stageH: number,
-    useAdditive = false
-  ): void {
-    const dev = this.device;
-    const { field, worldOpacity, emissive } = mf;
-    const cpuData = field.buildGpuInstanceBuffer(t);
-    const cacheKey = `${field.id}:${useAdditive ? 'add' : 'alpha'}`;
-    let entry = this.morphCache.get(cacheKey);
-    const targetPipeline = useAdditive && this.morphAdditivePipeline ? this.morphAdditivePipeline : this.morphPipeline;
-    if (!entry || entry.bufferRef !== cpuData || entry.count !== field.count) {
-      entry?.storageBuf?.destroy?.();
-      const storageBuf = dev.createBuffer({
-        size: cpuData.byteLength,
-        usage: BUF_STORAGE | BUF_COPY_DST,
-      });
-      dev.queue.writeBuffer(storageBuf, 0, cpuData);
-      const uniformBuf =
-        entry?.uniformBuf ??
-        dev.createBuffer({
-          size: PARTICLE_MORPH_UNIFORM_BYTES,
-          usage: BUF_UNIFORM | BUF_COPY_DST,
-        });
-      const bindGroup = dev.createBindGroup({
-        layout: targetPipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: uniformBuf } },
-          { binding: 1, resource: { buffer: storageBuf } },
-        ],
-      });
-      entry = { count: field.count, bufferRef: cpuData, storageBuf, uniformBuf, bindGroup };
-      this.morphCache.set(cacheKey, entry);
-    }
-
-    const pointScale = clamp(stageH / 720, 0.4, 3.0);
-    const uData = field.buildGpuUniformData(VP, t, stageW, stageH, pointScale, worldOpacity, emissive);
-    dev.queue.writeBuffer(entry.uniformBuf, 0, uData);
-    pass.setBindGroup(0, entry.bindGroup);
-    pass.draw(6, entry.count);
   }
 
   private ensureNodeGpuTexture(
@@ -1613,7 +1477,6 @@ export class GpuStage3D {
   private renderCanvas2DFallback(
     stage: Stage,
     items: FlattenedNode[],
-    morphFields: FlattenedMorphField[],
     evalT: number | undefined,
     t: number
   ): void {
@@ -1737,12 +1600,6 @@ export class GpuStage3D {
         ctx.restore();
       }
     }
-    for (const mf of morphFields) {
-      ctx.save();
-      ctx.globalAlpha = mf.worldOpacity;
-      mf.field.renderSurface(ctx, cw, ch, t);
-      ctx.restore();
-    }
     ctx.restore();
   }
 
@@ -1767,11 +1624,6 @@ export class GpuStage3D {
       c.glassUniformBuf?.destroy?.();
     }
     this.gpuCache.clear();
-    for (const m of this.morphCache.values()) {
-      m.storageBuf?.destroy?.();
-      m.uniformBuf?.destroy?.();
-    }
-    this.morphCache.clear();
     this.cache2d.clear();
   }
 }
