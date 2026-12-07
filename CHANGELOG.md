@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using s
 
 ## [Unreleased]
 
+### Fixed
+- **CLI & WebGPU Media Polish (`src/nodes/videoPlate.ts`, `src/nodes/audioOrb3d.ts`, `src/stageExporter.ts`, `src/blocks/edgeGlowFrame.ts`, `cli/bebou-motion.mjs`)**:
+  - `VideoPlate.prepare(t)` now waits for initial `loadeddata`/`canplay` readiness before seeking and confirms `readyState >= 2` after seek, paired with HTTP `Range` (`206 Partial Content`) serving in `cli/bebou-motion.mjs` `/assets/` for zero-black-frame deterministic `.mp4` embedding.
+  - `exportStageToMp4()` now attaches CLI/export `--soundtrack` decoded audio to `stage.useSoundtrack()` automatically so `AudioOrb3D` and FFT-reactive scenes respond to real 1D audio bands during offline MP4 renders.
+  - Widened `AudioOrb3D` default quad bounds (`radius * 4.8`) to eliminate outer radial halo clipping, and softened `EdgeGlowFrame` multi-pass feathering.
+
 ### Removed
 - **Heavy 150k GPU Particle-Morph Engine (`ParticleMorphField`, `node.morphTo()`, `GpuParticlesEngine`, `type: 'gpuParticles'`)**: deleted `src/nodes/particleMorph.ts`, `src/gpuParticlesEngine.ts`, `src/gpuParticlesSampler.ts`, `src/gpuParticlesFallback2d.ts`, and their tests (~6.4k lines / ~200 KB removed) in favor of true volumetric raymarched `LiquidGlass3D` (`.flipTo()` / `.reveal()`), crisp beat-locked cuts (`stage.beats(bpm)`), and continuous 3D camera choreography. Lightweight ambient Canvas2D VFX (`type: 'particles'` for `fire`, `smoke`, `embers`, `spores`, `aura`, `snow`, `rain`) remain intact.
 

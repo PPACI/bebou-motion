@@ -89,35 +89,35 @@ export class EdgeGlowFrame extends Node3D {
         // Clip cleanly to the outer viewport bounds
         traceRoundedRect(ctx, 0, 0, w, h, r);
         ctx.clip();
-        // Silky Apple Intelligence-style Gaussian perimeter glow (zero stepped bands or plaid grid)
+        // Silky smooth multi-pass Gaussian perimeter glow with soft inner feather (zero 8-bit inner cutoff box)
         const hasFilter = typeof ctx.filter === 'string';
-        const blurWide = Math.round(clamp(th * 0.85, 18, 64));
-        const blurTight = Math.round(clamp(th * 0.28, 8, 24));
+        const blurWide = Math.round(clamp(th * 1.15, 24, 72));
+        const blurTight = Math.round(clamp(th * 0.35, 10, 26));
         if (hasFilter) {
-            // Pass 1: Wide velvety inward-bleeding chromatic aura
+            // Pass 1: Wide velvety inward-bleeding chromatic aura pushed slightly outside edge so tail tapers smoothly
             ctx.save();
             ctx.filter = `blur(${blurWide}px)`;
-            ctx.globalAlpha = clamp(0.72 * inten, 0, 0.95);
+            ctx.globalAlpha = clamp(0.52 * inten, 0, 0.8);
             ctx.strokeStyle = primaryGrad;
-            ctx.lineWidth = th * 1.45;
-            traceRoundedRect(ctx, 0, 0, w, h, r);
+            ctx.lineWidth = th * 1.15;
+            traceRoundedRect(ctx, -th * 0.15, -th * 0.15, w + th * 0.3, h + th * 0.3, r);
             ctx.stroke();
             ctx.restore();
             // Pass 2: Counter-rotating secondary chromatic wash for living iridescent shift
             ctx.save();
-            ctx.filter = `blur(${Math.round(blurWide * 0.65)}px)`;
-            ctx.globalAlpha = clamp(0.55 * inten, 0, 0.88);
+            ctx.filter = `blur(${Math.round(blurWide * 0.72)}px)`;
+            ctx.globalAlpha = clamp(0.42 * inten, 0, 0.72);
             ctx.strokeStyle = secondaryGrad;
-            ctx.lineWidth = th * 0.88;
-            traceRoundedRect(ctx, 0, 0, w, h, r);
+            ctx.lineWidth = th * 0.75;
+            traceRoundedRect(ctx, -th * 0.1, -th * 0.1, w + th * 0.2, h + th * 0.2, r);
             ctx.stroke();
             ctx.restore();
             // Pass 3: Tight luminous perimeter core hugging the viewport edge
             ctx.save();
             ctx.filter = `blur(${blurTight}px)`;
-            ctx.globalAlpha = clamp(0.85 * inten, 0, 1);
+            ctx.globalAlpha = clamp(0.75 * inten, 0, 0.95);
             ctx.strokeStyle = primaryGrad;
-            ctx.lineWidth = Math.max(8, th * 0.34);
+            ctx.lineWidth = Math.max(8, th * 0.32);
             traceRoundedRect(ctx, 0, 0, w, h, r);
             ctx.stroke();
             ctx.restore();

@@ -8262,6 +8262,35 @@ var VideoPlate = class extends Node3D {
     if (!isVideoElement(this.source))
       return;
     const video = this.source;
+    if (video.readyState < 2) {
+      await new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled)
+            return;
+          settled = true;
+          clearTimeout(timer);
+          if (typeof video.removeEventListener === "function") {
+            video.removeEventListener("loadeddata", done);
+            video.removeEventListener("canplay", done);
+            video.removeEventListener("error", done);
+          }
+          resolve();
+        };
+        const timer = setTimeout(done, 4e3);
+        if (typeof video.addEventListener === "function") {
+          video.addEventListener("loadeddata", done, { once: true });
+          video.addEventListener("canplay", done, { once: true });
+          video.addEventListener("error", done, { once: true });
+        }
+        try {
+          if (video.readyState === 0 && typeof video.load === "function") {
+            video.load();
+          }
+        } catch {
+        }
+      });
+    }
     const targetTime = this.getMediaTime(t);
     if (Math.abs(video.currentTime - targetTime) < 1e-3 && video.readyState >= 2) {
       return;
@@ -8274,13 +8303,27 @@ var VideoPlate = class extends Node3D {
         settled = true;
         clearTimeout(timer);
         if (typeof video.removeEventListener === "function") {
-          video.removeEventListener("seeked", done);
+          video.removeEventListener("seeked", onSeeked);
+          video.removeEventListener("canplay", onCanPlay);
         }
         resolve();
       };
-      const timer = setTimeout(done, 150);
+      const onCanPlay = () => {
+        if (video.readyState >= 2)
+          done();
+      };
+      const onSeeked = () => {
+        if (video.readyState >= 2) {
+          done();
+        } else if (typeof video.addEventListener === "function") {
+          video.addEventListener("canplay", onCanPlay, { once: true });
+        } else {
+          done();
+        }
+      };
+      const timer = setTimeout(done, 1500);
       if (typeof video.addEventListener === "function") {
-        video.addEventListener("seeked", done, { once: true });
+        video.addEventListener("seeked", onSeeked, { once: true });
       }
       try {
         video.currentTime = targetTime;
@@ -9643,7 +9686,7 @@ var AudioOrb3D = class extends Node3D {
   soundtrack;
   constructor(opts = {}) {
     const radius = Math.max(24, opts.radius ?? 150);
-    const defaultSize = Math.ceil(radius * 3.4);
+    const defaultSize = Math.ceil(radius * 4.8);
     super({
       ...opts,
       width: opts.width ?? defaultSize,
@@ -10413,30 +10456,30 @@ var EdgeGlowFrame = class extends Node3D {
     traceRoundedRect(ctx, 0, 0, w, h, r);
     ctx.clip();
     const hasFilter = typeof ctx.filter === "string";
-    const blurWide = Math.round(clamp(th * 0.85, 18, 64));
-    const blurTight = Math.round(clamp(th * 0.28, 8, 24));
+    const blurWide = Math.round(clamp(th * 1.15, 24, 72));
+    const blurTight = Math.round(clamp(th * 0.35, 10, 26));
     if (hasFilter) {
       ctx.save();
       ctx.filter = `blur(${blurWide}px)`;
-      ctx.globalAlpha = clamp(0.72 * inten, 0, 0.95);
+      ctx.globalAlpha = clamp(0.52 * inten, 0, 0.8);
       ctx.strokeStyle = primaryGrad;
-      ctx.lineWidth = th * 1.45;
-      traceRoundedRect(ctx, 0, 0, w, h, r);
+      ctx.lineWidth = th * 1.15;
+      traceRoundedRect(ctx, -th * 0.15, -th * 0.15, w + th * 0.3, h + th * 0.3, r);
       ctx.stroke();
       ctx.restore();
       ctx.save();
-      ctx.filter = `blur(${Math.round(blurWide * 0.65)}px)`;
-      ctx.globalAlpha = clamp(0.55 * inten, 0, 0.88);
+      ctx.filter = `blur(${Math.round(blurWide * 0.72)}px)`;
+      ctx.globalAlpha = clamp(0.42 * inten, 0, 0.72);
       ctx.strokeStyle = secondaryGrad;
-      ctx.lineWidth = th * 0.88;
-      traceRoundedRect(ctx, 0, 0, w, h, r);
+      ctx.lineWidth = th * 0.75;
+      traceRoundedRect(ctx, -th * 0.1, -th * 0.1, w + th * 0.2, h + th * 0.2, r);
       ctx.stroke();
       ctx.restore();
       ctx.save();
       ctx.filter = `blur(${blurTight}px)`;
-      ctx.globalAlpha = clamp(0.85 * inten, 0, 1);
+      ctx.globalAlpha = clamp(0.75 * inten, 0, 0.95);
       ctx.strokeStyle = primaryGrad;
-      ctx.lineWidth = Math.max(8, th * 0.34);
+      ctx.lineWidth = Math.max(8, th * 0.32);
       traceRoundedRect(ctx, 0, 0, w, h, r);
       ctx.stroke();
       ctx.restore();
@@ -53819,6 +53862,9 @@ async function exportStageToMp4(stage, opts = {}) {
   let audioSourceClosed = false;
   try {
     const soundtrack = await resolveStageSoundtrack(stage, opts.soundtrack);
+    if (soundtrack && !stage.getSoundtrack()) {
+      stage.useSoundtrack(soundtrack);
+    }
     const rawAudioSlice = soundtrack && soundtrack.durationSec > 0 ? soundtrack.slicePcm(range.fromSec, range.toSec) : null;
     const audioSlice = rawAudioSlice && Math.min(rawAudioSlice.left.length, rawAudioSlice.right.length) > 0 && Number.isFinite(rawAudioSlice.sampleRate) && rawAudioSlice.sampleRate >= 8e3 && rawAudioSlice.sampleRate <= 96e3 ? rawAudioSlice : null;
     const target = new BufferTarget();

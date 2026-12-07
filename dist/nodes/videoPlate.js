@@ -137,6 +137,38 @@ export class VideoPlate extends Node3D {
         if (!isVideoElement(this.source))
             return;
         const video = this.source;
+        // Wait for initial metadata/frame data so `duration` and seeking work on frame 0.
+        if (video.readyState < 2) {
+            await new Promise((resolve) => {
+                let settled = false;
+                const done = () => {
+                    if (settled)
+                        return;
+                    settled = true;
+                    clearTimeout(timer);
+                    if (typeof video.removeEventListener === 'function') {
+                        video.removeEventListener('loadeddata', done);
+                        video.removeEventListener('canplay', done);
+                        video.removeEventListener('error', done);
+                    }
+                    resolve();
+                };
+                const timer = setTimeout(done, 4000);
+                if (typeof video.addEventListener === 'function') {
+                    video.addEventListener('loadeddata', done, { once: true });
+                    video.addEventListener('canplay', done, { once: true });
+                    video.addEventListener('error', done, { once: true });
+                }
+                try {
+                    if (video.readyState === 0 && typeof video.load === 'function') {
+                        video.load();
+                    }
+                }
+                catch {
+                    // Ignore load trigger failures in mock environments
+                }
+            });
+        }
         const targetTime = this.getMediaTime(t);
         if (Math.abs(video.currentTime - targetTime) < 1e-3 && video.readyState >= 2) {
             return;
@@ -149,13 +181,29 @@ export class VideoPlate extends Node3D {
                 settled = true;
                 clearTimeout(timer);
                 if (typeof video.removeEventListener === 'function') {
-                    video.removeEventListener('seeked', done);
+                    video.removeEventListener('seeked', onSeeked);
+                    video.removeEventListener('canplay', onCanPlay);
                 }
                 resolve();
             };
-            const timer = setTimeout(done, 150);
+            const onCanPlay = () => {
+                if (video.readyState >= 2)
+                    done();
+            };
+            const onSeeked = () => {
+                if (video.readyState >= 2) {
+                    done();
+                }
+                else if (typeof video.addEventListener === 'function') {
+                    video.addEventListener('canplay', onCanPlay, { once: true });
+                }
+                else {
+                    done();
+                }
+            };
+            const timer = setTimeout(done, 1500);
             if (typeof video.addEventListener === 'function') {
-                video.addEventListener('seeked', done, { once: true });
+                video.addEventListener('seeked', onSeeked, { once: true });
             }
             try {
                 video.currentTime = targetTime;

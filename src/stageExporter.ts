@@ -124,6 +124,9 @@ export async function exportStageToMp4(
 
   try {
     const soundtrack = await resolveStageSoundtrack(stage, opts.soundtrack);
+    if (soundtrack && !stage.getSoundtrack()) {
+      stage.useSoundtrack(soundtrack);
+    }
     const rawAudioSlice: SoundtrackSlice | null =
       soundtrack && soundtrack.durationSec > 0
         ? soundtrack.slicePcm(range.fromSec, range.toSec)

@@ -164,7 +164,7 @@ export class AudioOrb3D extends Node3D {
 
   constructor(opts: AudioOrb3DOptions = {}) {
     const radius = Math.max(24, opts.radius ?? 150);
-    const defaultSize = Math.ceil(radius * 3.4);
+    const defaultSize = Math.ceil(radius * 4.8);
     super({
       ...opts,
       width: opts.width ?? defaultSize,

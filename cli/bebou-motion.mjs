@@ -608,8 +608,28 @@ run().catch((err) => reportFatal(err));
         return;
       }
       const ext = extname(abs).toLowerCase();
-      res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream' });
-      createReadStream(abs).pipe(res);
+      const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
+      const fileSize = statSync(abs).size;
+      const rangeHeader = req.headers.range;
+      if (rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader)) {
+        const [startStr, endStr] = rangeHeader.replace(/^bytes=/, '').split('-');
+        const start = startStr ? Math.min(fileSize - 1, Number(startStr)) : 0;
+        const end = endStr ? Math.min(fileSize - 1, Number(endStr)) : fileSize - 1;
+        res.writeHead(206, {
+          'Content-Type': contentType,
+          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': end - start + 1,
+        });
+        createReadStream(abs, { start, end }).pipe(res);
+      } else {
+        res.writeHead(200, {
+          'Content-Type': contentType,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': fileSize,
+        });
+        createReadStream(abs).pipe(res);
+      }
       return;
     }
     if (urlPath === '/upload' && req.method === 'POST') {
