@@ -73,6 +73,8 @@ export declare class GpuStage3D {
     private quadPipeline;
     private swapQuadPipeline;
     private liquidGlassPipeline;
+    private ditherWavePipeline;
+    private lightRibbonPipeline;
     private convertPipeline;
     private downPipeline;
     private tonePipeline;
@@ -82,6 +84,8 @@ export declare class GpuStage3D {
     private lookUniformBufs;
     private lookBindGroups;
     private gpuCache;
+    private ditherWaveCache;
+    private lightRibbonCache;
     private scratchCanvas;
     private scratchCtx;
     private ctx2d;
@@ -101,6 +105,9 @@ export declare class GpuStage3D {
     render(stage: Stage, t: number, opts?: RenderStageOptions): void;
     private writeQuadUniforms;
     private ensureNodeGpuTexture;
+    private getAssetDimensions;
+    private ensureLightRibbonCache;
+    private ensureDitherWaveGpuTextures;
     private encodeMipChain;
     private encodeFloor;
     private renderCanvas2DFallback;

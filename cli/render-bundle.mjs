@@ -2645,6 +2645,254 @@ __export(gpuStage3d_exports, {
   GpuStage3D: () => GpuStage3D
 });
 
+// dist/htmlRaster.js
+var DEFAULT_FONT_STACK = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif';
+var BASE_HTML_CSS = `
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+.bm-root {
+  width: 100%;
+  height: 100%;
+  font-family: ${DEFAULT_FONT_STACK};
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+  color: #18181B;
+}
+`;
+var loadedFontCache = /* @__PURE__ */ new Map();
+function arrayBufferToBase64(buf) {
+  const bytes2 = new Uint8Array(buf);
+  let bin = "";
+  const chunk = 32768;
+  for (let i = 0; i < bytes2.length; i += chunk) {
+    bin += String.fromCharCode(...bytes2.subarray(i, Math.min(bytes2.length, i + chunk)));
+  }
+  return btoa(bin);
+}
+function guessFontFormat(src) {
+  const lower = src.toLowerCase();
+  if (lower.includes(".woff2") || lower.startsWith("data:font/woff2")) {
+    return { mime: "font/woff2", format: "woff2" };
+  }
+  if (lower.includes(".woff") || lower.startsWith("data:font/woff")) {
+    return { mime: "font/woff", format: "woff" };
+  }
+  if (lower.includes(".otf") || lower.startsWith("data:font/otf")) {
+    return { mime: "font/otf", format: "opentype" };
+  }
+  return { mime: "font/ttf", format: "truetype" };
+}
+async function prepareSceneFonts(scene) {
+  if (!scene.fonts || scene.fonts.length === 0 || typeof document === "undefined" || typeof fetch === "undefined") {
+    return "";
+  }
+  const cssBlocks = [];
+  for (const font of scene.fonts) {
+    if (!font.family || !font.src)
+      continue;
+    const cacheKey = `${font.family}|${font.weight ?? ""}|${font.style ?? ""}|${font.src}`;
+    const cached = loadedFontCache.get(cacheKey);
+    if (cached !== void 0) {
+      if (cached)
+        cssBlocks.push(cached);
+      continue;
+    }
+    try {
+      const resp = await fetch(font.src);
+      if (!resp.ok) {
+        loadedFontCache.set(cacheKey, "");
+        continue;
+      }
+      const buf = await resp.arrayBuffer();
+      const { mime, format } = guessFontFormat(font.src);
+      if (typeof FontFace !== "undefined") {
+        const face = new FontFace(font.family, buf, {
+          weight: font.weight ?? "100 900",
+          style: font.style ?? "normal"
+        });
+        await face.load();
+        document.fonts.add(face);
+      }
+      const b64 = arrayBufferToBase64(buf);
+      const css = `@font-face {
+  font-family: '${font.family.replace(/'/g, "\\'")}';
+  font-style: ${font.style ?? "normal"};
+  font-weight: ${font.weight ?? "100 900"};
+  src: url('data:${mime};base64,${b64}') format('${format}');
+}`;
+      loadedFontCache.set(cacheKey, css);
+      cssBlocks.push(css);
+    } catch {
+      loadedFontCache.set(cacheKey, "");
+    }
+  }
+  if (document.fonts && "ready" in document.fonts) {
+    await document.fonts.ready;
+  }
+  return cssBlocks.join("\n");
+}
+function htmlLayerCacheKey(layer) {
+  const dpr = layer.dpr ?? 2;
+  return `__html__:${layer.id}:${layer.width}x${layer.height}@${dpr}:${layer.html.length}:${layer.css?.length ?? 0}`;
+}
+var MAX_HTML_TEXTURE_DIM = 4096;
+function peakAnimatableAbs(prop, fallback) {
+  if (prop === void 0)
+    return Math.abs(fallback);
+  if (typeof prop === "number")
+    return Number.isFinite(prop) ? Math.abs(prop) : Math.abs(fallback);
+  if (prop.length === 0)
+    return Math.abs(fallback);
+  let peak = 0;
+  for (let i = 0; i < prop.length; i++) {
+    const v = Math.abs(prop[i].value);
+    if (Number.isFinite(v) && v > peak)
+      peak = v;
+  }
+  return peak > 0 ? peak : Math.abs(fallback);
+}
+function peakAnimatableSigned(prop, fallback) {
+  if (prop === void 0)
+    return fallback;
+  if (typeof prop === "number")
+    return Number.isFinite(prop) ? prop : fallback;
+  if (prop.length === 0)
+    return fallback;
+  let peak = prop[0].value;
+  for (let i = 1; i < prop.length; i++) {
+    const v = prop[i].value;
+    if (Number.isFinite(v) && v > peak)
+      peak = v;
+  }
+  return Number.isFinite(peak) ? peak : fallback;
+}
+function peakLayerScaleFactor(layer) {
+  const s = peakAnimatableAbs(layer.scale, 1);
+  const sx = layer.scaleX !== void 0 ? peakAnimatableAbs(layer.scaleX, 1) : s;
+  const sy = layer.scaleY !== void 0 ? peakAnimatableAbs(layer.scaleY, 1) : s;
+  const peakZ = peakAnimatableSigned(layer.z, 0);
+  const persp = Math.max(200, layer.perspective ?? 1200);
+  const zBoost = peakZ > 0 ? persp / Math.max(200, persp - peakZ) : 1;
+  return Math.max(0.1, Math.max(sx, sy) * zBoost);
+}
+function peakSceneCameraZoom(scene) {
+  const kfs = scene.camera;
+  if (!kfs || kfs.length === 0)
+    return 1;
+  let peak = 1;
+  for (let i = 0; i < kfs.length; i++) {
+    const z = kfs[i].zoom;
+    if (Number.isFinite(z) && z > peak)
+      peak = z;
+  }
+  return peak;
+}
+function computeHtmlPeakDpr(scene, layer, ancestorPeakScale = 1, minDpr) {
+  const maxDim = Math.max(1, Math.round(layer.width), Math.round(layer.height));
+  const maxSafeDpr = Math.max(1, MAX_HTML_TEXTURE_DIM / maxDim);
+  if (layer.dpr !== void 0 && Number.isFinite(layer.dpr)) {
+    const pinned = clamp(layer.dpr, 1, 4);
+    return Math.max(1, Math.min(pinned, maxSafeDpr));
+  }
+  const camPeak = layer.fixed ? 1 : peakSceneCameraZoom(scene);
+  const peakScale = peakLayerScaleFactor(layer) * Math.max(0.1, ancestorPeakScale) * camPeak;
+  const baseDpr = clamp(Math.max(2, minDpr ?? 2), 2, 4);
+  const dynamicDpr = clamp(Math.ceil(peakScale * baseDpr), baseDpr, 4);
+  return Math.max(1, Math.min(dynamicDpr, maxSafeDpr));
+}
+function collectHtmlRasterItems(layers, ancestorPeakScale = 1, out = []) {
+  for (const layer of layers) {
+    if (layer.type === "html") {
+      out.push({ key: htmlLayerCacheKey(layer), layer, ancestorPeakScale });
+    } else if (layer.type === "group" || layer.type === "stack") {
+      const nextScale = ancestorPeakScale * peakLayerScaleFactor(layer);
+      collectHtmlRasterItems(layer.children, nextScale, out);
+    }
+  }
+  return out;
+}
+async function rasterizeHtmlLayer(layer, minDpr, extraCss = "", defaultFontFamily) {
+  const w = Math.max(1, Math.round(layer.width));
+  const h = Math.max(1, Math.round(layer.height));
+  const maxSafeDpr = Math.max(1, MAX_HTML_TEXTURE_DIM / Math.max(w, h));
+  const desiredDpr = layer.dpr !== void 0 && Number.isFinite(layer.dpr) ? clamp(layer.dpr, 1, 4) : clamp(Math.max(2, minDpr ?? 2), 1, 4);
+  const dpr = Math.max(1, Math.min(maxSafeDpr, desiredDpr));
+  const outW = Math.min(MAX_HTML_TEXTURE_DIM, Math.max(1, Math.round(w * dpr)));
+  const outH = Math.min(MAX_HTML_TEXTURE_DIM, Math.max(1, Math.round(h * dpr)));
+  const fontOverride = defaultFontFamily ? `.bm-root { font-family: ${defaultFontFamily}, ${DEFAULT_FONT_STACK}; }` : "";
+  const css = `${extraCss}
+${BASE_HTML_CSS}
+${fontOverride}
+${layer.css ?? ""}`.replaceAll("]]>", "]]]]><![CDATA[>");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${outW}" height="${outH}" viewBox="0 0 ${w} ${h}">
+  <foreignObject x="0" y="0" width="${w}" height="${h}">
+    <div xmlns="http://www.w3.org/1999/xhtml" class="bm-root">
+      <style><![CDATA[${css}]]></style>
+      ${layer.html}
+    </div>
+  </foreignObject>
+</svg>`;
+  const img = new Image();
+  img.decoding = "async";
+  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  await img.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  }
+  if (typeof createImageBitmap === "function") {
+    try {
+      return await createImageBitmap(canvas);
+    } catch {
+      return canvas;
+    }
+  }
+  return canvas;
+}
+async function prepareSceneHtmlAssets(scene, assets, options) {
+  const resolved = assets ?? { images: /* @__PURE__ */ new Map() };
+  if (typeof document === "undefined" || typeof Image === "undefined") {
+    return resolved;
+  }
+  const fontCss = await prepareSceneFonts(scene);
+  const minDpr = options?.minDpr;
+  const htmlItems = collectHtmlRasterItems(scene.layers);
+  const unique = /* @__PURE__ */ new Map();
+  for (const item of htmlItems) {
+    const l = item.layer;
+    const key = item.key;
+    const targetDpr = item.pinnedDpr !== void 0 ? item.pinnedDpr : computeHtmlPeakDpr(scene, l, item.ancestorPeakScale, minDpr);
+    const minNeededW = Math.min(MAX_HTML_TEXTURE_DIM, Math.round(Math.max(1, Math.round(l.width)) * targetDpr)) - 2;
+    const existing = resolved.images.get(key);
+    const existingW = existing && "width" in existing ? existing.width : 0;
+    const queued = unique.get(key);
+    if (!existing || existingW < minNeededW) {
+      if (!queued || targetDpr > queued.targetDpr) {
+        unique.set(key, { layer: l, targetDpr });
+      }
+    }
+  }
+  if (unique.size === 0)
+    return resolved;
+  const entries = [...unique.entries()];
+  const bitmaps = await Promise.all(entries.map(([, entry]) => rasterizeHtmlLayer(entry.layer, entry.targetDpr, fontCss, scene.fontFamily)));
+  for (let i = 0; i < entries.length; i++) {
+    const key = entries[i][0];
+    const prev = resolved.images.get(key);
+    resolved.images.set(key, bitmaps[i]);
+    if (prev && typeof prev.close === "function") {
+      try {
+        prev.close();
+      } catch {
+      }
+    }
+  }
+  return resolved;
+}
+
 // dist/webgpu.js
 var webgpu_exports = {};
 __export(webgpu_exports, {
@@ -4825,32 +5073,1492 @@ function drawAccentIcon(ctx, kind, cx, cy, size, color) {
   ctx.restore();
 }
 
+// dist/blocks/ditherWaveCard.js
+var DITHER_WAVE_PALETTES = {
+  iridescent: ["#7C3AED", "#EC4899", "#F97316", "#FACC15", "#22D3EE"],
+  bebou: ["#A78BFA", "#EC4899", "#FFD23F", "#FB923C", "#38BDF8"],
+  cobalt: ["#1E3A8A", "#2563EB", "#38BDF8", "#A5F3FC", "#818CF8"],
+  nothing: ["#D71921", "#EF4444", "#FFFFFF", "#A1A1AA", "#F97316"]
+};
+var DITHER_WAVE_UNIFORM_FLOATS = 52;
+var DITHER_WAVE_UNIFORM_BYTES = DITHER_WAVE_UNIFORM_FLOATS * 4;
+function closeBitmapSafe(asset) {
+  if (asset && typeof asset.close === "function") {
+    try {
+      asset.close();
+    } catch {
+    }
+  }
+}
+function resolveDitherWavePhase(rawProgress) {
+  const safe = Number.isFinite(rawProgress) ? Math.max(0, rawProgress) : 0;
+  const phase2 = safe - Math.floor(safe * 0.5) * 2;
+  if (phase2 <= 1e-3 || phase2 >= 1.999) {
+    return {
+      curFace: "before",
+      nextFace: "after",
+      frac: 0,
+      atRest: true,
+      restFace: "before"
+    };
+  }
+  if (Math.abs(phase2 - 1) <= 1e-3) {
+    return {
+      curFace: "after",
+      nextFace: "before",
+      frac: 0,
+      atRest: true,
+      restFace: "after"
+    };
+  }
+  if (phase2 < 1) {
+    return {
+      curFace: "before",
+      nextFace: "after",
+      frac: phase2,
+      atRest: false,
+      restFace: "before"
+    };
+  }
+  return {
+    curFace: "after",
+    nextFace: "before",
+    frac: phase2 - 1,
+    atRest: false,
+    restFace: "after"
+  };
+}
+function resolveDitherWaveOrigin(origin = "bottom") {
+  if (Array.isArray(origin)) {
+    const ox = Number.isFinite(origin[0]) ? origin[0] : 0.5;
+    const oy = Number.isFinite(origin[1]) ? origin[1] : 1.05;
+    return { x: ox, y: oy, mode: 4 };
+  }
+  switch (origin) {
+    case "top":
+      return { x: 0.5, y: -0.05, mode: 1 };
+    case "left":
+      return { x: -0.05, y: 0.5, mode: 2 };
+    case "right":
+      return { x: 1.05, y: 0.5, mode: 3 };
+    case "center":
+      return { x: 0.5, y: 0.5, mode: 4 };
+    case "bottom":
+    default:
+      return { x: 0.5, y: 1.05, mode: 0 };
+  }
+}
+function resolveDitherWavePalette(palette = "iridescent") {
+  if (typeof palette === "string") {
+    const preset = DITHER_WAVE_PALETTES[palette] ?? DITHER_WAVE_PALETTES.iridescent;
+    return [preset[0], preset[1], preset[2], preset[3], preset[4]];
+  }
+  if (!palette || palette.length === 0) {
+    const d = DITHER_WAVE_PALETTES.iridescent;
+    return [d[0], d[1], d[2], d[3], d[4]];
+  }
+  if (palette.length === 1) {
+    const c = palette[0];
+    return [c, c, c, c, c];
+  }
+  const out = [];
+  const last2 = palette.length - 1;
+  for (let i = 0; i < 5; i++) {
+    const idx = Math.round(i / 4 * last2);
+    out.push(palette[clamp(idx, 0, last2)]);
+  }
+  return [out[0], out[1], out[2], out[3], out[4]];
+}
+function hexToRgba(hex, alpha) {
+  const [r, g, b] = parseHexRgb01(hex);
+  return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${clamp(alpha, 0, 1).toFixed(3)})`;
+}
+var DITHER_WAVE_CARD_WGSL = (
+  /* wgsl */
+  `
+struct DitherWaveUniforms {
+  currMVP: mat4x4<f32>,
+  // p0: (halfW, halfH, cornerRadius, opacity)
+  p0: vec4<f32>,
+  // p1: (progress, waveWidth, dotSize, chromatic)
+  p1: vec4<f32>,
+  // p2: (rimShimmer, originX, originY, originMode)
+  p2: vec4<f32>,
+  // p3: (time, emissiveGain, frameIndex, cardAspect)
+  p3: vec4<f32>,
+  // 5-stop iridescent palette in Linear RGB
+  pal0: vec4<f32>,
+  pal1: vec4<f32>,
+  pal2: vec4<f32>,
+  pal3: vec4<f32>,
+  pal4: vec4<f32>,
+};
+
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var beforeTex: texture_2d<f32>;
+@group(0) @binding(2) var afterTex: texture_2d<f32>;
+@group(0) @binding(3) var<uniform> u: DitherWaveUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) localPx: vec2<f32>,
+};
+
+@vertex
+fn vs_dither_wave(@builtin(vertex_index) vid: u32) -> VsOut {
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0,  1.0), vec2<f32>( 1.0, -1.0),
+    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0, -1.0), vec2<f32>(-1.0, -1.0)
+  );
+  let c = corners[vid];
+  let localPos = vec4<f32>(c.x * u.p0.x, c.y * u.p0.y, 0.0, 1.0);
+  var out: VsOut;
+  out.pos = u.currMVP * localPos;
+  out.uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+  out.localPx = vec2<f32>(c.x * u.p0.x, -c.y * u.p0.y);
+  return out;
+}
+
+fn srgbToLinDW(c: vec3<f32>) -> vec3<f32> {
+  let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(x / 12.92, pow((x + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), x > vec3<f32>(0.04045));
+}
+
+fn sdRoundedBoxDW(p: vec2<f32>, halfSize: vec2<f32>, radius: f32) -> f32 {
+  let r = clamp(radius, 0.0, min(halfSize.x, halfSize.y));
+  let q = abs(p) - (halfSize - vec2<f32>(r));
+  return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+fn hash21DW(p: vec2<f32>) -> f32 {
+  let h = dot(p, vec2<f32>(127.1, 311.7));
+  return fract(sin(h) * 43758.5453123);
+}
+
+fn bayer4DW(cell: vec2<f32>) -> f32 {
+  let ix = i32(cell.x) & 3;
+  let iy = i32(cell.y) & 3;
+  let idx = iy * 4 + ix;
+  var m = array<f32, 16>(
+     0.0,  8.0,  2.0, 10.0,
+    12.0,  4.0, 14.0,  6.0,
+     3.0, 11.0,  1.0,  9.0,
+    15.0,  7.0, 13.0,  5.0
+  );
+  return (m[idx] + 0.5) / 16.0;
+}
+
+fn samplePaletteDW(tIn: f32) -> vec3<f32> {
+  let t = fract(tIn) * 5.0;
+  let seg = i32(floor(t));
+  let f = smoothstep(0.0, 1.0, fract(t));
+  if (seg == 0) { return mix(u.pal0.rgb, u.pal1.rgb, f); }
+  if (seg == 1) { return mix(u.pal1.rgb, u.pal2.rgb, f); }
+  if (seg == 2) { return mix(u.pal2.rgb, u.pal3.rgb, f); }
+  if (seg == 3) { return mix(u.pal3.rgb, u.pal4.rgb, f); }
+  return mix(u.pal4.rgb, u.pal0.rgb, f);
+}
+
+@fragment
+fn fs_dither_wave(inp: VsOut) -> @location(0) vec4<f32> {
+  // Evaluate screen-space derivative in uniform control flow for razor-sharp 1px corner AA
+  let aaWidth = max(0.75, length(fwidth(inp.localPx)) * 0.72);
+
+  let halfW = max(2.0, u.p0.x);
+  let halfH = max(2.0, u.p0.y);
+  let cornerR = u.p0.z;
+  let nodeOpacity = u.p0.w;
+
+  let rawProg = max(0.0, u.p1.x);
+  let waveW = clamp(u.p1.y, 0.08, 1.2);
+  let dotSize = max(1.5, u.p1.z);
+  let chromatic = max(0.0, u.p1.w);
+
+  let rimShimmer = max(0.0, u.p2.x);
+  let ox = u.p2.y;
+  let oy = u.p2.z;
+  let originMode = u.p2.w;
+
+  let timeSec = u.p3.x;
+  let emissiveGain = u.p3.y;
+
+  let sd = sdRoundedBoxDW(inp.localPx, vec2<f32>(halfW, halfH), cornerR);
+  let clipAlpha = 1.0 - smoothstep(-aaWidth * 0.5, aaWidth * 0.5, sd);
+  if (clipAlpha <= 1e-4 || nodeOpacity <= 1e-4) {
+    discard;
+  }
+
+  // Modulo-2 ping-pong phase: [0, 1) before->after, [1, 2) after->before; integers = 100% sharp rest
+  let phase2 = rawProg - floor(rawProg * 0.5) * 2.0;
+
+  if (phase2 <= 0.001 || phase2 >= 1.999) {
+    let s = textureSampleLevel(beforeTex, samp, inp.uv, 0.0);
+    let a = s.a * clipAlpha * nodeOpacity;
+    if (a <= 1e-4) { discard; }
+    let lin = srgbToLinDW(s.rgb);
+    return vec4<f32>(lin * a * emissiveGain, a);
+  }
+
+  if (abs(phase2 - 1.0) <= 0.001) {
+    let s = textureSampleLevel(afterTex, samp, inp.uv, 0.0);
+    let a = s.a * clipAlpha * nodeOpacity;
+    if (a <= 1e-4) { discard; }
+    let lin = srgbToLinDW(s.rgb);
+    return vec4<f32>(lin * a * emissiveGain, a);
+  }
+
+  let isOdd = phase2 > 1.0;
+  let prog = select(phase2, phase2 - 1.0, isOdd);
+
+  // Compute normalized wave travel coordinate d in [0, 1] and wave propagation normal
+  var d = 0.0;
+  var waveDir = vec2<f32>(0.0, -1.0);
+  if (originMode < 0.5) {
+    // Bottom origin: convex upward arch rising fluidly from bottom CTA pill
+    let arch = (inp.uv.x - ox) * (inp.uv.x - ox);
+    d = ((1.0 - inp.uv.y) + arch * 0.55) / (1.0 + 0.25 * 0.55);
+    let rawDir = vec2<f32>((inp.uv.x - ox) * 1.1, -1.0);
+    waveDir = rawDir / max(length(rawDir), 1e-5);
+  } else if (originMode < 1.5) {
+    // Top origin: arched downward sweep
+    let arch = (inp.uv.x - ox) * (inp.uv.x - ox);
+    d = (inp.uv.y + arch * 0.55) / (1.0 + 0.25 * 0.55);
+    let rawDir = vec2<f32>((inp.uv.x - ox) * 1.1, 1.0);
+    waveDir = rawDir / max(length(rawDir), 1e-5);
+  } else if (originMode < 2.5) {
+    // Left origin: arched rightward sweep
+    let arch = (inp.uv.y - oy) * (inp.uv.y - oy);
+    d = (inp.uv.x + arch * 0.55) / (1.0 + 0.25 * 0.55);
+    let rawDir = vec2<f32>(1.0, (inp.uv.y - oy) * 1.1);
+    waveDir = rawDir / max(length(rawDir), 1e-5);
+  } else if (originMode < 3.5) {
+    // Right origin: arched leftward sweep
+    let arch = (inp.uv.y - oy) * (inp.uv.y - oy);
+    d = ((1.0 - inp.uv.x) + arch * 0.55) / (1.0 + 0.25 * 0.55);
+    let rawDir = vec2<f32>(-1.0, (inp.uv.y - oy) * 1.1);
+    waveDir = rawDir / max(length(rawDir), 1e-5);
+  } else {
+    // Center or custom radial origin normalized by furthest card corner
+    let originPt = vec2<f32>(ox, oy);
+    let r00 = length(vec2<f32>(0.0, 0.0) - originPt);
+    let r10 = length(vec2<f32>(1.0, 0.0) - originPt);
+    let r01 = length(vec2<f32>(0.0, 1.0) - originPt);
+    let r11 = length(vec2<f32>(1.0, 1.0) - originPt);
+    let maxR = max(max(r00, r10), max(r01, r11));
+    let delta = inp.uv - originPt;
+    let dist = length(delta);
+    d = dist / max(maxR, 1e-4);
+    waveDir = select(vec2<f32>(0.0, -1.0), delta / max(dist, 1e-5), dist > 1e-4);
+  }
+
+  // Main wave completes its sweep by prog ~ 0.84, leaving 0.84..1.0 for the trailing rim sparkle exit
+  let mainProg = clamp(prog / 0.84, 0.0, 1.0);
+  let front = mix(-waveW * 0.65, 1.0 + waveW * 0.55, mainProg);
+  let signedDist = d - front;
+
+  // Smooth cross-morph factor: 0 ahead of wave (cur), 1 behind wave (nxt)
+  let morphT = 1.0 - smoothstep(-waveW * 0.42, waveW * 0.28, signedDist);
+
+  // Main sweeping wave band envelope
+  let normD = signedDist / max(waveW * 0.52, 0.04);
+  let mainBand = exp(-normD * normD * 2.35);
+  let mainEnv = smoothstep(0.0, 0.07, prog) * (1.0 - smoothstep(0.84, 0.99, prog));
+  let waveEnergy = mainBand * mainEnv;
+
+  // Border-hugging chromatic rim sparkle exit using exact inner SDF distance (14-32px perimeter & corners)
+  let innerEdgeDist = max(0.0, -sd);
+  let rimBandPx = 1.0 - smoothstep(10.0, 32.0, innerEdgeDist);
+  let cornerBias =
+    smoothstep(0.55, 0.95, abs(inp.localPx.x) / halfW) *
+    smoothstep(0.55, 0.95, abs(inp.localPx.y) / halfH);
+  let rimZone = clamp(rimBandPx * (0.80 + cornerBias * 0.45), 0.0, 1.25) * rimShimmer;
+  let rimBehind = 1.0 - smoothstep(-waveW * 0.35, waveW * 0.18, signedDist - 0.06);
+  let rimWake = exp(-pow(max(0.0, -signedDist - 0.04) / max(waveW * 1.25, 0.20), 2.0) * 1.35);
+  let rimEnv = smoothstep(0.05, 0.18, prog) * (1.0 - smoothstep(0.74, 0.995, prog));
+  let rimEnergy = rimZone * rimEnv * rimBehind * (0.42 + 0.58 * rimWake);
+
+  let totalField = clamp(waveEnergy + rimEnergy * 0.94, 0.0, 1.35);
+
+  // Spatial ripple UV warp + chromatic RGB fringe separation (pixel-consistent across card aspect ratios)
+  let invSize = vec2<f32>(1.0 / max(halfW * 2.0, 1.0), 1.0 / max(halfH * 2.0, 1.0));
+  let ripplePx = sin(signedDist * 26.0 - timeSec * 6.5) * waveEnergy * 5.2 * (0.4 + 0.6 * chromatic);
+  let warpUv = clamp(inp.uv + waveDir * ripplePx * invSize, vec2<f32>(0.0), vec2<f32>(1.0));
+  let caPx = (waveEnergy * 9.5 + rimEnergy * 3.2) * chromatic;
+  let caShift = waveDir * caPx * invSize;
+  let uvR = clamp(warpUv - caShift, vec2<f32>(0.0), vec2<f32>(1.0));
+  let uvG = warpUv;
+  let uvB = clamp(warpUv + caShift, vec2<f32>(0.0), vec2<f32>(1.0));
+
+  // Sample unwarped center so CSS rounded-corner transparent padding never notches inward during UV warp
+  let bC = textureSampleLevel(beforeTex, samp, inp.uv, 0.0);
+  let aC = textureSampleLevel(afterTex, samp, inp.uv, 0.0);
+  let bR = textureSampleLevel(beforeTex, samp, uvR, 0.0);
+  let bG = textureSampleLevel(beforeTex, samp, uvG, 0.0);
+  let bB = textureSampleLevel(beforeTex, samp, uvB, 0.0);
+  let aR = textureSampleLevel(afterTex, samp, uvR, 0.0);
+  let aG = textureSampleLevel(afterTex, samp, uvG, 0.0);
+  let aB = textureSampleLevel(afterTex, samp, uvB, 0.0);
+
+  let bRgb = vec3<f32>(
+    mix(bC.r, bR.r, step(0.95, bR.a)),
+    mix(bC.g, bG.g, step(0.95, bG.a)),
+    mix(bC.b, bB.b, step(0.95, bB.a)),
+  );
+  let aRgb = vec3<f32>(
+    mix(aC.r, aR.r, step(0.95, aR.a)),
+    mix(aC.g, aG.g, step(0.95, aG.a)),
+    mix(aC.b, aB.b, step(0.95, aB.a)),
+  );
+
+  let beforeLin = srgbToLinDW(bRgb);
+  let afterLin = srgbToLinDW(aRgb);
+
+  let curLin = select(beforeLin, afterLin, isOdd);
+  let nxtLin = select(afterLin, beforeLin, isOdd);
+  let curAlpha = select(bC.a, aC.a, isOdd);
+  let nxtAlpha = select(aC.a, bC.a, isOdd);
+
+  var baseLin = mix(curLin, nxtLin, morphT);
+  let baseAlpha = mix(curAlpha, nxtAlpha, morphT);
+
+  // Circular 4x4 Bayer ordered dot-matrix halftone grid in card-local pixels
+  let cardPx = inp.localPx + vec2<f32>(halfW, halfH);
+  let cellCoord = floor(cardPx / dotSize);
+  let cellUv = fract(cardPx / dotSize) - vec2<f32>(0.5);
+  let bayerVal = bayer4DW(cellCoord);
+  let cellHash = hash21DW(cellCoord);
+  let shimmer = 0.5 + 0.5 * sin(cellHash * 6.2831853 + timeSec * 5.2 + d * 8.5);
+
+  let cardLuma = dot(baseLin, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let lumaMod = 0.76 + 0.34 * (1.0 - abs(cardLuma - 0.52));
+  let threshold = mix(bayerVal, cellHash, 0.22);
+  let dotDrive = clamp(totalField * lumaMod + (shimmer - 0.5) * 0.18 * totalField, 0.0, 1.38);
+  let dotRadius = clamp((dotDrive - threshold * 0.54) * 0.80, 0.0, 0.48);
+
+  let distCell = length(cellUv);
+  let dotAa = max(0.06, 1.15 / dotSize);
+  let dotMask =
+    (1.0 - smoothstep(dotRadius - dotAa, dotRadius + dotAa, distCell)) *
+    smoothstep(0.04, 0.14, dotRadius);
+
+  // Iridescent 5-stop Linear HDR dot spectrum sweeping across wave front & card space
+  let hueT = inp.uv.x * 0.68 + (1.0 - inp.uv.y) * 0.42 + signedDist * 1.15 + cellHash * 0.07 + timeSec * 0.16;
+  let iridLin = samplePaletteDW(hueT);
+  let hdrBoost = 1.24 + 0.58 * waveEnergy + 0.42 * rimEnergy;
+  let dotColor = iridLin * hdrBoost;
+
+  // Subtle contrast bed so iridescent halftone dots stay vivid on both bright white & dark cards
+  let contrastBed = 1.0 - dotMask * clamp(totalField * 0.24, 0.0, 0.28);
+  let dotBlend = clamp(dotMask * clamp(totalField * 1.18, 0.0, 1.0), 0.0, 0.96);
+  baseLin = mix(baseLin * contrastBed, dotColor, dotBlend);
+
+  // Delicate chromatic inner hairline glint along the card bezel while rim shimmer is active
+  let bezelHairline = (1.0 - smoothstep(0.0, 3.0, innerEdgeDist)) * rimEnergy;
+  baseLin = baseLin + iridLin * bezelHairline * 0.55;
+
+  let finalAlpha = clamp(baseAlpha * clipAlpha * nodeOpacity, 0.0, 1.0);
+  if (finalAlpha <= 1e-4) {
+    discard;
+  }
+  return vec4<f32>(baseLin * finalAlpha * emissiveGain, finalAlpha);
+}
+`
+);
+var DitherWaveCard = class extends Node3D {
+  type = "ditherWaveCard";
+  beforeHtml;
+  beforeCss;
+  afterHtml;
+  afterCss;
+  cornerRadius;
+  origin;
+  palette;
+  maxCacheEntries;
+  progress;
+  waveWidth;
+  dotSize;
+  chromatic;
+  rimShimmer;
+  rasterizer;
+  beforeState = {
+    cache: /* @__PURE__ */ new Map(),
+    inFlight: /* @__PURE__ */ new Map(),
+    lastReady: null
+  };
+  afterState = {
+    cache: /* @__PURE__ */ new Map(),
+    inFlight: /* @__PURE__ */ new Map(),
+    lastReady: null
+  };
+  disposed = false;
+  constructor(opts) {
+    const safeDpr = clamp(opts.dpr ?? 2, 1, 4);
+    super({
+      ...opts,
+      width: opts.width ?? 480,
+      height: opts.height ?? 560,
+      castShadow: opts.castShadow ?? true,
+      dpr: safeDpr
+    });
+    this.beforeHtml = opts.beforeHtml;
+    this.beforeCss = opts.beforeCss ?? "";
+    this.afterHtml = opts.afterHtml;
+    this.afterCss = opts.afterCss ?? "";
+    this.cornerRadius = Math.max(0, opts.cornerRadius ?? 24);
+    this.origin = opts.origin ?? "bottom";
+    this.palette = opts.palette ?? "iridescent";
+    this.maxCacheEntries = Math.max(1, Math.round(opts.maxCacheEntries ?? 16));
+    this.rasterizer = opts.rasterizer ?? ((layer, dpr) => rasterizeHtmlLayer(layer, dpr));
+    this.progress = opts.progress instanceof Prop ? opts.progress : new Prop(Math.max(0, opts.progress ?? 0), "number");
+    this.waveWidth = opts.waveWidth instanceof Prop ? opts.waveWidth : new Prop(clamp(opts.waveWidth ?? 0.38, 0.08, 1.2), "number");
+    this.dotSize = opts.dotSize instanceof Prop ? opts.dotSize : new Prop(Math.max(1.5, opts.dotSize ?? 4.5), "number");
+    this.chromatic = opts.chromatic instanceof Prop ? opts.chromatic : new Prop(Math.max(0, opts.chromatic ?? 1), "number");
+    this.rimShimmer = opts.rimShimmer instanceof Prop ? opts.rimShimmer : new Prop(Math.max(0, opts.rimShimmer ?? 1), "number");
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [
+      ...super.getProps(),
+      this.progress,
+      this.waveWidth,
+      this.dotSize,
+      this.chromatic,
+      this.rimShimmer
+    ];
+  }
+  /** Animates `progress` from `from` (default `0`) to `to` (default `1`) across a sweeping dither wave. */
+  wave(opts = {}) {
+    return this.progress.fromTo(opts.from ?? 0, opts.to ?? 1, {
+      duration: opts.duration ?? 1.4,
+      ease: opts.ease ?? "easeInOutCubic",
+      delay: opts.delay
+    });
+  }
+  /** Animates `progress` smoothly to a target value (e.g. `1` then `2` for seamless ping-pong loops). */
+  waveTo(to, opts = {}) {
+    return this.progress.to(to, {
+      duration: opts.duration ?? 1.4,
+      ease: opts.ease ?? "easeInOutCubic",
+      delay: opts.delay
+    });
+  }
+  evaluateFace(face, t) {
+    const htmlSpec = face === "before" ? this.beforeHtml : this.afterHtml;
+    const cssSpec = face === "before" ? this.beforeCss : this.afterCss;
+    const html = typeof htmlSpec === "function" ? htmlSpec(t) : htmlSpec;
+    const css = typeof cssSpec === "function" ? cssSpec(t) : cssSpec;
+    const w = Math.max(1, Math.round(this.width.at(t)));
+    const h = Math.max(1, Math.round(this.height.at(t)));
+    const dpr = clamp(this.dpr, 1, 4);
+    const hash = `dw:${face}:${w}x${h}@${dpr}:${fnv1a32(`${html}\0${css}`)}`;
+    return { html, css, hash };
+  }
+  touchCache(state, hash) {
+    const existing = state.cache.get(hash);
+    if (existing !== void 0) {
+      state.cache.delete(hash);
+      state.cache.set(hash, existing);
+    }
+    return existing;
+  }
+  putCache(state, hash, asset) {
+    if (this.disposed) {
+      closeBitmapSafe(asset);
+      return;
+    }
+    if (state.cache.has(hash)) {
+      const prev = state.cache.get(hash);
+      state.cache.delete(hash);
+      if (prev !== asset)
+        closeBitmapSafe(prev);
+    }
+    state.cache.set(hash, asset);
+    state.lastReady = asset;
+    while (state.cache.size > this.maxCacheEntries) {
+      const oldestKey = state.cache.keys().next().value;
+      if (oldestKey === void 0)
+        break;
+      const evicted = state.cache.get(oldestKey);
+      state.cache.delete(oldestKey);
+      if (evicted === state.lastReady) {
+        state.lastReady = null;
+      }
+      closeBitmapSafe(evicted);
+    }
+  }
+  async prepareFace(face, t) {
+    if (this.disposed)
+      return;
+    const state = face === "before" ? this.beforeState : this.afterState;
+    const { html, css, hash } = this.evaluateFace(face, t);
+    const cached = this.touchCache(state, hash);
+    if (cached) {
+      state.lastReady = cached;
+      return;
+    }
+    const existingJob = state.inFlight.get(hash);
+    if (existingJob) {
+      await existingJob;
+      return;
+    }
+    const w = Math.max(1, Math.round(this.width.at(t)));
+    const h = Math.max(1, Math.round(this.height.at(t)));
+    const dpr = clamp(this.dpr, 1, 4);
+    const layer = {
+      id: `${this.id}-${face}`,
+      type: "html",
+      html,
+      css,
+      width: w,
+      height: h,
+      dpr
+    };
+    const job = (async () => {
+      try {
+        const asset = await this.rasterizer(layer, dpr);
+        this.putCache(state, hash, asset);
+      } finally {
+        state.inFlight.delete(hash);
+      }
+    })();
+    state.inFlight.set(hash, job);
+    await job;
+  }
+  getFaceTextureSource(face, t) {
+    if (this.disposed)
+      return null;
+    const state = face === "before" ? this.beforeState : this.afterState;
+    const { hash } = this.evaluateFace(face, t);
+    const cached = this.touchCache(state, hash);
+    if (cached) {
+      state.lastReady = cached;
+      return cached;
+    }
+    if (!state.inFlight.has(hash)) {
+      void this.prepareFace(face, t).catch(() => {
+      });
+    }
+    return state.lastReady;
+  }
+  getBeforeDirtyHash(t) {
+    return this.evaluateFace("before", t).hash;
+  }
+  getAfterDirtyHash(t) {
+    return this.evaluateFace("after", t).hash;
+  }
+  getBeforeTextureSource(t) {
+    return this.getFaceTextureSource("before", t);
+  }
+  getAfterTextureSource(t) {
+    return this.getFaceTextureSource("after", t);
+  }
+  getDirtyHash(t) {
+    return `${this.getBeforeDirtyHash(t)}|${this.getAfterDirtyHash(t)}`;
+  }
+  /** Pre-rasterizes BOTH `before` and `after` HTML/CSS faces so frame 0 is never blank. */
+  async prepare(t) {
+    if (this.disposed)
+      return;
+    await Promise.all([this.prepareFace("before", t), this.prepareFace("after", t)]);
+  }
+  getTextureSource(t) {
+    const phase = resolveDitherWavePhase(this.progress.at(t));
+    if (phase.atRest) {
+      return this.getFaceTextureSource(phase.restFace, t);
+    }
+    return this.getFaceTextureSource(phase.frac >= 0.5 ? phase.nextFace : phase.curFace, t);
+  }
+  /**
+   * Clean Canvas 2D fallback used by `GpuStage3D` when WebGPU is unavailable.
+   * Draws rounded-rect-clipped `before`/`after` faces with a sweeping iridescent dot-matrix wave.
+   */
+  renderFallback2D(ctx, w, h, t, useLive = false) {
+    const rawProg = useLive ? this.progress.value : this.progress.at(t);
+    const waveW = clamp(useLive ? this.waveWidth.value : this.waveWidth.at(t), 0.08, 1.2);
+    const dotSize = Math.max(2, useLive ? this.dotSize.value : this.dotSize.at(t));
+    const rimShimmer = Math.max(0, useLive ? this.rimShimmer.value : this.rimShimmer.at(t));
+    const nodeW = Math.max(1, useLive ? this.width.value : this.width.at(t));
+    const scaleRatio = w / nodeW;
+    const cr = clamp(this.cornerRadius * scaleRatio, 0, Math.min(w, h) * 0.5);
+    const phase = resolveDitherWavePhase(rawProg);
+    const beforeSrc = this.getBeforeTextureSource(t);
+    const afterSrc = this.getAfterTextureSource(t);
+    const curSrc = phase.curFace === "before" ? beforeSrc : afterSrc;
+    const nextSrc = phase.nextFace === "before" ? beforeSrc : afterSrc;
+    ctx.save();
+    traceRoundedRect(ctx, 0, 0, w, h, cr);
+    ctx.clip();
+    if (phase.atRest) {
+      const restSrc = phase.restFace === "before" ? beforeSrc : afterSrc;
+      if (restSrc) {
+        ctx.drawImage(restSrc, 0, 0, w, h);
+      }
+      ctx.restore();
+      return;
+    }
+    if (curSrc) {
+      ctx.drawImage(curSrc, 0, 0, w, h);
+    }
+    const prog = phase.frac;
+    const mainProg = clamp(prog / 0.84, 0, 1);
+    const origin = resolveDitherWaveOrigin(this.origin);
+    const front = -waveW * 0.4 + mainProg * (1 + waveW * 0.8);
+    if (nextSrc) {
+      ctx.save();
+      ctx.beginPath();
+      if (origin.mode === 0) {
+        const yCut = clamp(1 - front, 0, 1) * h;
+        ctx.rect(0, yCut, w, h - yCut);
+      } else if (origin.mode === 1) {
+        const yCut = clamp(front, 0, 1) * h;
+        ctx.rect(0, 0, w, yCut);
+      } else if (origin.mode === 2) {
+        const xCut = clamp(front, 0, 1) * w;
+        ctx.rect(0, 0, xCut, h);
+      } else if (origin.mode === 3) {
+        const xCut = clamp(1 - front, 0, 1) * w;
+        ctx.rect(xCut, 0, w - xCut, h);
+      } else {
+        const cx = origin.x * w;
+        const cy = origin.y * h;
+        const maxR = Math.hypot(Math.max(cx, w - cx), Math.max(cy, h - cy));
+        ctx.arc(cx, cy, Math.max(0, front) * maxR, 0, Math.PI * 2);
+      }
+      ctx.clip();
+      ctx.drawImage(nextSrc, 0, 0, w, h);
+      ctx.restore();
+    }
+    const pal = resolveDitherWavePalette(this.palette);
+    const activeEnv = clamp(prog / 0.08, 0, 1) * clamp((1 - prog) / 0.14, 0, 1);
+    const bandHalfH = Math.max(12, waveW * Math.max(w, h) * 0.35);
+    const pitch = Math.max(4, dotSize * Math.max(1, scaleRatio) * 1.4);
+    if (activeEnv > 0.01) {
+      const bandCenterY = origin.mode === 1 ? front * h : (1 - front) * h;
+      const bandCenterX = origin.mode === 3 ? (1 - front) * w : front * w;
+      const isHorizontal = origin.mode === 2 || origin.mode === 3;
+      const grad = isHorizontal ? ctx.createLinearGradient(bandCenterX - bandHalfH, 0, bandCenterX + bandHalfH, 0) : ctx.createLinearGradient(0, bandCenterY - bandHalfH, 0, bandCenterY + bandHalfH);
+      grad.addColorStop(0, hexToRgba(pal[0], 0));
+      grad.addColorStop(0.25, hexToRgba(pal[1], 0.38 * activeEnv));
+      grad.addColorStop(0.5, hexToRgba(pal[2], 0.52 * activeEnv));
+      grad.addColorStop(0.75, hexToRgba(pal[4], 0.34 * activeEnv));
+      grad.addColorStop(1, hexToRgba(pal[4], 0));
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+      const cols = Math.min(96, Math.max(4, Math.ceil(w / pitch)));
+      const rows = Math.min(96, Math.max(4, Math.ceil(h / pitch)));
+      const stepX = w / cols;
+      const stepY = h / rows;
+      for (let r = 0; r < rows; r++) {
+        const py = (r + 0.5) * stepY;
+        const v = py / Math.max(1, h);
+        for (let c = 0; c < cols; c++) {
+          const px = (c + 0.5) * stepX;
+          const u = px / Math.max(1, w);
+          let dVal = 1 - v;
+          if (origin.mode === 1)
+            dVal = v;
+          else if (origin.mode === 2)
+            dVal = u;
+          else if (origin.mode === 3)
+            dVal = 1 - u;
+          else if (origin.mode === 4) {
+            dVal = Math.hypot(u - origin.x, v - origin.y) * 1.3;
+          }
+          const dist = Math.abs(dVal - front) / Math.max(0.05, waveW * 0.5);
+          const energy = Math.exp(-dist * dist * 2.2) * activeEnv;
+          if (energy < 0.14)
+            continue;
+          const bayer = ((r & 1) * 2 + (c & 1) + 0.5) / 4;
+          const rad = clamp((energy - bayer * 0.35) * Math.min(stepX, stepY) * 0.46, 0, stepX * 0.44);
+          if (rad <= 0.4)
+            continue;
+          const colorIdx = Math.abs(Math.floor((u * 3 + (1 - v) * 2) * 5)) % 5;
+          ctx.fillStyle = hexToRgba(pal[colorIdx], clamp(energy * 0.92, 0, 0.95));
+          ctx.beginPath();
+          ctx.arc(px, py, rad, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+    if (rimShimmer > 0.01) {
+      const rimAlpha = clamp(prog / 0.15, 0, 1) * clamp((1 - prog) / 0.22, 0, 1) * clamp(rimShimmer, 0, 1.5);
+      if (rimAlpha > 0.01) {
+        const rimGrad = ctx.createLinearGradient(0, h, w, 0);
+        for (let i = 0; i < pal.length; i++) {
+          rimGrad.addColorStop(i / (pal.length - 1), hexToRgba(pal[i], 0.65 * rimAlpha));
+        }
+        traceRoundedRect(ctx, 2, 2, Math.max(1, w - 4), Math.max(1, h - 4), Math.max(0, cr - 2));
+        ctx.strokeStyle = rimGrad;
+        ctx.lineWidth = Math.max(2, 6 * scaleRatio);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+  dispose() {
+    this.disposed = true;
+    for (const state of [this.beforeState, this.afterState]) {
+      for (const asset of state.cache.values()) {
+        closeBitmapSafe(asset);
+      }
+      state.cache.clear();
+      state.inFlight.clear();
+      state.lastReady = null;
+    }
+  }
+};
+function packDitherWaveUniforms(params) {
+  const { node, currMVP, time } = params;
+  const useLive = params.useLive === true;
+  const evalNum = (p) => useLive ? p.value : p.at(time);
+  const w = Math.max(2, params.width ?? evalNum(node.width));
+  const h = Math.max(2, params.height ?? evalNum(node.height));
+  const halfW = w * 0.5;
+  const halfH = h * 0.5;
+  const cornerRadius = clamp(node.cornerRadius, 0, Math.min(halfW, halfH));
+  const opacity = clamp(params.opacity ?? evalNum(node.opacity), 0, 1);
+  const rawProg = evalNum(node.progress);
+  const progress = Number.isFinite(rawProg) ? Math.max(0, rawProg) : 0;
+  const waveWidth = clamp(evalNum(node.waveWidth), 0.08, 1.2);
+  const dotSize = Math.max(1.5, evalNum(node.dotSize));
+  const chromatic = Math.max(0, evalNum(node.chromatic));
+  const rimShimmer = Math.max(0, evalNum(node.rimShimmer));
+  const origin = resolveDitherWaveOrigin(node.origin);
+  const emissiveGain = Math.max(0.1, params.emissiveGain ?? 1 + Math.max(0, evalNum(node.emissive)) + Math.max(0, evalNum(node.bloomBoost)) * 0.85);
+  const palHex = resolveDitherWavePalette(node.palette);
+  const out = new Float32Array(DITHER_WAVE_UNIFORM_FLOATS);
+  out.set(currMVP, 0);
+  out[16] = halfW;
+  out[17] = halfH;
+  out[18] = cornerRadius;
+  out[19] = opacity;
+  out[20] = progress;
+  out[21] = waveWidth;
+  out[22] = dotSize;
+  out[23] = chromatic;
+  out[24] = rimShimmer;
+  out[25] = origin.x;
+  out[26] = origin.y;
+  out[27] = origin.mode;
+  out[28] = Number.isFinite(time) ? time : 0;
+  out[29] = emissiveGain;
+  out[30] = params.frameIndex ?? 0;
+  out[31] = w / Math.max(1, h);
+  for (let i = 0; i < 5; i++) {
+    const [r, g, b] = parseHexRgb01(palHex[i]);
+    const off = 32 + i * 4;
+    out[off] = srgbChannelToLinear(r);
+    out[off + 1] = srgbChannelToLinear(g);
+    out[off + 2] = srgbChannelToLinear(b);
+    out[off + 3] = 0;
+  }
+  return out;
+}
+
+// dist/blocks/lightRibbon3d.js
+var LIGHT_RIBBON_MODE_INDEX = {
+  silk: 0,
+  flare: 1,
+  aurora: 2
+};
+var LIGHT_RIBBON_UNIFORM_FLOATS = 40;
+var LIGHT_RIBBON_UNIFORM_BYTES = LIGHT_RIBBON_UNIFORM_FLOATS * 4;
+function hexToRgba2(hex, alpha) {
+  const [r, g, b] = parseHexRgb01(hex);
+  return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${clamp(alpha, 0, 1).toFixed(3)})`;
+}
+var LIGHT_RIBBON_3D_WGSL = (
+  /* wgsl */
+  `
+struct LightRibbonUniforms {
+  currMVP: mat4x4<f32>,
+  // r0: (halfW, halfH, opacity, emissiveGain)
+  r0: vec4<f32>,
+  // r1: (modeIndex, phase, intensity, twist)
+  r1: vec4<f32>,
+  // r2: (spread, time, speed, frameIndex)
+  r2: vec4<f32>,
+  // primaryLin: (r, g, b, aspect)
+  primaryLin: vec4<f32>,
+  // secondaryLin: (r, g, b, 0)
+  secondaryLin: vec4<f32>,
+  // accentLin: (r, g, b, 0)
+  accentLin: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u: LightRibbonUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_light_ribbon(@builtin(vertex_index) vid: u32) -> VsOut {
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0,  1.0), vec2<f32>( 1.0, -1.0),
+    vec2<f32>(-1.0,  1.0), vec2<f32>( 1.0, -1.0), vec2<f32>(-1.0, -1.0)
+  );
+  let c = corners[vid];
+  let localPos = vec4<f32>(c.x * u.r0.x, c.y * u.r0.y, 0.0, 1.0);
+  var out: VsOut;
+  out.pos = u.currMVP * localPos;
+  out.uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
+  return out;
+}
+
+fn ignRibbon(px: vec2<f32>, frame: f32) -> f32 {
+  let p = px + vec2<f32>(frame * 5.588238, frame * 2.138923);
+  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+fn evalSilkSheet(
+  p: vec2<f32>,
+  phase: f32,
+  twist: f32,
+  spread: f32,
+  freq: f32,
+  amp: f32,
+  yShift: f32,
+  widthBase: f32,
+  phaseOffset: f32,
+  primary: vec3<f32>,
+  secondary: vec3<f32>,
+  accent: vec3<f32>
+) -> vec4<f32> {
+  let spine =
+    yShift +
+    amp * sin(p.x * freq + phase + phaseOffset) +
+    amp * 0.42 * cos(p.x * (freq * 1.65) - phase * 0.72 + phaseOffset * 1.7);
+
+  let dy = p.y - spine;
+  let foldCycle = cos(p.x * (1.25 * twist + 0.45) + phase * 0.65 + phaseOffset);
+  let foldPinch = 0.46 + 0.54 * abs(foldCycle);
+  let w = max(0.035, widthBase * foldPinch * spread);
+  let haloW = w * 2.95;
+
+  // Soft volumetric midnight halo
+  let halo = exp(-(dy * dy) / (haloW * haloW));
+  // Silky folded cobalt ribbon body with analytical cylindrical normal shading
+  let normY = clamp(dy / w, -1.0, 1.0);
+  let bodyEnv = exp(-(dy * dy) / (w * w));
+  let cylShade = 0.44 + 0.56 * sqrt(max(0.0, 1.0 - normY * normY));
+  let silkBody = bodyEnv * cylShade * (0.72 + 0.28 * (0.5 + 0.5 * foldCycle));
+
+  // Crisp specular icy-blue/white Fresnel crest shifted gently along the curved ribbon ridge
+  let crestShift = w * 0.24 * sin(p.x * 1.15 * twist + phase * 0.55 + phaseOffset);
+  let crestW = max(0.008, w * 0.16);
+  let crestDist = abs(dy - crestShift) / crestW;
+  let fresnelCrest = exp(-crestDist * crestDist * 1.35) * (0.55 + 0.45 * smoothstep(-0.3, 0.9, foldCycle));
+
+  // Taper slightly toward far left/right ends so ribbons feel suspended in dark space
+  let xTaper = 1.0 - smoothstep(0.68, 1.32, abs(p.x));
+
+  let hotCrestCol = mix(accent, vec3<f32>(0.96, 0.98, 1.0), 0.42);
+  let col =
+    (secondary * halo * 0.95 + primary * silkBody * 1.08 + hotCrestCol * fresnelCrest * 1.22) * xTaper;
+  let alpha = clamp((halo * 0.45 + silkBody * 0.65 + fresnelCrest * 0.50) * xTaper, 0.0, 1.0);
+  return vec4<f32>(col, alpha);
+}
+
+@fragment
+fn fs_light_ribbon(inp: VsOut) -> @location(0) vec4<f32> {
+  let nodeOpacity = u.r0.z;
+  let emissiveGain = u.r0.w;
+  if (nodeOpacity <= 1e-4) {
+    discard;
+  }
+
+  let modeIdx = u.r1.x;
+  let phase = u.r1.y + u.r2.y * u.r2.z;
+  let intensity = max(0.0, u.r1.z);
+  let twist = clamp(u.r1.w, 0.1, 4.0);
+  let spread = clamp(u.r2.x, 0.2, 3.0);
+  let frameIndex = u.r2.w;
+
+  let primary = u.primaryLin.rgb;
+  let secondary = u.secondaryLin.rgb;
+  let accent = u.accentLin.rgb;
+  let aspect = max(0.25, u.primaryLin.w);
+
+  // Seamless soft edge vignette so quad boundaries never show a hard edge in 3D
+  let edgeFade =
+    smoothstep(0.0, 0.14, inp.uv.x) *
+    (1.0 - smoothstep(0.86, 1.0, inp.uv.x)) *
+    smoothstep(0.0, 0.14, inp.uv.y) *
+    (1.0 - smoothstep(0.86, 1.0, inp.uv.y));
+
+  let centered = inp.uv - vec2<f32>(0.5, 0.5);
+  let st = vec2<f32>(centered.x * aspect, centered.y);
+
+  var col = vec3<f32>(0.0);
+  var rawAlpha = 0.0;
+
+  if (modeIdx < 0.5) {
+    // Mode 0: 'silk' \u2014 sweeping diagonal folded 3D-feeling silky light ribbons
+    let ang = -0.34 + 0.06 * sin(phase * 0.35);
+    let ca = cos(ang);
+    let sa = sin(ang);
+    let rot = vec2<f32>(st.x * ca - st.y * sa, st.x * sa + st.y * ca);
+
+    let s0 = evalSilkSheet(
+      rot, phase * 0.92, twist, spread,
+      2.15 * (0.65 + 0.35 * twist), 0.17, -0.04, 0.135, 0.0,
+      primary, secondary, accent
+    );
+    let s1 = evalSilkSheet(
+      rot + vec2<f32>(0.05, 0.02), phase * 1.15, twist * 1.12, spread * 0.88,
+      2.75 * (0.65 + 0.35 * twist), 0.13, 0.07, 0.095, 1.95,
+      mix(primary, accent, 0.25), secondary, accent
+    );
+    let s2 = evalSilkSheet(
+      rot + vec2<f32>(-0.08, -0.03), phase * 0.68, twist * 0.85, spread * 1.24,
+      1.65 * (0.65 + 0.35 * twist), 0.20, -0.10, 0.185, 3.85,
+      mix(secondary, primary, 0.58), secondary, mix(primary, accent, 0.55)
+    );
+
+    col = s0.rgb * 0.92 + s1.rgb * 0.72 + s2.rgb * 0.56;
+    rawAlpha = clamp(s0.a * 0.75 + s1.a * 0.55 + s2.a * 0.45, 0.0, 1.0);
+  } else if (modeIdx < 1.5) {
+    // Mode 1: 'flare' \u2014 centered soft cobalt studio bloom + subtle radial light rays
+    let scaled = vec2<f32>(st.x / (spread * 1.12), st.y / (spread * 0.88));
+    let r = length(scaled);
+    let angle = atan2(scaled.y, scaled.x);
+
+    let deepHalo = exp(-r * r * 4.2);
+    let midBloom = exp(-r * r * 12.0);
+    let hotCore = exp(-r * r * 36.0);
+
+    // Subtle analytical radial light rays drifting smoothly without center aliasing
+    let rayMask = smoothstep(0.03, 0.24, r) * exp(-r * 3.1);
+    let rays =
+      0.5 +
+      0.24 * cos(angle * 6.0 + phase * 0.45 * twist) +
+      0.16 * cos(angle * 10.0 - phase * 0.32 * twist + 1.2) +
+      0.10 * cos(angle * 14.0 + phase * 0.58);
+    let rayGlow = max(0.0, rays) * rayMask * 0.38;
+
+    // Delicate studio horizontal anamorphic streak
+    let streak =
+      exp(-abs(st.y) * (18.0 / spread)) *
+      exp(-abs(st.x) * (2.6 / spread)) *
+      (0.50 + 0.50 * exp(-r * r * 5.0));
+
+    let hotCol = mix(accent, vec3<f32>(0.96, 0.98, 1.0), 0.44);
+    col =
+      secondary * (deepHalo * 1.10 + rayGlow * 0.60) +
+      primary * (midBloom * 0.92 + rayGlow * 0.85 + streak * 0.44) +
+      hotCol * (hotCore * 0.96 + streak * 0.38);
+    rawAlpha = clamp(deepHalo * 0.62 + midBloom * 0.58 + hotCore * 0.62 + streak * 0.30, 0.0, 1.0);
+  } else {
+    // Mode 2: 'aurora' \u2014 broad sweeping multi-lobe volumetric ribbon wash for background depth
+    let sx = st.x / spread;
+    let sy = st.y / spread;
+
+    let w1 = sin(sx * (1.55 * twist) + phase * 0.72) * 0.20 + cos(sx * 0.85 - phase * 0.42) * 0.09;
+    let w2 = cos(sx * (1.20 * twist) - phase * 0.58 + 1.4) * 0.22 - 0.08;
+    let w3 = sin(sx * (2.10 * twist) + phase * 0.94 + 2.8) * 0.13 + 0.12;
+
+    let lobe1 = exp(-pow((sy - w1) / 0.26, 2.0)) * exp(-sx * sx * 0.85);
+    let lobe2 = exp(-pow((sy - w2) / 0.34, 2.0)) * exp(-pow(sx + 0.20, 2.0) * 0.78);
+    let lobe3 = exp(-pow((sy - w3) / 0.16, 2.0)) * exp(-pow(sx - 0.16, 2.0) * 1.15);
+
+    // Gentle volumetric shimmer modulation
+    let shimmer = 0.84 + 0.16 * sin(sx * 3.1 + sy * 2.4 - phase * 0.85);
+    col =
+      (secondary * (lobe1 * 0.78 + lobe2 * 1.05) +
+        primary * (lobe1 * 0.76 + lobe2 * 0.40 + lobe3 * 0.52) +
+        accent * (lobe3 * 0.56 + lobe1 * lobe3 * 0.38)) *
+      shimmer;
+    rawAlpha = clamp((lobe1 * 0.50 + lobe2 * 0.48 + lobe3 * 0.44), 0.0, 1.0);
+  }
+
+  col = col * intensity * edgeFade;
+  let luma = max(col.r, max(col.g, col.b));
+
+  // Interleaved Gradient Noise (IGN) de-banding dither (\xB10.5/255) for zero 8-bit banding in H.264
+  let dither = (ignRibbon(inp.pos.xy, frameIndex) - 0.5) / 255.0;
+  let ditherMask = smoothstep(0.0, 0.015, luma);
+  let cleanCol = max(col + vec3<f32>(dither * ditherMask), vec3<f32>(0.0));
+
+  let effAlpha = clamp(max(rawAlpha * min(intensity, 1.35), 1.0 - exp(-luma * 2.3)) * edgeFade * nodeOpacity, 0.0, 1.0);
+  if (effAlpha <= 1e-4 && luma <= 1e-5) {
+    discard;
+  }
+
+  return vec4<f32>(cleanCol * nodeOpacity * emissiveGain, effAlpha);
+}
+`
+);
+var LightRibbon3D = class extends Node3D {
+  type = "lightRibbon3d";
+  mode;
+  primaryColor;
+  secondaryColor;
+  accentColor;
+  speed;
+  phase;
+  intensity;
+  twist;
+  spread;
+  constructor(opts = {}) {
+    super({
+      ...opts,
+      width: opts.width ?? 1920,
+      height: opts.height ?? 1080,
+      castShadow: opts.castShadow ?? false,
+      dpr: opts.dpr ?? 1
+    });
+    this.mode = opts.mode ?? "silk";
+    this.primaryColor = opts.primaryColor ?? "#1D4ED8";
+    this.secondaryColor = opts.secondaryColor ?? "#091B4A";
+    this.accentColor = opts.accentColor ?? "#60A5FA";
+    this.speed = Number.isFinite(opts.speed ?? 0.45) ? opts.speed ?? 0.45 : 0.45;
+    this.phase = opts.phase instanceof Prop ? opts.phase : new Prop(Number.isFinite(opts.phase ?? 0) ? opts.phase ?? 0 : 0, "number");
+    this.intensity = opts.intensity instanceof Prop ? opts.intensity : new Prop(Math.max(0, opts.intensity ?? 1), "number");
+    this.twist = opts.twist instanceof Prop ? opts.twist : new Prop(clamp(opts.twist ?? 1, 0.1, 4), "number");
+    this.spread = opts.spread instanceof Prop ? opts.spread : new Prop(clamp(opts.spread ?? 1, 0.2, 3), "number");
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getProps() {
+    return [...super.getProps(), this.phase, this.intensity, this.twist, this.spread];
+  }
+  /**
+   * Clean analytical Canvas 2D gradient fallback used by `GpuStage3D` when WebGPU is unavailable.
+   */
+  renderFallback2D(ctx, w, h, t, useLive = false) {
+    const phaseVal = (useLive ? this.phase.value : this.phase.at(t)) + t * this.speed;
+    const intensity = clamp(useLive ? this.intensity.value : this.intensity.at(t), 0, 3);
+    const twist = clamp(useLive ? this.twist.value : this.twist.at(t), 0.1, 4);
+    const spread = clamp(useLive ? this.spread.value : this.spread.at(t), 0.2, 3);
+    if (intensity <= 1e-4)
+      return;
+    ctx.save();
+    const minDim = Math.min(w, h);
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    if (this.mode === "flare") {
+      const rOuter = Math.max(20, minDim * 0.62 * spread);
+      const rInner = Math.max(6, minDim * 0.12 * spread);
+      const rad = ctx.createRadialGradient(cx, cy, rInner * 0.1, cx, cy, rOuter);
+      rad.addColorStop(0, hexToRgba2(this.accentColor, clamp(0.88 * intensity, 0, 1)));
+      rad.addColorStop(0.28, hexToRgba2(this.primaryColor, clamp(0.62 * intensity, 0, 1)));
+      rad.addColorStop(0.64, hexToRgba2(this.secondaryColor, clamp(0.36 * intensity, 0, 1)));
+      rad.addColorStop(1, hexToRgba2(this.secondaryColor, 0));
+      ctx.fillStyle = rad;
+      ctx.fillRect(0, 0, w, h);
+      const streakH = Math.max(4, minDim * 0.08 * spread);
+      const streak = ctx.createLinearGradient(0, cy, w, cy);
+      streak.addColorStop(0, hexToRgba2(this.primaryColor, 0));
+      streak.addColorStop(0.35, hexToRgba2(this.primaryColor, clamp(0.26 * intensity, 0, 0.8)));
+      streak.addColorStop(0.5, hexToRgba2(this.accentColor, clamp(0.55 * intensity, 0, 0.95)));
+      streak.addColorStop(0.65, hexToRgba2(this.primaryColor, clamp(0.26 * intensity, 0, 0.8)));
+      streak.addColorStop(1, hexToRgba2(this.primaryColor, 0));
+      ctx.fillStyle = streak;
+      ctx.fillRect(0, cy - streakH * 0.5, w, streakH);
+      ctx.restore();
+      return;
+    }
+    if (this.mode === "aurora") {
+      const lobes = [
+        {
+          x: cx - w * 0.18 + Math.sin(phaseVal * 0.6) * w * 0.08,
+          y: cy + Math.cos(phaseVal * 0.5) * h * 0.08,
+          r: minDim * 0.56 * spread,
+          col: this.secondaryColor,
+          alpha: 0.62
+        },
+        {
+          x: cx + w * 0.12 + Math.cos(phaseVal * 0.72) * w * 0.09,
+          y: cy - h * 0.06 + Math.sin(phaseVal * 0.45) * h * 0.07,
+          r: minDim * 0.48 * spread,
+          col: this.primaryColor,
+          alpha: 0.54
+        },
+        {
+          x: cx + Math.sin(phaseVal * 0.9 * twist) * w * 0.14,
+          y: cy - h * 0.1,
+          r: minDim * 0.34 * spread,
+          col: this.accentColor,
+          alpha: 0.36
+        }
+      ];
+      for (const lobe of lobes) {
+        const g = ctx.createRadialGradient(lobe.x, lobe.y, 0, lobe.x, lobe.y, Math.max(10, lobe.r));
+        g.addColorStop(0, hexToRgba2(lobe.col, clamp(lobe.alpha * intensity, 0, 1)));
+        g.addColorStop(1, hexToRgba2(lobe.col, 0));
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+      }
+      ctx.restore();
+      return;
+    }
+    const layers = [
+      {
+        yOffset: 0.06,
+        amp: 0.14,
+        lineWidth: minDim * 0.26 * spread,
+        color: this.secondaryColor,
+        alpha: 0.52,
+        phaseOff: 0
+      },
+      {
+        yOffset: 0,
+        amp: 0.11,
+        lineWidth: minDim * 0.12 * spread,
+        color: this.primaryColor,
+        alpha: 0.74,
+        phaseOff: 1.1
+      },
+      {
+        yOffset: -0.02,
+        amp: 0.09,
+        lineWidth: Math.max(2, minDim * 0.024 * spread),
+        color: this.accentColor,
+        alpha: 0.86,
+        phaseOff: 2.1
+      }
+    ];
+    for (const layer of layers) {
+      const grad = ctx.createLinearGradient(0, h * 0.78, w, h * 0.22);
+      grad.addColorStop(0, hexToRgba2(layer.color, 0));
+      grad.addColorStop(0.22, hexToRgba2(layer.color, clamp(layer.alpha * intensity, 0, 1)));
+      grad.addColorStop(0.78, hexToRgba2(layer.color, clamp(layer.alpha * intensity, 0, 1)));
+      grad.addColorStop(1, hexToRgba2(layer.color, 0));
+      ctx.beginPath();
+      const steps = 28;
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const px = u * w;
+        const diagY = h * (0.72 - u * 0.44 + layer.yOffset);
+        const wave2 = Math.sin(u * Math.PI * 2 * (0.75 + 0.25 * twist) + phaseVal + layer.phaseOff) * h * layer.amp;
+        const py = diagY + wave2;
+        if (i === 0)
+          ctx.moveTo(px, py);
+        else
+          ctx.lineTo(px, py);
+      }
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = Math.max(1.5, layer.lineWidth);
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+};
+function packLightRibbonUniforms(params) {
+  const { node, currMVP, time } = params;
+  const useLive = params.useLive === true;
+  const evalNum = (p) => useLive ? p.value : p.at(time);
+  const w = Math.max(2, params.width ?? evalNum(node.width));
+  const h = Math.max(2, params.height ?? evalNum(node.height));
+  const halfW = w * 0.5;
+  const halfH = h * 0.5;
+  const opacity = clamp(params.opacity ?? evalNum(node.opacity), 0, 1);
+  const emissiveGain = Math.max(0.1, params.emissiveGain ?? 1 + Math.max(0, evalNum(node.emissive)) + Math.max(0, evalNum(node.bloomBoost)) * 0.85);
+  const modeIdx = LIGHT_RIBBON_MODE_INDEX[node.mode] ?? 0;
+  const phase = evalNum(node.phase);
+  const intensity = Math.max(0, evalNum(node.intensity));
+  const twist = clamp(evalNum(node.twist), 0.1, 4);
+  const spread = clamp(evalNum(node.spread), 0.2, 3);
+  const [pr, pg, pb] = parseHexRgb01(node.primaryColor);
+  const [sr, sg, sb] = parseHexRgb01(node.secondaryColor);
+  const [ar, ag, ab] = parseHexRgb01(node.accentColor);
+  const out = new Float32Array(LIGHT_RIBBON_UNIFORM_FLOATS);
+  out.set(currMVP, 0);
+  out[16] = halfW;
+  out[17] = halfH;
+  out[18] = opacity;
+  out[19] = emissiveGain;
+  out[20] = modeIdx;
+  out[21] = Number.isFinite(phase) ? phase : 0;
+  out[22] = Number.isFinite(intensity) ? intensity : 1;
+  out[23] = Number.isFinite(twist) ? twist : 1;
+  out[24] = Number.isFinite(spread) ? spread : 1;
+  out[25] = Number.isFinite(time) ? time : 0;
+  out[26] = Number.isFinite(node.speed) ? node.speed : 0.45;
+  out[27] = params.frameIndex ?? 0;
+  out[28] = srgbChannelToLinear(pr);
+  out[29] = srgbChannelToLinear(pg);
+  out[30] = srgbChannelToLinear(pb);
+  out[31] = w / Math.max(1, h);
+  out[32] = srgbChannelToLinear(sr);
+  out[33] = srgbChannelToLinear(sg);
+  out[34] = srgbChannelToLinear(sb);
+  out[35] = 0;
+  out[36] = srgbChannelToLinear(ar);
+  out[37] = srgbChannelToLinear(ag);
+  out[38] = srgbChannelToLinear(ab);
+  out[39] = 0;
+  return out;
+}
+
 // dist/blocks/liquidGlass3d.js
 var LIQUID_GLASS_MATERIAL_INDEX = {
   liquidGlass: 0,
   frostedCrystal: 1,
   obsidianGlass: 2,
-  titaniumGlass: 3
+  titaniumGlass: 3,
+  clear: 4,
+  frosted: 5,
+  liquid: 6,
+  satin: 7,
+  smoked: 8,
+  amber: 9,
+  pearl: 10,
+  obsidian: 11,
+  chrome: 12,
+  aluminium: 13
 };
-var LIQUID_GLASS_UNIFORM_FLOATS = 72;
-var LIQUID_GLASS_UNIFORM_BYTES = LIQUID_GLASS_UNIFORM_FLOATS * 4;
-function defaultTintForMaterial(material) {
-  switch (material) {
-    case "frostedCrystal":
-      return "#FFFFFF";
-    case "obsidianGlass":
-      return "#18181F";
-    case "titaniumGlass":
-      return "#E5E7EB";
-    case "liquidGlass":
-    default:
-      return "#EEF6FF";
+var MATERIAL_BY_INDEX = [
+  "liquidGlass",
+  "frostedCrystal",
+  "obsidianGlass",
+  "titaniumGlass",
+  "clear",
+  "frosted",
+  "liquid",
+  "satin",
+  "smoked",
+  "amber",
+  "pearl",
+  "obsidian",
+  "chrome",
+  "aluminium"
+];
+var LIQUID_GLASS_MATERIAL_PRESETS = [
+  {
+    id: "clear",
+    index: 4,
+    indexLabel: "01",
+    name: "Clear",
+    category: "glass",
+    specSummary: "Ultra-transparent water-clear glass",
+    cssSnippet: "backdrop-filter: blur(2px); background: rgba(255, 255, 255, 0.04);",
+    frost: 0.05,
+    tint: "#FFFFFF",
+    tintStrength: 0.04,
+    saturation: 1,
+    ior: 1.46,
+    dispersion: 0.14,
+    refractionStrength: 0.65,
+    theme: "dark"
+  },
+  {
+    id: "frosted",
+    index: 5,
+    indexLabel: "02",
+    name: "Frosted",
+    category: "glass",
+    specSummary: "Milky frosted acrylic",
+    cssSnippet: "backdrop-filter: blur(24px) saturate(140%); background: rgba(255, 255, 255, 0.35);",
+    frost: 0.62,
+    tint: "#FFFFFF",
+    tintStrength: 0.35,
+    saturation: 1.4,
+    ior: 1.48,
+    dispersion: 0.12,
+    refractionStrength: 0.55,
+    theme: "dark"
+  },
+  {
+    id: "liquid",
+    index: 6,
+    indexLabel: "03",
+    name: "Liquid",
+    category: "glass",
+    specSummary: "Borderless glossy saturated lens",
+    cssSnippet: "backdrop-filter: blur(4px) saturate(180%); background: rgba(255, 255, 255, 0.06);",
+    frost: 0.09,
+    tint: "#FFFFFF",
+    tintStrength: 0.06,
+    saturation: 1.8,
+    ior: 1.58,
+    dispersion: 0.42,
+    refractionStrength: 1.25,
+    theme: "dark"
+  },
+  {
+    id: "satin",
+    index: 7,
+    indexLabel: "04",
+    name: "Satin",
+    category: "glass",
+    specSummary: "Heavy silky warm cream diffusion",
+    cssSnippet: "backdrop-filter: blur(40px); background: rgba(250, 249, 246, 0.55);",
+    frost: 0.96,
+    tint: "#FAF9F6",
+    tintStrength: 0.55,
+    saturation: 1,
+    ior: 1.45,
+    dispersion: 0.06,
+    refractionStrength: 0.4,
+    theme: "dark"
+  },
+  {
+    id: "smoked",
+    index: 8,
+    indexLabel: "05",
+    name: "Smoked",
+    category: "glass",
+    specSummary: "Dark architectural tinted glass",
+    cssSnippet: "backdrop-filter: blur(18px) saturate(120%); background: rgba(20, 20, 19, 0.48);",
+    frost: 0.42,
+    tint: "#141413",
+    tintStrength: 0.48,
+    saturation: 1.2,
+    ior: 1.5,
+    dispersion: 0.12,
+    refractionStrength: 0.6,
+    theme: "light"
+  },
+  {
+    id: "amber",
+    index: 9,
+    indexLabel: "06",
+    name: "Amber",
+    category: "glass",
+    specSummary: "Warm honey-amber tinted glass",
+    cssSnippet: "backdrop-filter: blur(20px) saturate(140%); background: rgba(224, 138, 30, 0.24);",
+    frost: 0.46,
+    tint: "#E08A1E",
+    tintStrength: 0.28,
+    saturation: 1.4,
+    ior: 1.5,
+    dispersion: 0.18,
+    refractionStrength: 0.68,
+    theme: "dark"
+  },
+  {
+    id: "pearl",
+    index: 10,
+    indexLabel: "07",
+    name: "Pearl",
+    category: "glass",
+    specSummary: "Iridescent soft-sheen frosted glass",
+    cssSnippet: "backdrop-filter: blur(28px) saturate(105%); background: linear-gradient(145deg, #FFFFFF, #ECEBF4, #E0F2FE);",
+    frost: 0.72,
+    tint: "#ECEBF4",
+    tintStrength: 0.44,
+    saturation: 1.05,
+    ior: 1.52,
+    dispersion: 0.3,
+    refractionStrength: 0.55,
+    theme: "dark"
+  },
+  {
+    id: "obsidian",
+    index: 11,
+    indexLabel: "08",
+    name: "Obsidian",
+    category: "glass",
+    specSummary: "Steep dark glossy glass",
+    cssSnippet: "backdrop-filter: blur(20px) saturate(105%); background: rgba(10, 10, 10, 0.68);",
+    frost: 0.46,
+    tint: "#0A0A0A",
+    tintStrength: 0.68,
+    saturation: 1.05,
+    ior: 1.54,
+    dispersion: 0.15,
+    refractionStrength: 0.65,
+    theme: "light"
+  },
+  {
+    id: "chrome",
+    index: 12,
+    indexLabel: "09",
+    name: "Chrome",
+    category: "metal",
+    specSummary: "Opaque 5-band cylindrical horizon mirror",
+    cssSnippet: "background: linear-gradient(180deg, #F7F7F5 0%, #9C9B97 36%, #E0E0EA 50%, #55544F 64%, #B4B3CF 100%);",
+    frost: 0,
+    tint: "#E0E0EA",
+    tintStrength: 1,
+    saturation: 1,
+    ior: 1.8,
+    dispersion: 0.05,
+    refractionStrength: 0,
+    theme: "dark"
+  },
+  {
+    id: "aluminium",
+    index: 13,
+    indexLabel: "10",
+    name: "Aluminium",
+    category: "metal",
+    specSummary: "Opaque brushed anodized silver",
+    cssSnippet: "background: linear-gradient(180deg, #D9D8D6 0%, #B7B6B2 52%, #CFCBC4 100%);",
+    frost: 0,
+    tint: "#CFCBC4",
+    tintStrength: 1,
+    saturation: 1,
+    ior: 1.6,
+    dispersion: 0.02,
+    refractionStrength: 0,
+    theme: "dark"
   }
+];
+var CURATED_PRESET_MAP = new Map(LIQUID_GLASS_MATERIAL_PRESETS.map((p) => [p.id, p]));
+var LEGACY_MATERIAL_DEFAULTS = {
+  liquidGlass: {
+    frost: 0.22,
+    tint: "#EEF6FF",
+    tintStrength: 0.22,
+    saturation: 1,
+    ior: 1.52,
+    dispersion: 0.45,
+    refractionStrength: 1.15,
+    theme: "light"
+  },
+  frostedCrystal: {
+    frost: 0.22,
+    tint: "#FFFFFF",
+    tintStrength: 0.32,
+    saturation: 1,
+    ior: 1.52,
+    dispersion: 0.45,
+    refractionStrength: 1.15,
+    theme: "light"
+  },
+  obsidianGlass: {
+    frost: 0.22,
+    tint: "#18181F",
+    tintStrength: 0.56,
+    saturation: 1,
+    ior: 1.52,
+    dispersion: 0.45,
+    refractionStrength: 1.15,
+    theme: "light"
+  },
+  titaniumGlass: {
+    frost: 0.22,
+    tint: "#E5E7EB",
+    tintStrength: 0.46,
+    saturation: 1,
+    ior: 1.52,
+    dispersion: 0.45,
+    refractionStrength: 1.15,
+    theme: "dark"
+  }
+};
+function getLiquidGlassMaterialDefaults(material) {
+  const curated = CURATED_PRESET_MAP.get(material);
+  if (curated)
+    return curated;
+  return LEGACY_MATERIAL_DEFAULTS[material] ?? LEGACY_MATERIAL_DEFAULTS.liquidGlass;
 }
+function getLiquidGlassMaterialByIndex(index) {
+  const clamped = Math.round(clamp(index, 0, MATERIAL_BY_INDEX.length - 1));
+  return MATERIAL_BY_INDEX[clamped] ?? "liquidGlass";
+}
+var LIQUID_GLASS_UNIFORM_FLOATS = 76;
+var LIQUID_GLASS_UNIFORM_BYTES = LIQUID_GLASS_UNIFORM_FLOATS * 4;
 function defaultThemeForMaterial(material) {
-  return material === "titaniumGlass" ? "dark" : "light";
+  return getLiquidGlassMaterialDefaults(material).theme;
 }
-function hexToRgba(hex, alpha) {
+function hexToRgba3(hex, alpha) {
   const [r, g, b] = parseHexRgb01(hex);
   return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${clamp(alpha, 0, 1).toFixed(3)})`;
 }
@@ -4873,6 +6581,8 @@ struct LiquidGlassUniforms {
   tintRgba: vec4<f32>,
   // (accentLinR, accentLinG, accentLinB, viewportAspect)
   accentRgba: vec4<f32>,
+  // (saturation, tintStrength, specimenMode, 0.0)
+  optics2: vec4<f32>,
 };
 
 @group(0) @binding(0) var samp: sampler;
@@ -4902,6 +6612,45 @@ fn vs_glass(@builtin(vertex_index) vid: u32) -> VsOut {
 fn ignGlass(px: vec2<f32>, frame: f32) -> f32 {
   let p = px + vec2<f32>(frame * 5.588238, frame * 2.138923);
   return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+fn hash11(x: f32) -> f32 {
+  return fract(sin(x * 127.1 + 311.7) * 43758.5453123);
+}
+
+fn brushNoise1D(x: f32) -> f32 {
+  let i = floor(x);
+  let f = fract(x);
+  let uSmooth = f * f * (3.0 - 2.0 * f);
+  return mix(hash11(i), hash11(i + 1.0), uSmooth);
+}
+
+fn applySaturation(col: vec3<f32>, sat: f32) -> vec3<f32> {
+  let luma = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let boosted = max(mix(vec3<f32>(luma), col, sat), vec3<f32>(0.0));
+  // Preserve chroma cleanly without blowing primary channels >1.0 into tone-mapped pastel shifts
+  let peak = max(max(boosted.r, boosted.g), boosted.b);
+  let origPeak = max(max(col.r, col.g), col.b);
+  let cap = max(origPeak, 0.96);
+  return select(boosted, boosted * (cap / max(peak, 1e-4)), peak > cap);
+}
+
+fn chromeHorizonEnv(h: f32) -> vec3<f32> {
+  // 5-band architectural cylindrical chrome horizon in linear RGB:
+  // #F7F7F5 (0%) -> #9C9B97 (36%) -> #E0E0EA (50%) -> #55544F (64%) -> #B4B3CF (100%)
+  let c0 = vec3<f32>(0.930, 0.930, 0.913);
+  let c1 = vec3<f32>(0.332, 0.328, 0.309);
+  let c2 = vec3<f32>(0.745, 0.745, 0.823);
+  let c3 = vec3<f32>(0.091, 0.089, 0.078);
+  let c4 = vec3<f32>(0.456, 0.451, 0.624);
+  if (h < 0.36) {
+    return mix(c0, c1, smoothstep(0.0, 0.36, h));
+  } else if (h < 0.50) {
+    return mix(c1, c2, smoothstep(0.36, 0.50, h));
+  } else if (h < 0.64) {
+    return mix(c2, c3, smoothstep(0.50, 0.64, h));
+  }
+  return mix(c3, c4, smoothstep(0.64, 1.0, h));
 }
 
 /**
@@ -4985,6 +6734,9 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
   let frameIndex = u.tintRgba.w;
   let accentCol = u.accentRgba.rgb;
   let aspect = max(u.accentRgba.w, 0.5);
+  let saturation = u.optics2.x;
+  let tintStrength = u.optics2.y;
+  let specimenMode = u.optics2.z;
 
   if (nodeOpacity <= 1e-4) {
     discard;
@@ -5076,117 +6828,334 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
   // Curved 3D bevel perimeter and thick side-wall masks (monotonic smoothstep)
   let bevelMask = 1.0 - smoothstep(0.25, 0.96, abs(nLocal.z));
   let sideWallMask = 1.0 - smoothstep(0.05, 0.35, abs(nLocal.z));
+  let isCurated = matIdx >= 3.5;
+  let isMetal = matIdx >= 11.5;
 
   // Real-time Snell's law screen-space refraction with bevel magnification & RGB prism dispersion
-  let baseShift = vec2<f32>(-N.x, N.y) * (ior - 1.0) * refrStrength * (0.045 + bevelMask * 0.125);
-  let disp = dispersion * (0.35 + bevelMask * 1.25);
+  var refrCol = vec3<f32>(0.0);
   let uvMin = vec2<f32>(0.002);
   let uvMax = vec2<f32>(0.998);
-  let uvR = clamp(inp.uv + baseShift * (1.0 - disp * 0.42), uvMin, uvMax);
-  let uvG = clamp(inp.uv + baseShift, uvMin, uvMax);
-  let uvB = clamp(inp.uv + baseShift * (1.0 + disp * 0.42), uvMin, uvMax);
-
-  // Frosted glass center blur (12-tap Vogel circular disk); thick curved bevels stay crystal-clear
-  let frostBlur = frost * (1.0 - bevelMask * 0.72);
-  var refrCol = vec3<f32>(0.0);
-  if (frostBlur > 0.005) {
-    let n = ignGlass(inp.pos.xy, frameIndex);
-    let baseAngle = n * 6.2831853;
-    let radUv = vec2<f32>(frostBlur * 0.020 / aspect, frostBlur * 0.020);
-    var acc = vec3<f32>(0.0);
-    for (var k: i32 = 0; k < 12; k = k + 1) {
-      let fk = f32(k);
-      let r = sqrt((fk + 0.5) / 12.0);
-      let theta = fk * 2.3999632 + baseAngle;
-      let off = vec2<f32>(cos(theta), sin(theta)) * r * radUv;
-      let sr = textureSampleLevel(refractTex, samp, clamp(uvR + off, uvMin, uvMax), 0.0).r;
-      let sg = textureSampleLevel(refractTex, samp, clamp(uvG + off, uvMin, uvMax), 0.0).g;
-      let sb = textureSampleLevel(refractTex, samp, clamp(uvB + off, uvMin, uvMax), 0.0).b;
-      acc = acc + vec3<f32>(sr, sg, sb);
-    }
-    refrCol = acc / 12.0;
-  } else {
-    let sr = textureSampleLevel(refractTex, samp, uvR, 0.0).r;
-    let sg = textureSampleLevel(refractTex, samp, uvG, 0.0).g;
-    let sb = textureSampleLevel(refractTex, samp, uvB, 0.0).b;
-    refrCol = vec3<f32>(sr, sg, sb);
-  }
-
-  // Beer-Lambert optical glass body tint & material presets
-  let envR = reflect(-V, N);
-  let envCol = studioEnvReflection(envR, accentCol);
-  var bodyCol = mix(refrCol, refrCol * tintCol, 0.22 + bevelMask * 0.35);
-
-  if (matIdx >= 0.5 && matIdx < 1.5) {
-    // frostedCrystal: luminous frosted milky crystal core with crystal-clear beveled edges
-    let scatter = tintCol * (0.10 + frostBlur * 0.22) * (1.0 - bevelMask * 0.65);
-    bodyCol = mix(refrCol, refrCol * tintCol * 0.94 + scatter, 0.32 + (1.0 - bevelMask) * 0.22);
-  } else if (matIdx >= 1.5 && matIdx < 2.5) {
-    // obsidianGlass: deep dark smoked glass with anodized metallic reflection & bright edges
-    let smoked = refrCol * 0.30 * mix(vec3<f32>(1.0), tintCol, 0.45) + tintCol * 0.14;
-    let metalMix = 0.56 * (1.0 - bevelMask * 0.35);
-    bodyCol = mix(smoked, envCol * (tintCol * 0.75 + vec3<f32>(0.18)), metalMix);
-  } else if (matIdx >= 2.5) {
-    // titaniumGlass: brushed silver anodized titanium core + liquid crystal chamfered edges
-    let brush = 0.96 + 0.04 * sin(pLocal.y * 0.75 + pLocal.x * 0.04);
-    let metalBase = (tintCol * 0.46 + envCol * 0.58) * brush;
-    let glassEdge = mix(refrCol * tintCol, envCol * 1.15, 0.45);
-    bodyCol = mix(metalBase, glassEdge, bevelMask * 0.62);
-  }
-
-  // Internal glass wall bounce & caustic rim sheen along thick 3D bevels/sides
-  let internalBounce = smoothstep(0.12, 0.88, bevelMask);
-  let zBand = 1.0 - smoothstep(0.0, 0.75, abs(pLocal.z) / max(halfD, 1.0));
-  let sideCaustic = sideWallMask * (0.26 + 0.34 * zBand);
-  let phase = (1.0 - ndv) * 4.4 + N.x * 0.75 + N.y * 0.55 + u.camPosTime.w * 0.35;
-  let irid = vec3<f32>(
-    0.5 + 0.5 * cos(phase),
-    0.5 + 0.5 * cos(phase + 2.094395),
-    0.5 + 0.5 * cos(phase + 4.18879)
+  let bevelFrostAtten = select(
+    0.72,
+    select(0.32, 0.78, matIdx >= 5.5 && matIdx < 6.5),
+    isCurated
   );
-  let rimTint = mix(vec3<f32>(1.0), irid, clamp(dispersion * 0.45, 0.0, 0.45));
-  bodyCol = bodyCol + (envCol * 0.42 + tintCol * 0.18) * (internalBounce * 0.48 + sideCaustic * 0.55);
+  let frostBlur = frost * (1.0 - bevelMask * bevelFrostAtten);
 
-  // Floating etched front-face artwork suspended slightly recessed inside the liquid glass
-  if (nLocal.z > 0.15) {
-    let pInner = pLocal - rd * 10.0;
-    let lu = pInner.x / (2.0 * halfW) + 0.5;
-    let lv = 0.5 - pInner.y / (2.0 * halfH);
-    if (lu >= 0.0 && lu <= 1.0 && lv >= 0.0 && lv <= 1.0) {
-      let lbl = textureSampleLevel(labelTex, samp, vec2<f32>(lu, lv), 0.0);
-      let frontMask = smoothstep(0.15, 0.55, nLocal.z);
-      let lblA = clamp(lbl.a * frontMask, 0.0, 1.0);
-      bodyCol = bodyCol * (1.0 - lblA * 0.90) + lbl.rgb * frontMask;
+  if (!isMetal) {
+    let baseShift = vec2<f32>(-N.x, N.y) * (ior - 1.0) * refrStrength * (0.045 + bevelMask * 0.125);
+    let disp = dispersion * (0.35 + bevelMask * 1.25);
+    let uvR = clamp(inp.uv + baseShift * (1.0 - disp * 0.42), uvMin, uvMax);
+    let uvG = clamp(inp.uv + baseShift, uvMin, uvMax);
+    let uvB = clamp(inp.uv + baseShift * (1.0 + disp * 0.42), uvMin, uvMax);
+
+    // Smooth 16-tap Vogel circular disk frost blur with IGN angular jitter
+    if (frostBlur > 0.005) {
+      let n = ignGlass(inp.pos.xy, frameIndex);
+      let baseAngle = n * 6.2831853;
+      let maxRad = select(0.020, 0.036, isCurated);
+      let radUv = vec2<f32>(frostBlur * maxRad / aspect, frostBlur * maxRad);
+      var acc = vec3<f32>(0.0);
+      var wSum = 0.0;
+      for (var k: i32 = 0; k < 16; k = k + 1) {
+        let fk = f32(k);
+        let r = sqrt((fk + 0.5) / 16.0);
+        let theta = fk * 2.3999632 + baseAngle;
+        let off = vec2<f32>(cos(theta), sin(theta)) * r * radUv;
+        let w = select(1.0, exp(-r * r * 1.45), isCurated);
+        let sr = textureSampleLevel(refractTex, samp, clamp(uvR + off, uvMin, uvMax), 0.0).r;
+        let sg = textureSampleLevel(refractTex, samp, clamp(uvG + off, uvMin, uvMax), 0.0).g;
+        let sb = textureSampleLevel(refractTex, samp, clamp(uvB + off, uvMin, uvMax), 0.0).b;
+        acc = acc + vec3<f32>(sr, sg, sb) * w;
+        wSum = wSum + w;
+      }
+      refrCol = acc / max(wSum, 1e-4);
+    } else {
+      let sr = textureSampleLevel(refractTex, samp, uvR, 0.0).r;
+      let sg = textureSampleLevel(refractTex, samp, uvG, 0.0).g;
+      let sb = textureSampleLevel(refractTex, samp, uvB, 0.0).b;
+      refrCol = vec3<f32>(sr, sg, sb);
     }
   }
 
-  // Studio 3-point PBR lighting (key overhead-left, cool right rim, accent bottom-left bounce)
-  let L1 = normalize(vec3<f32>(-0.45, 0.72, 0.55));
-  let L2 = normalize(vec3<f32>( 0.75, 0.25, 0.45));
-  let L3 = normalize(vec3<f32>(-0.50, -0.65, 0.40));
-  let H1 = normalize(L1 + V);
-  let H2 = normalize(L2 + V);
-  let H3 = normalize(L3 + V);
+  let envR = reflect(-V, N);
+  var finalCol = vec3<f32>(0.0);
 
-  let specSharp1 = pow(max(dot(N, H1), 0.0), 140.0);
-  let specSharp2 = pow(max(dot(N, H2), 0.0), 110.0);
-  let specSharp3 = pow(max(dot(N, H3), 0.0), 72.0);
-  let specBroad1 = pow(max(dot(N, H1), 0.0), 22.0);
-  let specBroad2 = pow(max(dot(N, H2), 0.0), 20.0);
+  if (!isCurated) {
+    // Legacy material paths (0..3): preserved verbatim for full backwards compatibility
+    let envCol = studioEnvReflection(envR, accentCol);
+    var bodyCol = mix(refrCol, refrCol * tintCol, 0.22 + bevelMask * 0.35);
 
-  let clearCoat =
-    vec3<f32>(1.08, 1.03, 0.96) * (specSharp1 * (0.42 + bevelMask * 1.45) + specBroad1 * (0.035 + bevelMask * 0.22)) +
-    vec3<f32>(0.78, 0.92, 1.14) * (specSharp2 * (0.38 + bevelMask * 1.15) + specBroad2 * (0.025 + bevelMask * 0.18)) +
-    mix(vec3<f32>(1.0), accentCol, 0.65) * (specSharp3 * (0.35 + bevelMask * 0.65) + max(dot(N, L3), 0.0) * bevelMask * 0.30);
+    if (matIdx >= 0.5 && matIdx < 1.5) {
+      // frostedCrystal: luminous frosted milky crystal core with crystal-clear beveled edges
+      let scatter = tintCol * (0.10 + frostBlur * 0.22) * (1.0 - bevelMask * 0.65);
+      bodyCol = mix(refrCol, refrCol * tintCol * 0.94 + scatter, 0.32 + (1.0 - bevelMask) * 0.22);
+    } else if (matIdx >= 1.5 && matIdx < 2.5) {
+      // obsidianGlass: deep dark smoked glass with anodized metallic reflection & bright edges
+      let smoked = refrCol * 0.30 * mix(vec3<f32>(1.0), tintCol, 0.45) + tintCol * 0.14;
+      let metalMix = 0.56 * (1.0 - bevelMask * 0.35);
+      bodyCol = mix(smoked, envCol * (tintCol * 0.75 + vec3<f32>(0.18)), metalMix);
+    } else if (matIdx >= 2.5) {
+      // titaniumGlass: brushed silver anodized titanium core + liquid crystal chamfered edges
+      let brush = 0.96 + 0.04 * sin(pLocal.y * 0.75 + pLocal.x * 0.04);
+      let metalBase = (tintCol * 0.46 + envCol * 0.58) * brush;
+      let glassEdge = mix(refrCol * tintCol, envCol * 1.15, 0.45);
+      bodyCol = mix(metalBase, glassEdge, bevelMask * 0.62);
+    }
 
-  // Physical Schlick Fresnel studio glaze: crystal-clear flat center, blazing luminous 3D glass rims
-  let f0 = select(0.04, 0.16, matIdx >= 1.5);
-  let schlick = f0 + (1.0 - f0) * fresnel;
-  let fresnelGlaze =
-    envCol * (schlick * (0.42 + bevelMask * 0.68)) +
-    rimTint * (0.64 * fresnel + 0.30 * fresnelSoft * bevelMask);
+    // Internal glass wall bounce & caustic rim sheen along thick 3D bevels/sides
+    let internalBounce = smoothstep(0.12, 0.88, bevelMask);
+    let zBand = 1.0 - smoothstep(0.0, 0.75, abs(pLocal.z) / max(halfD, 1.0));
+    let sideCaustic = sideWallMask * (0.26 + 0.34 * zBand);
+    let phase = (1.0 - ndv) * 4.4 + N.x * 0.75 + N.y * 0.55 + u.camPosTime.w * 0.35;
+    let irid = vec3<f32>(
+      0.5 + 0.5 * cos(phase),
+      0.5 + 0.5 * cos(phase + 2.094395),
+      0.5 + 0.5 * cos(phase + 4.18879)
+    );
+    let rimTint = mix(vec3<f32>(1.0), irid, clamp(dispersion * 0.45, 0.0, 0.45));
+    bodyCol = bodyCol + (envCol * 0.42 + tintCol * 0.18) * (internalBounce * 0.48 + sideCaustic * 0.55);
 
-  let finalCol = bodyCol + clearCoat + fresnelGlaze;
+    // Floating etched front-face artwork suspended slightly recessed inside the liquid glass
+    if (nLocal.z > 0.15) {
+      let recess = select(10.0, 2.0, specimenMode > 0.5);
+      let pInner = pLocal - rd * recess;
+      let lu = pInner.x / (2.0 * halfW) + 0.5;
+      let lv = 0.5 - pInner.y / (2.0 * halfH);
+      if (lu >= 0.0 && lu <= 1.0 && lv >= 0.0 && lv <= 1.0) {
+        let lbl = textureSampleLevel(labelTex, samp, vec2<f32>(lu, lv), 0.0);
+        let frontMask = smoothstep(0.15, 0.55, nLocal.z);
+        let lblA = clamp(lbl.a * frontMask, 0.0, 1.0);
+        bodyCol = bodyCol * (1.0 - lblA * 0.90) + lbl.rgb * frontMask;
+      }
+    }
+
+    // Studio 3-point PBR lighting (key overhead-left, cool right rim, accent bottom-left bounce)
+    let L1 = normalize(vec3<f32>(-0.45, 0.72, 0.55));
+    let L2 = normalize(vec3<f32>( 0.75, 0.25, 0.45));
+    let L3 = normalize(vec3<f32>(-0.50, -0.65, 0.40));
+    let H1 = normalize(L1 + V);
+    let H2 = normalize(L2 + V);
+    let H3 = normalize(L3 + V);
+
+    let specSharp1 = pow(max(dot(N, H1), 0.0), 140.0);
+    let specSharp2 = pow(max(dot(N, H2), 0.0), 110.0);
+    let specSharp3 = pow(max(dot(N, H3), 0.0), 72.0);
+    let specBroad1 = pow(max(dot(N, H1), 0.0), 22.0);
+    let specBroad2 = pow(max(dot(N, H2), 0.0), 20.0);
+
+    let clearCoat =
+      vec3<f32>(1.08, 1.03, 0.96) * (specSharp1 * (0.42 + bevelMask * 1.45) + specBroad1 * (0.035 + bevelMask * 0.22)) +
+      vec3<f32>(0.78, 0.92, 1.14) * (specSharp2 * (0.38 + bevelMask * 1.15) + specBroad2 * (0.025 + bevelMask * 0.18)) +
+      mix(vec3<f32>(1.0), accentCol, 0.65) * (specSharp3 * (0.35 + bevelMask * 0.65) + max(dot(N, L3), 0.0) * bevelMask * 0.30);
+
+    // Physical Schlick Fresnel studio glaze: crystal-clear flat center, blazing luminous 3D glass rims
+    let f0 = select(0.04, 0.16, matIdx >= 1.5);
+    let schlick = f0 + (1.0 - f0) * fresnel;
+    let fresnelGlaze =
+      envCol * (schlick * (0.42 + bevelMask * 0.68)) +
+      rimTint * (0.64 * fresnel + 0.30 * fresnelSoft * bevelMask);
+
+    finalCol = bodyCol + clearCoat + fresnelGlaze;
+  } else {
+    // Curated architectural specimen materials (4..13): studio-calibrated for both light & dark backdrops
+    let uNorm = pLocal.xy / max(vec2<f32>(halfW, halfH), vec2<f32>(1.0));
+    let satRefr = applySaturation(refrCol, saturation);
+
+    let L1 = normalize(vec3<f32>(-0.35, 0.78, 0.55));
+    let L2 = normalize(vec3<f32>( 0.68, 0.28, 0.58));
+    let H1 = normalize(L1 + V);
+    let H2 = normalize(L2 + V);
+    let ndl1 = dot(N, L1);
+    let topLightBevel = smoothstep(0.05, 0.85, ndl1) * bevelMask;
+    let shadowBevel = smoothstep(0.05, 0.85, -ndl1) * bevelMask;
+
+    var bodyCol = satRefr;
+    var specOverlay = vec3<f32>(0.0);
+
+    if (matIdx < 4.5) {
+      // 4: clear \u2014 ultra-transparent water-clear glass
+      let veil = clamp(tintStrength * 0.45, 0.0, 0.35);
+      bodyCol = mix(satRefr, tintCol, veil);
+      // Physical thick-glass edge absorption & refractive rim contrast over #FAF9F6 and #09090B
+      let edgeDepth = shadowBevel * 0.24 + sideWallMask * 0.16 + bevelMask * 0.06;
+      bodyCol = bodyCol * (1.0 - edgeDepth);
+      let s1 = pow(max(dot(N, H1), 0.0), 150.0);
+      let s2 = pow(max(dot(N, H2), 0.0), 110.0);
+      let topRim = smoothstep(0.65, 0.99, uNorm.y) * bevelMask;
+      specOverlay =
+        vec3<f32>(1.0) * (s1 * (0.14 + bevelMask * 0.56) + s2 * (0.06 + bevelMask * 0.24)) +
+        vec3<f32>(0.98, 0.99, 1.0) * (topLightBevel * 0.28 + topRim * 0.26 + fresnel * 0.22);
+    } else if (matIdx < 5.5) {
+      // 5: frosted \u2014 milky frosted acrylic (140% saturated blurred backdrop + 35% luminous white scatter)
+      let milk = clamp(pow(max(tintStrength, 0.0), 1.70), 0.0, 0.85);
+      bodyCol = mix(satRefr, tintCol, milk);
+      bodyCol = bodyCol * (1.0 - shadowBevel * 0.22 - sideWallMask * 0.14 - bevelMask * 0.045);
+      let s1 = pow(max(dot(N, H1), 0.0), 48.0);
+      let s2 = pow(max(dot(N, H2), 0.0), 36.0);
+      specOverlay =
+        vec3<f32>(1.0) * (s1 * (0.05 + bevelMask * 0.28) + s2 * bevelMask * 0.14) +
+        vec3<f32>(1.0) * (topLightBevel * 0.24 + fresnelSoft * bevelMask * 0.16);
+    } else if (matIdx < 6.5) {
+      // 6: liquid \u2014 borderless glossy 180% saturated lens with luminous cushion rim & prismatic bevel
+      let veil = clamp(tintStrength * 0.22, 0.0, 0.25);
+      bodyCol = mix(satRefr, tintCol, veil);
+      // Crisp optical refractive edge relief so Liquid stays vivid & dimensional over light backdrops
+      bodyCol = bodyCol * (1.0 - shadowBevel * 0.22 - sideWallMask * 0.15 - bevelMask * 0.04);
+      let topCushion = smoothstep(0.66, 0.99, uNorm.y) * smoothstep(0.08, 0.78, bevelMask);
+      let botCushion = smoothstep(0.66, 0.99, -uNorm.y) * smoothstep(0.08, 0.78, bevelMask);
+      let innerRim = smoothstep(0.22, 0.88, bevelMask) * (0.14 + 0.24 * fresnelSoft);
+      let phase = (1.0 - ndv) * 4.2 + N.x * 0.9 + N.y * 0.7;
+      let prism = vec3<f32>(
+        0.5 + 0.5 * cos(phase),
+        0.5 + 0.5 * cos(phase + 2.094395),
+        0.5 + 0.5 * cos(phase + 4.18879)
+      );
+      let s1 = pow(max(dot(N, H1), 0.0), 170.0);
+      let s2 = pow(max(dot(N, H2), 0.0), 130.0);
+      specOverlay =
+        vec3<f32>(1.0) * (s1 * (0.14 + bevelMask * 0.72) + s2 * (0.06 + bevelMask * 0.34)) +
+        vec3<f32>(1.0) * (topCushion * 0.36 + botCushion * 0.22 + innerRim * 0.24) +
+        mix(vec3<f32>(1.0), prism, clamp(dispersion * 0.75, 0.0, 0.65)) * (fresnel * 0.28 + bevelMask * dispersion * 0.22);
+    } else if (matIdx < 7.5) {
+      // 7: satin \u2014 heavy silky warm cream diffusion (40px blur + 55% warm #FAF9F6 veil)
+      let cream = clamp(pow(max(tintStrength, 0.0), 1.65), 0.0, 0.90);
+      bodyCol = mix(satRefr, tintCol, cream);
+      bodyCol = bodyCol * (1.0 - shadowBevel * 0.22 - sideWallMask * 0.14 - bevelMask * 0.045);
+      let matteRoll = pow(max(dot(N, H1), 0.0), 18.0);
+      specOverlay =
+        vec3<f32>(1.0, 0.995, 0.985) * (matteRoll * (0.03 + bevelMask * 0.16) + topLightBevel * 0.18);
+    } else if (matIdx < 8.5) {
+      // 8: smoked \u2014 dark architectural tinted glass (#141413 absorption)
+      let darkTrans = pow(max(1.0 - tintStrength, 0.0), 2.10);
+      bodyCol = satRefr * darkTrans + tintCol * (1.0 - darkTrans);
+      bodyCol = bodyCol * (1.0 - sideWallMask * 0.14);
+      let s1 = pow(max(dot(N, H1), 0.0), 96.0);
+      let s2 = pow(max(dot(N, H2), 0.0), 72.0);
+      specOverlay =
+        vec3<f32>(0.96, 0.97, 1.0) * (s1 * (0.09 + bevelMask * 0.34) + s2 * bevelMask * 0.18) +
+        vec3<f32>(0.92, 0.93, 0.95) * (topLightBevel * 0.18 + fresnel * 0.18);
+    } else if (matIdx < 9.5) {
+      // 9: amber \u2014 warm vermilion/amber Beer-Lambert tinted glass
+      let beer = mix(vec3<f32>(1.0), tintCol, clamp(tintStrength * 1.45, 0.0, 0.72));
+      let transmitted = satRefr * beer;
+      bodyCol = mix(transmitted, tintCol * 0.92, clamp(tintStrength * 0.50, 0.0, 0.45));
+      bodyCol = bodyCol * (1.0 - shadowBevel * 0.12 - sideWallMask * 0.06);
+      let s1 = pow(max(dot(N, H1), 0.0), 84.0);
+      let s2 = pow(max(dot(N, H2), 0.0), 64.0);
+      let warmRim = mix(vec3<f32>(1.0, 0.96, 0.92), tintCol + vec3<f32>(0.35), 0.35);
+      specOverlay =
+        vec3<f32>(1.0, 0.96, 0.92) * (s1 * (0.11 + bevelMask * 0.42) + s2 * bevelMask * 0.20) +
+        warmRim * (topLightBevel * 0.26 + fresnel * 0.22);
+    } else if (matIdx < 10.5) {
+      // 10: pearl \u2014 heavy frosted blur + diagonal 145deg iridescent gradient (#FFFFFF -> #ECEBF4 -> #E0F2FE)
+      let diag = clamp(
+        0.5 + (uNorm.x * 0.574 - uNorm.y * 0.819) * 0.5 + (1.0 - ndv) * 0.25 + N.x * 0.14,
+        0.0,
+        1.0
+      );
+      let pCol0 = vec3<f32>(1.0, 1.0, 1.0);
+      let pCol1 = vec3<f32>(0.839, 0.831, 0.905); // #ECEBF4
+      let pCol2 = vec3<f32>(0.745, 0.888, 0.991); // #E0F2FE
+      let pearlGrad = select(
+        mix(pCol1, pCol2, clamp((diag - 0.5) * 2.0, 0.0, 1.0)),
+        mix(pCol0, pCol1, clamp(diag * 2.0, 0.0, 1.0)),
+        diag < 0.5
+      );
+      let opalescent = mix(pearlGrad, vec3<f32>(0.973, 0.815, 0.910), fresnelSoft * 0.34);
+      let pearlMix = clamp(pow(max(tintStrength, 0.0), 1.55), 0.0, 0.85);
+      bodyCol = mix(satRefr * 0.96, opalescent, pearlMix);
+      bodyCol = bodyCol * (1.0 - shadowBevel * 0.20 - sideWallMask * 0.13 - bevelMask * 0.04);
+      let s1 = pow(max(dot(N, H1), 0.0), 54.0);
+      let pearlescentSheen = mix(pCol2, vec3<f32>(1.0, 0.95, 0.99), clamp(0.5 + N.x * 0.5, 0.0, 1.0));
+      specOverlay =
+        vec3<f32>(1.0) * (s1 * (0.07 + bevelMask * 0.28)) +
+        pearlescentSheen * (topLightBevel * 0.22 + fresnelSoft * bevelMask * 0.20);
+    } else if (matIdx < 11.5) {
+      // 11: obsidian \u2014 steep dark glossy glass with 165deg studio reflection sheet
+      let darkTrans = pow(max(1.0 - tintStrength, 0.0), 2.10);
+      bodyCol = satRefr * darkTrans + tintCol * (1.0 - darkTrans);
+      bodyCol = bodyCol * (1.0 - sideWallMask * 0.16);
+      let faceX = select(-uNorm.x, uNorm.x, nLocal.z >= 0.0);
+      let sheetCoord = (uNorm.y * 0.966 - faceX * 0.259) + N.y * 0.34 + N.x * 0.12;
+      let glossSheet =
+        smoothstep(0.18, 0.90, sheetCoord) * (0.09 + 0.11 * smoothstep(0.48, 0.96, sheetCoord));
+      let sharpHorizon =
+        smoothstep(0.22, 0.32, sheetCoord) * (1.0 - smoothstep(0.32, 0.72, sheetCoord)) * 0.04;
+      let topRim = smoothstep(0.55, 0.98, uNorm.y) * bevelMask;
+      let s1 = pow(max(dot(N, H1), 0.0), 150.0);
+      let s2 = pow(max(dot(N, H2), 0.0), 110.0);
+      bodyCol = bodyCol + vec3<f32>(0.94, 0.95, 0.98) * (glossSheet + sharpHorizon);
+      specOverlay =
+        vec3<f32>(1.0) * (s1 * (0.18 + bevelMask * 0.56) + s2 * bevelMask * 0.26) +
+        vec3<f32>(0.96, 0.97, 1.0) * (topRim * 0.40 + topLightBevel * 0.22 + fresnel * 0.24);
+    } else if (matIdx < 12.5) {
+      // 12: chrome \u2014 opaque 5-band cylindrical horizon mirror reacting to 3D tilt/rotation
+      let cylCoord = clamp(0.5 - uNorm.y * 0.42 - envR.y * 0.62 - envR.x * 0.12, 0.0, 1.0);
+      bodyCol = chromeHorizonEnv(cylCoord);
+      // Directional bevel contrast so edges read like razor-sharp CNC-polished chrome
+      let edgeTone = mix(0.84, 1.08, clamp(0.5 + ndl1 * 0.5, 0.0, 1.0));
+      bodyCol = bodyCol * mix(1.0, edgeTone, bevelMask * 0.72);
+      let s1 = pow(max(dot(N, H1), 0.0), 180.0);
+      let s2 = pow(max(dot(N, H2), 0.0), 140.0);
+      specOverlay =
+        vec3<f32>(0.98, 0.98, 1.0) * (s1 * (0.12 + bevelMask * 0.46) + s2 * bevelMask * 0.24) +
+        vec3<f32>(0.95, 0.96, 1.0) * (topLightBevel * 0.18);
+    } else {
+      // 13: aluminium \u2014 opaque brushed anodized silver with vertical hairline grain
+      let vGrad = clamp(0.5 - uNorm.y * 0.5 - envR.y * 0.14, 0.0, 1.0);
+      let aTop = vec3<f32>(0.694, 0.687, 0.672); // #D9D8D6
+      let aMid = vec3<f32>(0.474, 0.468, 0.445); // #B7B6B2
+      let aBot = vec3<f32>(0.624, 0.597, 0.552); // #CFCBC4
+      let baseAlum = select(
+        mix(aMid, aBot, clamp((vGrad - 0.52) / 0.48, 0.0, 1.0)),
+        mix(aTop, aMid, clamp(vGrad / 0.52, 0.0, 1.0)),
+        vGrad < 0.52
+      );
+      // Multi-octave deterministic vertical brushed hairline striations along pLocal.x
+      let g1 = brushNoise1D(pLocal.x * 0.85 + pLocal.y * 0.004);
+      let g2 = brushNoise1D(pLocal.x * 0.34 - pLocal.y * 0.002 + 19.3);
+      let g3 = brushNoise1D(pLocal.x * 1.95 + 73.1);
+      let grain = (g1 * 0.50 + g2 * 0.35 + g3 * 0.15) - 0.5;
+      bodyCol = baseAlum * (1.0 + grain * 0.13);
+      // View-dependent horizontal anisotropic sheen perpendicular to vertical grain
+      let tWorldRaw = (u.model * vec4<f32>(0.0, 1.0, 0.0, 0.0)).xyz;
+      let T = tWorldRaw / max(length(tWorldRaw), 1e-6);
+      let h1DotT = clamp(dot(H1, T), -1.0, 1.0);
+      let sinTH = sqrt(max(1.0 - h1DotT * h1DotT, 0.0));
+      let aniso = pow(sinTH, 16.0) * max(ndl1, 0.0);
+      bodyCol = bodyCol + vec3<f32>(0.96, 0.95, 0.94) * aniso * (0.11 * (1.0 - bevelMask * 0.5));
+      // Machined anodized chamfer bevel shading
+      bodyCol = bodyCol * (1.0 - shadowBevel * 0.16 - sideWallMask * 0.08);
+      let s1 = pow(max(dot(N, H1), 0.0), 75.0);
+      specOverlay =
+        vec3<f32>(0.98, 0.97, 0.96) * (s1 * (0.04 + bevelMask * 0.34) + topLightBevel * 0.22);
+    }
+
+    // Composite etched front/back artwork (horizontally un-mirrored on back face for 180deg flipTo)
+    if (abs(nLocal.z) > 0.15) {
+      let recess = select(8.0, 2.0, specimenMode > 0.5);
+      let pInner = pLocal - rd * recess;
+      let lu = select(0.5 - pInner.x / (2.0 * halfW), pInner.x / (2.0 * halfW) + 0.5, nLocal.z > 0.0);
+      let lv = 0.5 - pInner.y / (2.0 * halfH);
+      if (lu >= 0.0 && lu <= 1.0 && lv >= 0.0 && lv <= 1.0) {
+        let lbl = textureSampleLevel(labelTex, samp, vec2<f32>(lu, lv), 0.0);
+        let frontMask = smoothstep(0.15, 0.55, abs(nLocal.z));
+        let lblA = clamp(lbl.a * frontMask, 0.0, 1.0);
+        if (specimenMode > 0.5) {
+          // Keep specimen labels razor-crisp on both bright metals and dark glass
+          finalCol = (bodyCol + specOverlay * 0.88) * (1.0 - lblA) + lbl.rgb * frontMask + specOverlay * 0.12;
+        } else {
+          finalCol = bodyCol * (1.0 - lblA * 0.92) + lbl.rgb * frontMask + specOverlay;
+        }
+      } else {
+        finalCol = bodyCol + specOverlay;
+      }
+    } else {
+      finalCol = bodyCol + specOverlay;
+    }
+  }
+
   let finalAlpha = clamp(edgeAA * nodeOpacity, 0.0, 1.0);
   if (finalAlpha <= 1e-4) {
     discard;
@@ -5202,8 +7171,12 @@ var LiquidGlass3D = class extends Node3D {
   cornerRadius;
   bevel;
   refractionStrength;
+  saturation;
+  tintStrength;
   tint;
   accent;
+  layout;
+  indexLabel;
   kicker;
   title;
   subtitle;
@@ -5215,8 +7188,13 @@ var LiquidGlass3D = class extends Node3D {
   frost;
   dispersion;
   faceIndex;
+  materialIndex;
+  extraFaces = [];
+  flipCount = 0;
+  cumulativeFlipRotY = 0;
   constructor(opts = {}) {
     const material = opts.material ?? "liquidGlass";
+    const defaults = getLiquidGlassMaterialDefaults(material);
     super({
       ...opts,
       width: opts.width ?? 540,
@@ -5227,56 +7205,126 @@ var LiquidGlass3D = class extends Node3D {
     this.material = material;
     this.cornerRadius = Math.max(0, opts.cornerRadius ?? 92);
     this.bevel = Math.max(1, opts.bevel ?? 24);
-    this.refractionStrength = clamp(opts.refractionStrength ?? 1.15, 0, 2);
-    this.tint = opts.tint ?? defaultTintForMaterial(material);
+    this.refractionStrength = clamp(opts.refractionStrength ?? defaults.refractionStrength, 0, 2);
+    this.saturation = clamp(opts.saturation ?? defaults.saturation, 0.2, 2.5);
+    this.tintStrength = clamp(opts.tintStrength ?? defaults.tintStrength, 0, 1);
+    this.tint = opts.tint ?? defaults.tint;
     this.accent = opts.accent ?? "#F97316";
+    this.layout = opts.layout;
+    this.indexLabel = opts.indexLabel;
     this.kicker = opts.kicker;
     this.title = opts.title;
     this.subtitle = opts.subtitle;
     this.pills = opts.pills;
     this.backFace = opts.backFace;
-    this.theme = opts.theme ?? defaultThemeForMaterial(material);
+    this.theme = opts.theme ?? defaults.theme;
     this.depth = new Prop(clamp(opts.depth ?? 88, 4, 400), "number");
-    this.ior = new Prop(clamp(opts.ior ?? 1.52, 1.05, 2.2), "number");
-    this.frost = new Prop(clamp(opts.frost ?? 0.22, 0, 1), "number");
-    this.dispersion = new Prop(clamp(opts.dispersion ?? 0.45, 0, 1), "number");
+    this.ior = new Prop(clamp(opts.ior ?? defaults.ior, 1.05, 2.2), "number");
+    this.frost = new Prop(clamp(opts.frost ?? defaults.frost, 0, 1), "number");
+    this.dispersion = new Prop(clamp(opts.dispersion ?? defaults.dispersion, 0, 1), "number");
     this.faceIndex = new Prop(0, "discrete");
+    this.materialIndex = new Prop(LIQUID_GLASS_MATERIAL_INDEX[material] ?? 0, "discrete");
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getProps() {
-    return [...super.getProps(), this.depth, this.ior, this.frost, this.dispersion, this.faceIndex];
+    return [
+      ...super.getProps(),
+      this.depth,
+      this.ior,
+      this.frost,
+      this.dispersion,
+      this.faceIndex,
+      this.materialIndex
+    ];
+  }
+  getFaceAt(faceIdx) {
+    if (faceIdx <= 0)
+      return null;
+    if (faceIdx === 1)
+      return this.backFace ?? null;
+    return this.extraFaces[faceIdx - 2] ?? this.backFace ?? null;
+  }
+  /** Returns the active material at time `t` (tracking `materialIndex` swaps from `flipTo()`). */
+  getActiveMaterial(t, useLive = false) {
+    const idx = useLive ? this.materialIndex.value : this.materialIndex.at(t);
+    return getLiquidGlassMaterialByIndex(idx);
+  }
+  /** Returns the active front-face layout at time `t`. */
+  getActiveLayout(t, useLive = false) {
+    const fIdx = Math.round(useLive ? this.faceIndex.value : this.faceIndex.at(t));
+    const face = this.getFaceAt(fIdx);
+    return face?.layout ?? this.layout ?? (this.pills && this.pills.length > 0 ? "card" : "die");
+  }
+  /** Returns the active etched ink theme at time `t`. */
+  getActiveTheme(t, useLive = false) {
+    const fIdx = Math.round(useLive ? this.faceIndex.value : this.faceIndex.at(t));
+    const face = this.getFaceAt(fIdx);
+    if (face?.theme)
+      return face.theme;
+    const activeMat = this.getActiveMaterial(t, useLive);
+    if (activeMat !== this.material) {
+      return defaultThemeForMaterial(activeMat);
+    }
+    return this.theme;
   }
   /**
-   * Physically reshapes and spins this exact 3D Liquid Glass monolith into a new silhouette
-   * and etched face (swapping face content invisibly at the edge-on spin midpoint — zero dissolve).
+   * Physically reshapes and spins this exact 3D Liquid Glass monolith into a new silhouette,
+   * material preset, and etched face (swapping face content & material invisibly at the
+   * edge-on spin midpoint — zero dissolve).
    */
   flipTo(target, opts = {}) {
     const duration = Math.max(0.25, opts.duration ?? 1.1);
     const ease = opts.ease ?? "easeInOutCubic";
     const delay = opts.delay;
-    if (target.title !== void 0 || target.kicker !== void 0 || target.subtitle !== void 0 || target.pills !== void 0) {
-      this.backFace = {
+    const hasFaceFields = target.title !== void 0 || target.kicker !== void 0 || target.subtitle !== void 0 || target.pills !== void 0 || target.layout !== void 0 || target.indexLabel !== void 0 || target.theme !== void 0;
+    let targetFaceIdx = 1;
+    if (hasFaceFields) {
+      const defaultFlipLayout = this.layout === "specimen" || this.layout === "none" ? this.layout : "card";
+      const faceContent = {
         kicker: target.kicker,
         title: target.title,
         subtitle: target.subtitle,
         pills: target.pills,
         accent: target.accent ?? this.accent,
-        layout: target.layout ?? "card"
+        layout: target.layout ?? defaultFlipLayout,
+        indexLabel: target.indexLabel,
+        theme: target.theme ?? (target.material !== void 0 ? defaultThemeForMaterial(target.material) : void 0)
       };
+      if (this.flipCount === 0) {
+        this.backFace = faceContent;
+        targetFaceIdx = 1;
+      } else {
+        this.extraFaces.push(faceContent);
+        targetFaceIdx = 1 + this.extraFaces.length;
+      }
     }
     const turns = target.turns ?? 1;
-    const endRotY = (target.rotY ?? 0) + turns * 360;
-    const swapAt = duration * 0.36;
+    const baseRotY = target.rotY ?? this.cumulativeFlipRotY;
+    const endRotY = baseRotY + turns * 360;
+    this.cumulativeFlipRotY = endRotY;
+    this.flipCount += 1;
+    const swapAt = duration * (Math.abs(turns) <= 0.6 ? 0.5 : 0.36);
     const tween = { duration, ease, delay };
+    const swapActions = [];
+    if (hasFaceFields || this.backFace !== void 0) {
+      swapActions.push(this.faceIndex.to(targetFaceIdx, { duration: 0 }));
+    }
+    if (target.material !== void 0) {
+      const nextMatIdx = LIQUID_GLASS_MATERIAL_INDEX[target.material];
+      const nextDefaults = getLiquidGlassMaterialDefaults(target.material);
+      swapActions.push(this.materialIndex.to(nextMatIdx, { duration: 0 }), this.frost.to(nextDefaults.frost, { duration: 0 }), this.ior.to(nextDefaults.ior, { duration: 0 }), this.dispersion.to(nextDefaults.dispersion, { duration: 0 }));
+    }
     const actions = [
       this.rotY.to(endRotY, tween),
-      this.rotX.to(target.rotX ?? 0, tween),
-      createChainAction([
+      this.rotX.to(target.rotX ?? 0, tween)
+    ];
+    if (swapActions.length > 0) {
+      actions.push(createChainAction([
         ...delay && delay > 0 ? [createWaitAction(delay)] : [],
         createWaitAction(swapAt),
-        this.faceIndex.to(1, { duration: 0 })
-      ])
-    ];
+        swapActions.length === 1 ? swapActions[0] : createAllAction(swapActions)
+      ]));
+    }
     if (target.width !== void 0)
       actions.push(this.width.to(target.width, tween));
     if (target.height !== void 0)
@@ -5316,18 +7364,23 @@ var LiquidGlass3D = class extends Node3D {
     const w = Math.round(this.width.at(t));
     const h = Math.round(this.height.at(t));
     const fIdx = Math.round(this.faceIndex.at(t));
-    const face = fIdx >= 1 && this.backFace ? this.backFace : null;
+    const face = this.getFaceAt(fIdx);
+    const activeMat = this.getActiveMaterial(t);
+    const activeLayout = this.getActiveLayout(t);
+    const activeTheme = this.getActiveTheme(t);
     const sig = [
-      this.material,
-      this.theme,
+      activeMat,
+      activeLayout,
+      activeTheme,
       String(fIdx),
       String(this.cornerRadius),
       String(this.bevel),
       face?.accent ?? this.accent,
-      face?.kicker ?? this.kicker ?? "",
-      face?.title ?? this.title ?? "",
-      face?.subtitle ?? this.subtitle ?? "",
-      (face?.pills ?? this.pills ?? []).join("|")
+      face ? face.indexLabel ?? "" : this.indexLabel ?? "",
+      face ? face.kicker ?? "" : this.kicker ?? "",
+      face ? face.title ?? "" : this.title ?? "",
+      face ? face.subtitle ?? "" : this.subtitle ?? "",
+      (face ? face.pills ?? [] : this.pills ?? []).join("|")
     ].join("::");
     return `lglass:${w}x${h}:${fnv1a32(sig)}`;
   }
@@ -5338,16 +7391,41 @@ var LiquidGlass3D = class extends Node3D {
    */
   renderSurface(ctx, w, h, t) {
     ctx.clearRect(0, 0, w, h);
-    const isLightInk = this.theme === "light";
     const minDim = Math.min(w, h);
     const fIdx = Math.round(this.faceIndex.at(t));
-    const face = fIdx >= 1 && this.backFace ? this.backFace : null;
-    const layout = face?.layout ?? (this.pills && this.pills.length > 0 ? "card" : "die");
+    const face = this.getFaceAt(fIdx);
+    const layout = this.getActiveLayout(t);
+    if (layout === "none") {
+      return;
+    }
+    const activeTheme = this.getActiveTheme(t);
+    const isLightInk = activeTheme === "light";
     const accent = face?.accent ?? this.accent;
     const kicker = face ? face.kicker : this.kicker;
     const title = face ? face.title : this.title;
     const subtitle = face ? face.subtitle : this.subtitle;
     const pills = face ? face.pills : this.pills;
+    const indexLabel = face ? face.indexLabel : this.indexLabel;
+    if (layout === "specimen") {
+      const padX = Math.round(w * 0.095);
+      const baselineY = h - Math.round(h * 0.085);
+      const fs = Math.max(16, Math.round(minDim * 0.072));
+      const rightLabel = indexLabel ?? kicker;
+      ctx.save();
+      ctx.font = `600 ${fs}px ${MONO_FONT_STACK}`;
+      ctx.fillStyle = isLightInk ? "rgba(255, 255, 255, 0.88)" : "rgba(26, 26, 25, 0.84)";
+      ctx.textBaseline = "alphabetic";
+      if (title) {
+        ctx.textAlign = "left";
+        ctx.fillText(title, padX, baselineY);
+      }
+      if (rightLabel) {
+        ctx.textAlign = "right";
+        ctx.fillText(rightLabel, w - padX, baselineY);
+      }
+      ctx.restore();
+      return;
+    }
     const effCornerR = Math.min(this.cornerRadius, minDim * 0.17);
     const inset = Math.round(Math.max(this.bevel * 1.15, minDim * 0.068));
     const innerR = Math.max(12, effCornerR - inset * 0.55);
@@ -5446,9 +7524,9 @@ var LiquidGlass3D = class extends Node3D {
     const emblemCy = hasCopy ? h * 0.275 : h * 0.48;
     const glowR = emblemSize * 0.72;
     const glow = ctx.createRadialGradient(emblemCx, emblemCy, emblemSize * 0.08, emblemCx, emblemCy, glowR);
-    glow.addColorStop(0, hexToRgba(accent, 0.42));
-    glow.addColorStop(0.55, hexToRgba(accent, 0.14));
-    glow.addColorStop(1, hexToRgba(accent, 0));
+    glow.addColorStop(0, hexToRgba3(accent, 0.42));
+    glow.addColorStop(0.55, hexToRgba3(accent, 0.14));
+    glow.addColorStop(1, hexToRgba3(accent, 0));
     ctx.fillStyle = glow;
     ctx.beginPath();
     ctx.arc(emblemCx, emblemCy, glowR, 0, Math.PI * 2);
@@ -5517,11 +7595,11 @@ var LiquidGlass3D = class extends Node3D {
     const stripX = (w - stripW) * 0.5;
     const stripY = h - inset - Math.round(minDim * 0.052);
     const barGlow = ctx.createLinearGradient(stripX, stripY, stripX + stripW, stripY);
-    barGlow.addColorStop(0, hexToRgba(accent, 0));
-    barGlow.addColorStop(0.2, hexToRgba(accent, 0.35));
-    barGlow.addColorStop(0.5, hexToRgba(accent, 0.5));
-    barGlow.addColorStop(0.8, hexToRgba(accent, 0.35));
-    barGlow.addColorStop(1, hexToRgba(accent, 0));
+    barGlow.addColorStop(0, hexToRgba3(accent, 0));
+    barGlow.addColorStop(0.2, hexToRgba3(accent, 0.35));
+    barGlow.addColorStop(0.5, hexToRgba3(accent, 0.5));
+    barGlow.addColorStop(0.8, hexToRgba3(accent, 0.35));
+    barGlow.addColorStop(1, hexToRgba3(accent, 0));
     traceRoundedRect(ctx, stripX - 10, stripY - 4, stripW + 20, stripH + 8, 6);
     ctx.fillStyle = barGlow;
     ctx.fill();
@@ -5544,14 +7622,26 @@ function packLiquidGlassUniforms(params) {
   const bevel = clamp(node.bevel, 1, Math.min(halfW * 0.45, halfH * 0.45, halfD * 0.92));
   const effCornerR = Math.min(node.cornerRadius, Math.min(w, h) * 0.17);
   const cornerRadius = clamp(effCornerR, bevel + 1, Math.max(bevel + 1, Math.min(halfW, halfH) - 1));
-  const ior = clamp(evalNum(node.ior), 1.05, 2.2);
-  const dispersion = clamp(evalNum(node.dispersion), 0, 1);
-  const frost = clamp(evalNum(node.frost), 0, 1);
-  const refractionStrength = clamp(node.refractionStrength, 0, 2);
+  const baseMatIdx = LIQUID_GLASS_MATERIAL_INDEX[node.material] ?? 0;
+  const matIdx = Math.round(clamp(evalNum(node.materialIndex), 0, MATERIAL_BY_INDEX.length - 1));
+  const swapped = matIdx !== baseMatIdx;
+  const activeMat = getLiquidGlassMaterialByIndex(matIdx);
+  const activeDefaults = getLiquidGlassMaterialDefaults(activeMat);
+  const rawIor = evalNum(node.ior);
+  const rawDispersion = evalNum(node.dispersion);
+  const rawFrost = evalNum(node.frost);
+  const ior = clamp(swapped && Math.abs(rawIor - node.ior.initial) < 1e-6 ? activeDefaults.ior : rawIor, 1.05, 2.2);
+  const dispersion = clamp(swapped && Math.abs(rawDispersion - node.dispersion.initial) < 1e-6 ? activeDefaults.dispersion : rawDispersion, 0, 1);
+  const frost = clamp(swapped && Math.abs(rawFrost - node.frost.initial) < 1e-6 ? activeDefaults.frost : rawFrost, 0, 1);
+  const refractionStrength = clamp(swapped ? activeDefaults.refractionStrength : node.refractionStrength, 0, 2);
+  const saturation = clamp(swapped ? activeDefaults.saturation : node.saturation, 0.2, 2.5);
+  const tintStrength = clamp(swapped ? activeDefaults.tintStrength : node.tintStrength, 0, 1);
+  const activeTint = swapped ? activeDefaults.tint : node.tint;
+  const activeLayout = node.getActiveLayout(time, useLive);
+  const specimenMode = activeLayout === "specimen" || activeLayout === "none" ? 1 : 0;
   const opacity = clamp(params.opacity ?? evalNum(node.opacity), 0, 1);
   const emissiveGain = Math.max(0.1, params.emissiveGain ?? 1 + Math.max(0, evalNum(node.emissive)) + Math.max(0, evalNum(node.bloomBoost)) * 0.85);
-  const matIdx = LIQUID_GLASS_MATERIAL_INDEX[node.material] ?? 0;
-  const [tr, tg, tb] = parseHexRgb01(node.tint);
+  const [tr, tg, tb] = parseHexRgb01(activeTint);
   const [ar, ag, ab] = parseHexRgb01(node.accent);
   const out = new Float32Array(LIQUID_GLASS_UNIFORM_FLOATS);
   out.set(invVP, 0);
@@ -5581,6 +7671,10 @@ function packLiquidGlassUniforms(params) {
   out[69] = srgbChannelToLinear(ag);
   out[70] = srgbChannelToLinear(ab);
   out[71] = Math.max(0.1, Number.isFinite(params.viewportAspect ?? 16 / 9) ? params.viewportAspect ?? 16 / 9 : 16 / 9);
+  out[72] = saturation;
+  out[73] = tintStrength;
+  out[74] = specimenMode;
+  out[75] = 0;
   return out;
 }
 
@@ -7243,6 +9337,10 @@ var GpuStage3D = class _GpuStage3D {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   liquidGlassPipeline = null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  ditherWavePipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  lightRibbonPipeline = null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   convertPipeline = null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   downPipeline = null;
@@ -7260,6 +9358,8 @@ var GpuStage3D = class _GpuStage3D {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   lookBindGroups = {};
   gpuCache = /* @__PURE__ */ new Map();
+  ditherWaveCache = /* @__PURE__ */ new Map();
+  lightRibbonCache = /* @__PURE__ */ new Map();
   scratchCanvas = null;
   scratchCtx = null;
   // Canvas 2D fallback
@@ -7409,6 +9509,44 @@ var GpuStage3D = class _GpuStage3D {
       },
       primitive: { topology: "triangle-list", cullMode: "none" }
     });
+    const ditherWaveMod = dev.createShaderModule({ code: DITHER_WAVE_CARD_WGSL });
+    this.ditherWavePipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: ditherWaveMod, entryPoint: "vs_dither_wave" },
+      fragment: {
+        module: ditherWaveMod,
+        entryPoint: "fs_dither_wave",
+        targets: [
+          {
+            format: this.stageFormat,
+            blend: {
+              color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" }
+            }
+          }
+        ]
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" }
+    });
+    const ribbonMod = dev.createShaderModule({ code: LIGHT_RIBBON_3D_WGSL });
+    this.lightRibbonPipeline = dev.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: ribbonMod, entryPoint: "vs_light_ribbon" },
+      fragment: {
+        module: ribbonMod,
+        entryPoint: "fs_light_ribbon",
+        targets: [
+          {
+            format: this.stageFormat,
+            blend: {
+              color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" }
+            }
+          }
+        ]
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" }
+    });
     const toneMod = dev.createShaderModule({ code: TONEMAP_WGSL });
     this.tonePipeline = dev.createRenderPipeline({
       layout: "auto",
@@ -7538,7 +9676,7 @@ var GpuStage3D = class _GpuStage3D {
       const op = parentOpacity * (useLive ? node.opacity.value : node.opacity.at(t));
       if (op <= 1e-4)
         return;
-      const isRenderable = Boolean(node.renderSurface || node.getTextureSource);
+      const isRenderable = Boolean(node.renderSurface || node.getTextureSource || node instanceof DitherWaveCard || node instanceof LightRibbon3D);
       if (isRenderable) {
         const w = useLive ? node.width.value : node.width.at(t);
         const h = useLive ? node.height.value : node.height.at(t);
@@ -7631,6 +9769,14 @@ var GpuStage3D = class _GpuStage3D {
     const overlayItems = isStylizedLook ? items.filter((it) => it.node.stylize === false) : [];
     const mipJobs = [];
     for (const item of items) {
+      if (item.node instanceof LightRibbon3D) {
+        this.ensureLightRibbonCache(item.node);
+        continue;
+      }
+      if (item.node instanceof DitherWaveCard) {
+        this.ensureDitherWaveGpuTextures(item.node, t);
+        continue;
+      }
       const entry = this.ensureNodeGpuTexture(item, t);
       if (entry.needsMip) {
         mipJobs.push(entry.cache);
@@ -7665,6 +9811,54 @@ var GpuStage3D = class _GpuStage3D {
     let invVP = null;
     let camPos = null;
     for (const item of stageItems) {
+      if (item.node instanceof LightRibbon3D && this.lightRibbonPipeline) {
+        const rCache = this.lightRibbonCache.get(item.node.id);
+        if (!rCache)
+          continue;
+        const currMVP = mat4Multiply(VP, item.worldMatrix);
+        const emissiveGain = 1 + item.emissive + item.bloomBoost * 0.85;
+        const rData = packLightRibbonUniforms({
+          node: item.node,
+          currMVP,
+          time: t,
+          width: item.width,
+          height: item.height,
+          opacity: item.worldOpacity,
+          emissiveGain,
+          frameIndex,
+          useLive
+        });
+        dev.queue.writeBuffer(rCache.uniformBuf, 0, rData);
+        stagePass.setPipeline(this.lightRibbonPipeline);
+        stagePass.setBindGroup(0, rCache.bindGroup);
+        stagePass.draw(6);
+        quadPipelineBound = false;
+        continue;
+      }
+      if (item.node instanceof DitherWaveCard && this.ditherWavePipeline) {
+        const dwCache = this.ditherWaveCache.get(item.node.id);
+        if (!dwCache)
+          continue;
+        const currMVP = mat4Multiply(VP, item.worldMatrix);
+        const emissiveGain = 1 + item.emissive + item.bloomBoost * 0.85;
+        const dwData = packDitherWaveUniforms({
+          node: item.node,
+          currMVP,
+          time: t,
+          width: item.width,
+          height: item.height,
+          opacity: item.worldOpacity,
+          emissiveGain,
+          frameIndex,
+          useLive
+        });
+        dev.queue.writeBuffer(dwCache.uniformBuf, 0, dwData);
+        stagePass.setPipeline(this.ditherWavePipeline);
+        stagePass.setBindGroup(0, dwCache.bindGroup);
+        stagePass.draw(6);
+        quadPipelineBound = false;
+        continue;
+      }
       const cache = this.gpuCache.get(item.node.id);
       if (!cache)
         continue;
@@ -7922,6 +10116,118 @@ var GpuStage3D = class _GpuStage3D {
     dev.queue.copyExternalImageToTexture({ source: src }, { texture: cache.rgbaTex }, [texW, texH]);
     return { cache, needsMip: true };
   }
+  getAssetDimensions(src) {
+    if (!src)
+      return [2, 2];
+    const rawW = "videoWidth" in src ? src.videoWidth : "naturalWidth" in src ? src.naturalWidth : src.width;
+    const rawH = "videoHeight" in src ? src.videoHeight : "naturalHeight" in src ? src.naturalHeight : src.height;
+    if (rawW <= 0 || rawH <= 0)
+      return [2, 2];
+    return [clamp(Math.round(rawW), 2, this.maxTextureDim), clamp(Math.round(rawH), 2, this.maxTextureDim)];
+  }
+  ensureLightRibbonCache(node) {
+    const existing = this.lightRibbonCache.get(node.id);
+    if (existing)
+      return existing;
+    const dev = this.device;
+    const uniformBuf = dev.createBuffer({
+      size: LIGHT_RIBBON_UNIFORM_BYTES,
+      usage: BUF_UNIFORM | BUF_COPY_DST
+    });
+    const bindGroup = dev.createBindGroup({
+      layout: this.lightRibbonPipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: uniformBuf } }]
+    });
+    const entry = { uniformBuf, bindGroup };
+    this.lightRibbonCache.set(node.id, entry);
+    return entry;
+  }
+  ensureDitherWaveGpuTextures(node, t) {
+    const dev = this.device;
+    const beforeSrc = node.getBeforeTextureSource(t);
+    const afterSrc = node.getAfterTextureSource(t);
+    const beforeHash = node.getBeforeDirtyHash(t);
+    const afterHash = node.getAfterDirtyHash(t);
+    const [bw, bh] = this.getAssetDimensions(beforeSrc);
+    const [aw, ah] = this.getAssetDimensions(afterSrc);
+    let cache = this.ditherWaveCache.get(node.id);
+    let recreateBindGroup = false;
+    if (!cache) {
+      const beforeTex = dev.createTexture({
+        size: [bw, bh, 1],
+        format: "rgba8unorm",
+        usage: TEX_TEXTURE_BINDING | TEX_COPY_DST | TEX_RENDER_ATTACHMENT
+      });
+      const afterTex = dev.createTexture({
+        size: [aw, ah, 1],
+        format: "rgba8unorm",
+        usage: TEX_TEXTURE_BINDING | TEX_COPY_DST | TEX_RENDER_ATTACHMENT
+      });
+      const uniformBuf = dev.createBuffer({
+        size: DITHER_WAVE_UNIFORM_BYTES,
+        usage: BUF_UNIFORM | BUF_COPY_DST
+      });
+      cache = {
+        beforeHash: null,
+        afterHash: null,
+        beforeW: bw,
+        beforeH: bh,
+        afterW: aw,
+        afterH: ah,
+        beforeTex,
+        afterTex,
+        uniformBuf,
+        bindGroup: null
+      };
+      this.ditherWaveCache.set(node.id, cache);
+      recreateBindGroup = true;
+    } else {
+      if (cache.beforeW !== bw || cache.beforeH !== bh) {
+        cache.beforeTex?.destroy?.();
+        cache.beforeTex = dev.createTexture({
+          size: [bw, bh, 1],
+          format: "rgba8unorm",
+          usage: TEX_TEXTURE_BINDING | TEX_COPY_DST | TEX_RENDER_ATTACHMENT
+        });
+        cache.beforeW = bw;
+        cache.beforeH = bh;
+        cache.beforeHash = null;
+        recreateBindGroup = true;
+      }
+      if (cache.afterW !== aw || cache.afterH !== ah) {
+        cache.afterTex?.destroy?.();
+        cache.afterTex = dev.createTexture({
+          size: [aw, ah, 1],
+          format: "rgba8unorm",
+          usage: TEX_TEXTURE_BINDING | TEX_COPY_DST | TEX_RENDER_ATTACHMENT
+        });
+        cache.afterW = aw;
+        cache.afterH = ah;
+        cache.afterHash = null;
+        recreateBindGroup = true;
+      }
+    }
+    if (recreateBindGroup || !cache.bindGroup) {
+      cache.bindGroup = dev.createBindGroup({
+        layout: this.ditherWavePipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: this.sampler },
+          { binding: 1, resource: cache.beforeTex.createView() },
+          { binding: 2, resource: cache.afterTex.createView() },
+          { binding: 3, resource: { buffer: cache.uniformBuf } }
+        ]
+      });
+    }
+    if (beforeSrc && cache.beforeHash !== beforeHash) {
+      dev.queue.copyExternalImageToTexture({ source: beforeSrc }, { texture: cache.beforeTex }, [bw, bh]);
+      cache.beforeHash = beforeHash;
+    }
+    if (afterSrc && cache.afterHash !== afterHash) {
+      dev.queue.copyExternalImageToTexture({ source: afterSrc }, { texture: cache.afterTex }, [aw, ah]);
+      cache.afterHash = afterHash;
+    }
+    return cache;
+  }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   encodeMipChain(encoder, cache) {
     const dev = this.device;
@@ -8037,6 +10343,22 @@ var GpuStage3D = class _GpuStage3D {
       const upPt = stage.camera.projectPoint([m[12] + m[4] * item.height * 0.5, m[13] + m[5] * item.height * 0.5, m[14] + m[6] * item.height * 0.5], cw, ch, evalT);
       const drawW = Math.max(2, Math.hypot(rightPt.x - center.x, rightPt.y - center.y) * 2);
       const drawH = Math.max(2, Math.hypot(upPt.x - center.x, upPt.y - center.y) * 2);
+      if (item.node instanceof LightRibbon3D) {
+        ctx.save();
+        ctx.globalAlpha = item.worldOpacity;
+        ctx.translate(center.x - drawW * 0.5, center.y - drawH * 0.5);
+        item.node.renderFallback2D(ctx, drawW, drawH, t, evalT === void 0);
+        ctx.restore();
+        continue;
+      }
+      if (item.node instanceof DitherWaveCard) {
+        ctx.save();
+        ctx.globalAlpha = item.worldOpacity;
+        ctx.translate(center.x - drawW * 0.5, center.y - drawH * 0.5);
+        item.node.renderFallback2D(ctx, drawW, drawH, t, evalT === void 0);
+        ctx.restore();
+        continue;
+      }
       const hash = item.node.getDirtyHash ? item.node.getDirtyHash(t) : null;
       const directSrc = item.node.getTextureSource ? item.node.getTextureSource(t) : null;
       let drawSource = directSrc;
@@ -8078,21 +10400,72 @@ var GpuStage3D = class _GpuStage3D {
         const top = center.y - drawH * 0.5;
         const scaleRatio = drawW / Math.max(1, item.width);
         const cr = clamp(item.node.cornerRadius * scaleRatio, 4, Math.min(drawW, drawH) * 0.5);
-        const [tr, tg, tb] = parseHexRgb01(item.node.tint);
+        const activeMat = item.node.getActiveMaterial(t, evalT === void 0);
+        const swapped = activeMat !== item.node.material;
+        const activeTint = swapped ? getLiquidGlassMaterialDefaults(activeMat).tint : item.node.tint;
+        const [tr, tg, tb] = parseHexRgb01(activeTint);
         const r255 = Math.round(tr * 255);
         const g255 = Math.round(tg * 255);
         const b255 = Math.round(tb * 255);
-        const baseAlpha = item.node.material === "obsidianGlass" ? 0.72 : item.node.material === "titaniumGlass" ? 0.82 : item.node.material === "frostedCrystal" ? 0.34 : 0.22;
         ctx.save();
         ctx.globalAlpha = item.worldOpacity;
         traceRoundedRect(ctx, left, top, drawW, drawH, cr);
-        const grad = ctx.createLinearGradient(left, top, left + drawW, top + drawH);
-        grad.addColorStop(0, `rgba(${r255}, ${g255}, ${b255}, ${(baseAlpha + 0.14).toFixed(3)})`);
-        grad.addColorStop(0.5, `rgba(${r255}, ${g255}, ${b255}, ${baseAlpha.toFixed(3)})`);
-        grad.addColorStop(1, `rgba(${r255}, ${g255}, ${b255}, ${(baseAlpha + 0.08).toFixed(3)})`);
-        ctx.fillStyle = grad;
-        ctx.fill();
-        ctx.strokeStyle = item.node.material === "titaniumGlass" ? "rgba(255, 255, 255, 0.72)" : "rgba(255, 255, 255, 0.42)";
+        if (activeMat === "chrome") {
+          const grad = ctx.createLinearGradient(left, top, left, top + drawH);
+          grad.addColorStop(0, "#F7F7F5");
+          grad.addColorStop(0.36, "#9C9B97");
+          grad.addColorStop(0.5, "#E0E0EA");
+          grad.addColorStop(0.64, "#55544F");
+          grad.addColorStop(1, "#B4B3CF");
+          ctx.fillStyle = grad;
+          ctx.fill();
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
+        } else if (activeMat === "aluminium") {
+          const grad = ctx.createLinearGradient(left, top, left, top + drawH);
+          grad.addColorStop(0, "#D9D8D6");
+          grad.addColorStop(0.52, "#B7B6B2");
+          grad.addColorStop(1, "#CFCBC4");
+          ctx.fillStyle = grad;
+          ctx.fill();
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.62)";
+        } else if (activeMat === "pearl") {
+          const grad = ctx.createLinearGradient(left, top, left + drawW, top + drawH);
+          grad.addColorStop(0, "rgba(255, 255, 255, 0.62)");
+          grad.addColorStop(0.5, "rgba(236, 235, 244, 0.54)");
+          grad.addColorStop(1, "rgba(224, 242, 254, 0.50)");
+          ctx.fillStyle = grad;
+          ctx.fill();
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.65)";
+        } else if (activeMat === "obsidian") {
+          const grad = ctx.createLinearGradient(left, top, left + drawW * 0.25, top + drawH);
+          grad.addColorStop(0, "rgba(56, 56, 60, 0.76)");
+          grad.addColorStop(0.42, "rgba(10, 10, 10, 0.74)");
+          grad.addColorStop(1, "rgba(10, 10, 10, 0.70)");
+          ctx.fillStyle = grad;
+          ctx.fill();
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.48)";
+        } else {
+          const alphaMap = {
+            clear: 0.08,
+            frosted: 0.42,
+            liquid: 0.14,
+            satin: 0.64,
+            smoked: 0.54,
+            amber: 0.28,
+            obsidianGlass: 0.72,
+            titaniumGlass: 0.82,
+            frostedCrystal: 0.34,
+            liquidGlass: 0.22
+          };
+          const baseAlpha = alphaMap[activeMat] ?? 0.22;
+          const grad = ctx.createLinearGradient(left, top, left + drawW, top + drawH);
+          grad.addColorStop(0, `rgba(${r255}, ${g255}, ${b255}, ${clamp(baseAlpha + 0.12, 0, 1).toFixed(3)})`);
+          grad.addColorStop(0.5, `rgba(${r255}, ${g255}, ${b255}, ${baseAlpha.toFixed(3)})`);
+          grad.addColorStop(1, `rgba(${r255}, ${g255}, ${b255}, ${clamp(baseAlpha + 0.06, 0, 1).toFixed(3)})`);
+          ctx.fillStyle = grad;
+          ctx.fill();
+          ctx.strokeStyle = activeMat === "titaniumGlass" || activeMat === "liquid" ? "rgba(255, 255, 255, 0.72)" : activeMat === "clear" || activeMat === "satin" || activeMat === "frosted" ? "rgba(26, 26, 25, 0.14)" : "rgba(255, 255, 255, 0.42)";
+        }
         ctx.lineWidth = Math.max(1.5, 2.2 * scaleRatio);
         ctx.stroke();
         ctx.restore();
@@ -8127,6 +10500,16 @@ var GpuStage3D = class _GpuStage3D {
       c.glassUniformBuf?.destroy?.();
     }
     this.gpuCache.clear();
+    for (const dw of this.ditherWaveCache.values()) {
+      dw.beforeTex?.destroy?.();
+      dw.afterTex?.destroy?.();
+      dw.uniformBuf?.destroy?.();
+    }
+    this.ditherWaveCache.clear();
+    for (const lr of this.lightRibbonCache.values()) {
+      lr.uniformBuf?.destroy?.();
+    }
+    this.lightRibbonCache.clear();
     this.cache2d.clear();
   }
 };
@@ -9206,254 +11589,6 @@ var Cursor3D = class extends Node3D {
   }
 };
 
-// dist/htmlRaster.js
-var DEFAULT_FONT_STACK = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif';
-var BASE_HTML_CSS = `
-*, *::before, *::after { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; background: transparent; }
-.bm-root {
-  width: 100%;
-  height: 100%;
-  font-family: ${DEFAULT_FONT_STACK};
-  -webkit-font-smoothing: antialiased;
-  font-variant-numeric: tabular-nums;
-  color: #18181B;
-}
-`;
-var loadedFontCache = /* @__PURE__ */ new Map();
-function arrayBufferToBase64(buf) {
-  const bytes2 = new Uint8Array(buf);
-  let bin = "";
-  const chunk = 32768;
-  for (let i = 0; i < bytes2.length; i += chunk) {
-    bin += String.fromCharCode(...bytes2.subarray(i, Math.min(bytes2.length, i + chunk)));
-  }
-  return btoa(bin);
-}
-function guessFontFormat(src) {
-  const lower = src.toLowerCase();
-  if (lower.includes(".woff2") || lower.startsWith("data:font/woff2")) {
-    return { mime: "font/woff2", format: "woff2" };
-  }
-  if (lower.includes(".woff") || lower.startsWith("data:font/woff")) {
-    return { mime: "font/woff", format: "woff" };
-  }
-  if (lower.includes(".otf") || lower.startsWith("data:font/otf")) {
-    return { mime: "font/otf", format: "opentype" };
-  }
-  return { mime: "font/ttf", format: "truetype" };
-}
-async function prepareSceneFonts(scene) {
-  if (!scene.fonts || scene.fonts.length === 0 || typeof document === "undefined" || typeof fetch === "undefined") {
-    return "";
-  }
-  const cssBlocks = [];
-  for (const font of scene.fonts) {
-    if (!font.family || !font.src)
-      continue;
-    const cacheKey = `${font.family}|${font.weight ?? ""}|${font.style ?? ""}|${font.src}`;
-    const cached = loadedFontCache.get(cacheKey);
-    if (cached !== void 0) {
-      if (cached)
-        cssBlocks.push(cached);
-      continue;
-    }
-    try {
-      const resp = await fetch(font.src);
-      if (!resp.ok) {
-        loadedFontCache.set(cacheKey, "");
-        continue;
-      }
-      const buf = await resp.arrayBuffer();
-      const { mime, format } = guessFontFormat(font.src);
-      if (typeof FontFace !== "undefined") {
-        const face = new FontFace(font.family, buf, {
-          weight: font.weight ?? "100 900",
-          style: font.style ?? "normal"
-        });
-        await face.load();
-        document.fonts.add(face);
-      }
-      const b64 = arrayBufferToBase64(buf);
-      const css = `@font-face {
-  font-family: '${font.family.replace(/'/g, "\\'")}';
-  font-style: ${font.style ?? "normal"};
-  font-weight: ${font.weight ?? "100 900"};
-  src: url('data:${mime};base64,${b64}') format('${format}');
-}`;
-      loadedFontCache.set(cacheKey, css);
-      cssBlocks.push(css);
-    } catch {
-      loadedFontCache.set(cacheKey, "");
-    }
-  }
-  if (document.fonts && "ready" in document.fonts) {
-    await document.fonts.ready;
-  }
-  return cssBlocks.join("\n");
-}
-function htmlLayerCacheKey(layer) {
-  const dpr = layer.dpr ?? 2;
-  return `__html__:${layer.id}:${layer.width}x${layer.height}@${dpr}:${layer.html.length}:${layer.css?.length ?? 0}`;
-}
-var MAX_HTML_TEXTURE_DIM = 4096;
-function peakAnimatableAbs(prop, fallback) {
-  if (prop === void 0)
-    return Math.abs(fallback);
-  if (typeof prop === "number")
-    return Number.isFinite(prop) ? Math.abs(prop) : Math.abs(fallback);
-  if (prop.length === 0)
-    return Math.abs(fallback);
-  let peak = 0;
-  for (let i = 0; i < prop.length; i++) {
-    const v = Math.abs(prop[i].value);
-    if (Number.isFinite(v) && v > peak)
-      peak = v;
-  }
-  return peak > 0 ? peak : Math.abs(fallback);
-}
-function peakAnimatableSigned(prop, fallback) {
-  if (prop === void 0)
-    return fallback;
-  if (typeof prop === "number")
-    return Number.isFinite(prop) ? prop : fallback;
-  if (prop.length === 0)
-    return fallback;
-  let peak = prop[0].value;
-  for (let i = 1; i < prop.length; i++) {
-    const v = prop[i].value;
-    if (Number.isFinite(v) && v > peak)
-      peak = v;
-  }
-  return Number.isFinite(peak) ? peak : fallback;
-}
-function peakLayerScaleFactor(layer) {
-  const s = peakAnimatableAbs(layer.scale, 1);
-  const sx = layer.scaleX !== void 0 ? peakAnimatableAbs(layer.scaleX, 1) : s;
-  const sy = layer.scaleY !== void 0 ? peakAnimatableAbs(layer.scaleY, 1) : s;
-  const peakZ = peakAnimatableSigned(layer.z, 0);
-  const persp = Math.max(200, layer.perspective ?? 1200);
-  const zBoost = peakZ > 0 ? persp / Math.max(200, persp - peakZ) : 1;
-  return Math.max(0.1, Math.max(sx, sy) * zBoost);
-}
-function peakSceneCameraZoom(scene) {
-  const kfs = scene.camera;
-  if (!kfs || kfs.length === 0)
-    return 1;
-  let peak = 1;
-  for (let i = 0; i < kfs.length; i++) {
-    const z = kfs[i].zoom;
-    if (Number.isFinite(z) && z > peak)
-      peak = z;
-  }
-  return peak;
-}
-function computeHtmlPeakDpr(scene, layer, ancestorPeakScale = 1, minDpr) {
-  const maxDim = Math.max(1, Math.round(layer.width), Math.round(layer.height));
-  const maxSafeDpr = Math.max(1, MAX_HTML_TEXTURE_DIM / maxDim);
-  if (layer.dpr !== void 0 && Number.isFinite(layer.dpr)) {
-    const pinned = clamp(layer.dpr, 1, 4);
-    return Math.max(1, Math.min(pinned, maxSafeDpr));
-  }
-  const camPeak = layer.fixed ? 1 : peakSceneCameraZoom(scene);
-  const peakScale = peakLayerScaleFactor(layer) * Math.max(0.1, ancestorPeakScale) * camPeak;
-  const baseDpr = clamp(Math.max(2, minDpr ?? 2), 2, 4);
-  const dynamicDpr = clamp(Math.ceil(peakScale * baseDpr), baseDpr, 4);
-  return Math.max(1, Math.min(dynamicDpr, maxSafeDpr));
-}
-function collectHtmlRasterItems(layers, ancestorPeakScale = 1, out = []) {
-  for (const layer of layers) {
-    if (layer.type === "html") {
-      out.push({ key: htmlLayerCacheKey(layer), layer, ancestorPeakScale });
-    } else if (layer.type === "group" || layer.type === "stack") {
-      const nextScale = ancestorPeakScale * peakLayerScaleFactor(layer);
-      collectHtmlRasterItems(layer.children, nextScale, out);
-    }
-  }
-  return out;
-}
-async function rasterizeHtmlLayer(layer, minDpr, extraCss = "", defaultFontFamily) {
-  const w = Math.max(1, Math.round(layer.width));
-  const h = Math.max(1, Math.round(layer.height));
-  const maxSafeDpr = Math.max(1, MAX_HTML_TEXTURE_DIM / Math.max(w, h));
-  const desiredDpr = layer.dpr !== void 0 && Number.isFinite(layer.dpr) ? clamp(layer.dpr, 1, 4) : clamp(Math.max(2, minDpr ?? 2), 1, 4);
-  const dpr = Math.max(1, Math.min(maxSafeDpr, desiredDpr));
-  const outW = Math.min(MAX_HTML_TEXTURE_DIM, Math.max(1, Math.round(w * dpr)));
-  const outH = Math.min(MAX_HTML_TEXTURE_DIM, Math.max(1, Math.round(h * dpr)));
-  const fontOverride = defaultFontFamily ? `.bm-root { font-family: ${defaultFontFamily}, ${DEFAULT_FONT_STACK}; }` : "";
-  const css = `${extraCss}
-${BASE_HTML_CSS}
-${fontOverride}
-${layer.css ?? ""}`.replaceAll("]]>", "]]]]><![CDATA[>");
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${outW}" height="${outH}" viewBox="0 0 ${w} ${h}">
-  <foreignObject x="0" y="0" width="${w}" height="${h}">
-    <div xmlns="http://www.w3.org/1999/xhtml" class="bm-root">
-      <style><![CDATA[${css}]]></style>
-      ${layer.html}
-    </div>
-  </foreignObject>
-</svg>`;
-  const img = new Image();
-  img.decoding = "async";
-  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-  await img.decode();
-  const canvas = document.createElement("canvas");
-  canvas.width = outW;
-  canvas.height = outH;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-  }
-  if (typeof createImageBitmap === "function") {
-    try {
-      return await createImageBitmap(canvas);
-    } catch {
-      return canvas;
-    }
-  }
-  return canvas;
-}
-async function prepareSceneHtmlAssets(scene, assets, options) {
-  const resolved = assets ?? { images: /* @__PURE__ */ new Map() };
-  if (typeof document === "undefined" || typeof Image === "undefined") {
-    return resolved;
-  }
-  const fontCss = await prepareSceneFonts(scene);
-  const minDpr = options?.minDpr;
-  const htmlItems = collectHtmlRasterItems(scene.layers);
-  const unique = /* @__PURE__ */ new Map();
-  for (const item of htmlItems) {
-    const l = item.layer;
-    const key = item.key;
-    const targetDpr = item.pinnedDpr !== void 0 ? item.pinnedDpr : computeHtmlPeakDpr(scene, l, item.ancestorPeakScale, minDpr);
-    const minNeededW = Math.min(MAX_HTML_TEXTURE_DIM, Math.round(Math.max(1, Math.round(l.width)) * targetDpr)) - 2;
-    const existing = resolved.images.get(key);
-    const existingW = existing && "width" in existing ? existing.width : 0;
-    const queued = unique.get(key);
-    if (!existing || existingW < minNeededW) {
-      if (!queued || targetDpr > queued.targetDpr) {
-        unique.set(key, { layer: l, targetDpr });
-      }
-    }
-  }
-  if (unique.size === 0)
-    return resolved;
-  const entries = [...unique.entries()];
-  const bitmaps = await Promise.all(entries.map(([, entry]) => rasterizeHtmlLayer(entry.layer, entry.targetDpr, fontCss, scene.fontFamily)));
-  for (let i = 0; i < entries.length; i++) {
-    const key = entries[i][0];
-    const prev = resolved.images.get(key);
-    resolved.images.set(key, bitmaps[i]);
-    if (prev && typeof prev.close === "function") {
-      try {
-        prev.close();
-      } catch {
-      }
-    }
-  }
-  return resolved;
-}
-
 // dist/nodes/htmlSurface.js
 function fnv1a323(str) {
   let h = 2166136261;
@@ -9463,7 +11598,7 @@ function fnv1a323(str) {
   }
   return (h >>> 0).toString(16).padStart(8, "0");
 }
-function closeBitmapSafe(asset) {
+function closeBitmapSafe2(asset) {
   if (asset && typeof asset.close === "function") {
     try {
       asset.close();
@@ -9515,14 +11650,14 @@ var HtmlSurface = class extends Node3D {
   }
   putCache(hash, asset) {
     if (this.disposed) {
-      closeBitmapSafe(asset);
+      closeBitmapSafe2(asset);
       return;
     }
     if (this.cache.has(hash)) {
       const prev = this.cache.get(hash);
       this.cache.delete(hash);
       if (prev !== asset)
-        closeBitmapSafe(prev);
+        closeBitmapSafe2(prev);
     }
     this.cache.set(hash, asset);
     this.lastReady = asset;
@@ -9535,7 +11670,7 @@ var HtmlSurface = class extends Node3D {
       if (evicted === this.lastReady) {
         this.lastReady = null;
       }
-      closeBitmapSafe(evicted);
+      closeBitmapSafe2(evicted);
     }
   }
   getDirtyHash(t) {
@@ -9596,7 +11731,7 @@ var HtmlSurface = class extends Node3D {
   dispose() {
     this.disposed = true;
     for (const asset of this.cache.values()) {
-      closeBitmapSafe(asset);
+      closeBitmapSafe2(asset);
     }
     this.cache.clear();
     this.inFlight.clear();
@@ -9973,19 +12108,37 @@ var AudioOrb3D = class extends Node3D {
 var blocks_exports = {};
 __export(blocks_exports, {
   CommandPalette3D: () => CommandPalette3D,
+  DITHER_WAVE_CARD_WGSL: () => DITHER_WAVE_CARD_WGSL,
+  DITHER_WAVE_PALETTES: () => DITHER_WAVE_PALETTES,
+  DITHER_WAVE_UNIFORM_BYTES: () => DITHER_WAVE_UNIFORM_BYTES,
+  DITHER_WAVE_UNIFORM_FLOATS: () => DITHER_WAVE_UNIFORM_FLOATS,
+  DitherWaveCard: () => DitherWaveCard,
   EdgeGlowFrame: () => EdgeGlowFrame,
   KineticWord: () => KineticWord,
+  LIGHT_RIBBON_3D_WGSL: () => LIGHT_RIBBON_3D_WGSL,
+  LIGHT_RIBBON_MODE_INDEX: () => LIGHT_RIBBON_MODE_INDEX,
+  LIGHT_RIBBON_UNIFORM_BYTES: () => LIGHT_RIBBON_UNIFORM_BYTES,
+  LIGHT_RIBBON_UNIFORM_FLOATS: () => LIGHT_RIBBON_UNIFORM_FLOATS,
   LIQUID_GLASS_3D_WGSL: () => LIQUID_GLASS_3D_WGSL,
   LIQUID_GLASS_MATERIAL_INDEX: () => LIQUID_GLASS_MATERIAL_INDEX,
+  LIQUID_GLASS_MATERIAL_PRESETS: () => LIQUID_GLASS_MATERIAL_PRESETS,
   LIQUID_GLASS_UNIFORM_BYTES: () => LIQUID_GLASS_UNIFORM_BYTES,
   LIQUID_GLASS_UNIFORM_FLOATS: () => LIQUID_GLASS_UNIFORM_FLOATS,
   LetterPortal: () => LetterPortal,
+  LightRibbon3D: () => LightRibbon3D,
   LiquidGlass3D: () => LiquidGlass3D,
   MetricCounter: () => MetricCounter,
   ProductCard3D: () => ProductCard3D,
   SpecScrollWall: () => SpecScrollWall,
+  getLiquidGlassMaterialByIndex: () => getLiquidGlassMaterialByIndex,
+  getLiquidGlassMaterialDefaults: () => getLiquidGlassMaterialDefaults,
   kineticSequence: () => kineticSequence,
-  packLiquidGlassUniforms: () => packLiquidGlassUniforms
+  packDitherWaveUniforms: () => packDitherWaveUniforms,
+  packLightRibbonUniforms: () => packLightRibbonUniforms,
+  packLiquidGlassUniforms: () => packLiquidGlassUniforms,
+  resolveDitherWaveOrigin: () => resolveDitherWaveOrigin,
+  resolveDitherWavePalette: () => resolveDitherWavePalette,
+  resolveDitherWavePhase: () => resolveDitherWavePhase
 });
 
 // dist/blocks/kineticWord.js
@@ -17108,7 +19261,7 @@ function hash01(n) {
   const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
   return s - Math.floor(s);
 }
-function hexToRgba2(hex, alpha) {
+function hexToRgba4(hex, alpha) {
   const a = clamp(alpha, 0, 1).toFixed(3);
   if (!hex.startsWith("#"))
     return hex;
@@ -17157,8 +19310,8 @@ function drawParticles(ctx, layer, t) {
         continue;
       const coreCol = life < 0.28 ? "#FFF7C4" : life < 0.62 ? layer.color ?? "#FF9B26" : layer.colorEnd ?? "#DC2626";
       const g = ctx.createRadialGradient(px, py, 0, px, py, sz * 1.45);
-      g.addColorStop(0, hexToRgba2(coreCol, alpha * 0.92));
-      g.addColorStop(0.55, hexToRgba2(layer.color ?? "#FF7B1A", alpha * 0.48));
+      g.addColorStop(0, hexToRgba4(coreCol, alpha * 0.92));
+      g.addColorStop(0.55, hexToRgba4(layer.color ?? "#FF7B1A", alpha * 0.48));
       g.addColorStop(1, "rgba(220,38,38,0)");
       ctx.globalAlpha = baseAlpha;
       ctx.fillStyle = g;
@@ -17181,9 +19334,9 @@ function drawParticles(ctx, layer, t) {
         continue;
       const col = layer.color ?? "#2D242E";
       const g = ctx.createRadialGradient(px, py, 0, px, py, sz);
-      g.addColorStop(0, hexToRgba2(col, alpha));
-      g.addColorStop(0.6, hexToRgba2(col, alpha * 0.45));
-      g.addColorStop(1, hexToRgba2(col, 0));
+      g.addColorStop(0, hexToRgba4(col, alpha));
+      g.addColorStop(0.6, hexToRgba4(col, alpha * 0.45));
+      g.addColorStop(1, hexToRgba4(col, 0));
       ctx.globalAlpha = baseAlpha;
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -17234,9 +19387,9 @@ function drawParticles(ctx, layer, t) {
       const r = (layer.size ?? 3.8) * (0.55 + h3 * 0.9);
       const col = h3 > 0.45 ? layer.color ?? "#FFE8A3" : layer.colorEnd ?? "#FFD23F";
       const g = ctx.createRadialGradient(px, py, 0, px, py, r * 2.6);
-      g.addColorStop(0, hexToRgba2("#FFFFFF", alpha));
-      g.addColorStop(0.35, hexToRgba2(col, alpha * 0.85));
-      g.addColorStop(1, hexToRgba2(col, 0));
+      g.addColorStop(0, hexToRgba4("#FFFFFF", alpha));
+      g.addColorStop(0.35, hexToRgba4(col, alpha * 0.85));
+      g.addColorStop(1, hexToRgba4(col, 0));
       ctx.globalAlpha = baseAlpha;
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -17318,10 +19471,10 @@ function drawLight(ctx, layer, t) {
     const col = layer.color ?? "#FF9A2E";
     ctx.globalCompositeOperation = "lighter";
     const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
-    g.addColorStop(0, hexToRgba2("#FFF4C4", intensity * flicker * 0.55));
-    g.addColorStop(0.32, hexToRgba2(col, intensity * flicker * 0.34));
-    g.addColorStop(0.7, hexToRgba2(col, intensity * flicker * 0.1));
-    g.addColorStop(1, hexToRgba2(col, 0));
+    g.addColorStop(0, hexToRgba4("#FFF4C4", intensity * flicker * 0.55));
+    g.addColorStop(0.32, hexToRgba4(col, intensity * flicker * 0.34));
+    g.addColorStop(0.7, hexToRgba4(col, intensity * flicker * 0.1));
+    g.addColorStop(1, hexToRgba4(col, 0));
     ctx.globalAlpha = baseAlpha;
     ctx.fillStyle = g;
     ctx.beginPath();
@@ -17337,10 +19490,10 @@ function drawLight(ctx, layer, t) {
     ctx.globalCompositeOperation = "lighter";
     ctx.rotate(baseAngle + swayRad);
     const g = ctx.createLinearGradient(0, 0, len, 0);
-    g.addColorStop(0, hexToRgba2("#FFFFFF", intensity * pulse * 0.45));
-    g.addColorStop(0.22, hexToRgba2(col, intensity * pulse * 0.34));
-    g.addColorStop(0.75, hexToRgba2(col, intensity * pulse * 0.1));
-    g.addColorStop(1, hexToRgba2(col, 0));
+    g.addColorStop(0, hexToRgba4("#FFFFFF", intensity * pulse * 0.45));
+    g.addColorStop(0.22, hexToRgba4(col, intensity * pulse * 0.34));
+    g.addColorStop(0.75, hexToRgba4(col, intensity * pulse * 0.1));
+    g.addColorStop(1, hexToRgba4(col, 0));
     ctx.globalAlpha = baseAlpha;
     ctx.fillStyle = g;
     ctx.beginPath();
@@ -17358,9 +19511,9 @@ function drawLight(ctx, layer, t) {
     const col = layer.color ?? "#05040A";
     ctx.translate(travel, driftY);
     const g = ctx.createRadialGradient(0, 0, rx * 0.12, 0, 0, rx);
-    g.addColorStop(0, hexToRgba2(col, intensity * 0.62));
-    g.addColorStop(0.55, hexToRgba2(col, intensity * 0.3));
-    g.addColorStop(1, hexToRgba2(col, 0));
+    g.addColorStop(0, hexToRgba4(col, intensity * 0.62));
+    g.addColorStop(0.55, hexToRgba4(col, intensity * 0.3));
+    g.addColorStop(1, hexToRgba4(col, 0));
     ctx.globalAlpha = baseAlpha;
     ctx.fillStyle = g;
     ctx.beginPath();
@@ -53994,7 +56147,12 @@ export {
   DITHER_MODE_INDEX,
   DITHER_PALETTES,
   DITHER_POST_WGSL,
+  DITHER_WAVE_CARD_WGSL,
+  DITHER_WAVE_PALETTES,
+  DITHER_WAVE_UNIFORM_BYTES,
+  DITHER_WAVE_UNIFORM_FLOATS,
   DitherLook,
+  DitherWaveCard,
   EdgeGlowFrame,
   GpuFieldEngine,
   GpuLayerEngine,
@@ -54007,11 +56165,17 @@ export {
   HalftoneLook,
   HtmlSurface,
   KineticWord,
+  LIGHT_RIBBON_3D_WGSL,
+  LIGHT_RIBBON_MODE_INDEX,
+  LIGHT_RIBBON_UNIFORM_BYTES,
+  LIGHT_RIBBON_UNIFORM_FLOATS,
   LIQUID_GLASS_3D_WGSL,
   LIQUID_GLASS_MATERIAL_INDEX,
+  LIQUID_GLASS_MATERIAL_PRESETS,
   LIQUID_GLASS_UNIFORM_BYTES,
   LIQUID_GLASS_UNIFORM_FLOATS,
   LetterPortal,
+  LightRibbon3D,
   LiquidGlass3D,
   MAX_GPU_LIGHT_LOBES,
   MetricCounter,
@@ -54073,6 +56237,8 @@ export {
   evaluateDitherThreshold,
   exportSceneToMp4,
   exportStageToMp4,
+  getLiquidGlassMaterialByIndex,
+  getLiquidGlassMaterialDefaults,
   getSharedWebGPUDevice,
   halftoneLook,
   hasVisibleFixedLayers,
@@ -54100,7 +56266,9 @@ export {
   needsGpuLayerPass,
   packAsciiUniforms,
   packDitherUniforms,
+  packDitherWaveUniforms,
   packHalftoneUniforms,
+  packLightRibbonUniforms,
   packLiquidGlassUniforms,
   packPixelUniforms,
   packSpatialGlassUniforms,
@@ -54115,6 +56283,9 @@ export {
   renderContactSheetPng,
   renderLayerLocalToCanvas,
   renderScene2D,
+  resolveDitherWaveOrigin,
+  resolveDitherWavePalette,
+  resolveDitherWavePhase,
   resolveEaseDuration,
   resolveLookColorProp,
   resolveLookProp,

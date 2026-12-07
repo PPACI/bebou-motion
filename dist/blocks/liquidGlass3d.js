@@ -2,38 +2,279 @@ import { clamp } from '../math.js';
 import { createAllAction, createChainAction, createWaitAction, Prop, spring, } from '../reactive.js';
 import { Node3D } from '../stage.js';
 import { parseHexRgb01, srgbChannelToLinear } from '../webgpu.js';
-import { DISPLAY_FONT_STACK, drawTrackedText, fnv1a32, measureTrackedTextWidth, safeMeasureWidth, TEXT_FONT_STACK, traceRoundedRect, } from './utils.js';
+import { DISPLAY_FONT_STACK, drawTrackedText, fnv1a32, measureTrackedTextWidth, MONO_FONT_STACK, safeMeasureWidth, TEXT_FONT_STACK, traceRoundedRect, } from './utils.js';
 export const LIQUID_GLASS_MATERIAL_INDEX = {
     liquidGlass: 0,
     frostedCrystal: 1,
     obsidianGlass: 2,
     titaniumGlass: 3,
+    clear: 4,
+    frosted: 5,
+    liquid: 6,
+    satin: 7,
+    smoked: 8,
+    amber: 9,
+    pearl: 10,
+    obsidian: 11,
+    chrome: 12,
+    aluminium: 13,
 };
-/** 72 floats = 288 bytes (3x mat4x4 + 6x vec4, strictly 16-byte aligned). */
-export const LIQUID_GLASS_UNIFORM_FLOATS = 72;
+const MATERIAL_BY_INDEX = [
+    'liquidGlass',
+    'frostedCrystal',
+    'obsidianGlass',
+    'titaniumGlass',
+    'clear',
+    'frosted',
+    'liquid',
+    'satin',
+    'smoked',
+    'amber',
+    'pearl',
+    'obsidian',
+    'chrome',
+    'aluminium',
+];
+export const LIQUID_GLASS_MATERIAL_PRESETS = [
+    {
+        id: 'clear',
+        index: 4,
+        indexLabel: '01',
+        name: 'Clear',
+        category: 'glass',
+        specSummary: 'Ultra-transparent water-clear glass',
+        cssSnippet: 'backdrop-filter: blur(2px); background: rgba(255, 255, 255, 0.04);',
+        frost: 0.05,
+        tint: '#FFFFFF',
+        tintStrength: 0.04,
+        saturation: 1.0,
+        ior: 1.46,
+        dispersion: 0.14,
+        refractionStrength: 0.65,
+        theme: 'dark',
+    },
+    {
+        id: 'frosted',
+        index: 5,
+        indexLabel: '02',
+        name: 'Frosted',
+        category: 'glass',
+        specSummary: 'Milky frosted acrylic',
+        cssSnippet: 'backdrop-filter: blur(24px) saturate(140%); background: rgba(255, 255, 255, 0.35);',
+        frost: 0.62,
+        tint: '#FFFFFF',
+        tintStrength: 0.35,
+        saturation: 1.4,
+        ior: 1.48,
+        dispersion: 0.12,
+        refractionStrength: 0.55,
+        theme: 'dark',
+    },
+    {
+        id: 'liquid',
+        index: 6,
+        indexLabel: '03',
+        name: 'Liquid',
+        category: 'glass',
+        specSummary: 'Borderless glossy saturated lens',
+        cssSnippet: 'backdrop-filter: blur(4px) saturate(180%); background: rgba(255, 255, 255, 0.06);',
+        frost: 0.09,
+        tint: '#FFFFFF',
+        tintStrength: 0.06,
+        saturation: 1.8,
+        ior: 1.58,
+        dispersion: 0.42,
+        refractionStrength: 1.25,
+        theme: 'dark',
+    },
+    {
+        id: 'satin',
+        index: 7,
+        indexLabel: '04',
+        name: 'Satin',
+        category: 'glass',
+        specSummary: 'Heavy silky warm cream diffusion',
+        cssSnippet: 'backdrop-filter: blur(40px); background: rgba(250, 249, 246, 0.55);',
+        frost: 0.96,
+        tint: '#FAF9F6',
+        tintStrength: 0.55,
+        saturation: 1.0,
+        ior: 1.45,
+        dispersion: 0.06,
+        refractionStrength: 0.4,
+        theme: 'dark',
+    },
+    {
+        id: 'smoked',
+        index: 8,
+        indexLabel: '05',
+        name: 'Smoked',
+        category: 'glass',
+        specSummary: 'Dark architectural tinted glass',
+        cssSnippet: 'backdrop-filter: blur(18px) saturate(120%); background: rgba(20, 20, 19, 0.48);',
+        frost: 0.42,
+        tint: '#141413',
+        tintStrength: 0.48,
+        saturation: 1.2,
+        ior: 1.5,
+        dispersion: 0.12,
+        refractionStrength: 0.6,
+        theme: 'light',
+    },
+    {
+        id: 'amber',
+        index: 9,
+        indexLabel: '06',
+        name: 'Amber',
+        category: 'glass',
+        specSummary: 'Warm honey-amber tinted glass',
+        cssSnippet: 'backdrop-filter: blur(20px) saturate(140%); background: rgba(224, 138, 30, 0.24);',
+        frost: 0.46,
+        tint: '#E08A1E',
+        tintStrength: 0.28,
+        saturation: 1.4,
+        ior: 1.5,
+        dispersion: 0.18,
+        refractionStrength: 0.68,
+        theme: 'dark',
+    },
+    {
+        id: 'pearl',
+        index: 10,
+        indexLabel: '07',
+        name: 'Pearl',
+        category: 'glass',
+        specSummary: 'Iridescent soft-sheen frosted glass',
+        cssSnippet: 'backdrop-filter: blur(28px) saturate(105%); background: linear-gradient(145deg, #FFFFFF, #ECEBF4, #E0F2FE);',
+        frost: 0.72,
+        tint: '#ECEBF4',
+        tintStrength: 0.44,
+        saturation: 1.05,
+        ior: 1.52,
+        dispersion: 0.3,
+        refractionStrength: 0.55,
+        theme: 'dark',
+    },
+    {
+        id: 'obsidian',
+        index: 11,
+        indexLabel: '08',
+        name: 'Obsidian',
+        category: 'glass',
+        specSummary: 'Steep dark glossy glass',
+        cssSnippet: 'backdrop-filter: blur(20px) saturate(105%); background: rgba(10, 10, 10, 0.68);',
+        frost: 0.46,
+        tint: '#0A0A0A',
+        tintStrength: 0.68,
+        saturation: 1.05,
+        ior: 1.54,
+        dispersion: 0.15,
+        refractionStrength: 0.65,
+        theme: 'light',
+    },
+    {
+        id: 'chrome',
+        index: 12,
+        indexLabel: '09',
+        name: 'Chrome',
+        category: 'metal',
+        specSummary: 'Opaque 5-band cylindrical horizon mirror',
+        cssSnippet: 'background: linear-gradient(180deg, #F7F7F5 0%, #9C9B97 36%, #E0E0EA 50%, #55544F 64%, #B4B3CF 100%);',
+        frost: 0.0,
+        tint: '#E0E0EA',
+        tintStrength: 1.0,
+        saturation: 1.0,
+        ior: 1.8,
+        dispersion: 0.05,
+        refractionStrength: 0.0,
+        theme: 'dark',
+    },
+    {
+        id: 'aluminium',
+        index: 13,
+        indexLabel: '10',
+        name: 'Aluminium',
+        category: 'metal',
+        specSummary: 'Opaque brushed anodized silver',
+        cssSnippet: 'background: linear-gradient(180deg, #D9D8D6 0%, #B7B6B2 52%, #CFCBC4 100%);',
+        frost: 0.0,
+        tint: '#CFCBC4',
+        tintStrength: 1.0,
+        saturation: 1.0,
+        ior: 1.6,
+        dispersion: 0.02,
+        refractionStrength: 0.0,
+        theme: 'dark',
+    },
+];
+const CURATED_PRESET_MAP = new Map(LIQUID_GLASS_MATERIAL_PRESETS.map((p) => [p.id, p]));
+const LEGACY_MATERIAL_DEFAULTS = {
+    liquidGlass: {
+        frost: 0.22,
+        tint: '#EEF6FF',
+        tintStrength: 0.22,
+        saturation: 1.0,
+        ior: 1.52,
+        dispersion: 0.45,
+        refractionStrength: 1.15,
+        theme: 'light',
+    },
+    frostedCrystal: {
+        frost: 0.22,
+        tint: '#FFFFFF',
+        tintStrength: 0.32,
+        saturation: 1.0,
+        ior: 1.52,
+        dispersion: 0.45,
+        refractionStrength: 1.15,
+        theme: 'light',
+    },
+    obsidianGlass: {
+        frost: 0.22,
+        tint: '#18181F',
+        tintStrength: 0.56,
+        saturation: 1.0,
+        ior: 1.52,
+        dispersion: 0.45,
+        refractionStrength: 1.15,
+        theme: 'light',
+    },
+    titaniumGlass: {
+        frost: 0.22,
+        tint: '#E5E7EB',
+        tintStrength: 0.46,
+        saturation: 1.0,
+        ior: 1.52,
+        dispersion: 0.45,
+        refractionStrength: 1.15,
+        theme: 'dark',
+    },
+};
+export function getLiquidGlassMaterialDefaults(material) {
+    const curated = CURATED_PRESET_MAP.get(material);
+    if (curated)
+        return curated;
+    return LEGACY_MATERIAL_DEFAULTS[material] ?? LEGACY_MATERIAL_DEFAULTS.liquidGlass;
+}
+export function getLiquidGlassMaterialByIndex(index) {
+    const clamped = Math.round(clamp(index, 0, MATERIAL_BY_INDEX.length - 1));
+    return MATERIAL_BY_INDEX[clamped] ?? 'liquidGlass';
+}
+/** 76 floats = 304 bytes (3x mat4x4 + 7x vec4, strictly 16-byte aligned). */
+export const LIQUID_GLASS_UNIFORM_FLOATS = 76;
 export const LIQUID_GLASS_UNIFORM_BYTES = LIQUID_GLASS_UNIFORM_FLOATS * 4;
 function defaultTintForMaterial(material) {
-    switch (material) {
-        case 'frostedCrystal':
-            return '#FFFFFF';
-        case 'obsidianGlass':
-            return '#18181F';
-        case 'titaniumGlass':
-            return '#E5E7EB';
-        case 'liquidGlass':
-        default:
-            return '#EEF6FF';
-    }
+    return getLiquidGlassMaterialDefaults(material).tint;
 }
 function defaultThemeForMaterial(material) {
-    return material === 'titaniumGlass' ? 'dark' : 'light';
+    return getLiquidGlassMaterialDefaults(material).theme;
 }
 function hexToRgba(hex, alpha) {
     const [r, g, b] = parseHexRgb01(hex);
     return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${clamp(alpha, 0, 1).toFixed(3)})`;
 }
 /**
- * Analytical WebGPU raymarched 3D Liquid Glass & Frosted Crystal Hardware Slab shader.
+ * Analytical WebGPU raymarched 3D Liquid Glass, Frosted Crystal, & Machined Metal Slab shader.
  *
  * Strictly uses `textureSampleLevel(..., 0.0)` everywhere (zero implicit derivatives)
  * and monotonic `smoothstep(low, high, x)` ranges for cross-platform WGSL spec compliance.
@@ -55,6 +296,8 @@ struct LiquidGlassUniforms {
   tintRgba: vec4<f32>,
   // (accentLinR, accentLinG, accentLinB, viewportAspect)
   accentRgba: vec4<f32>,
+  // (saturation, tintStrength, specimenMode, 0.0)
+  optics2: vec4<f32>,
 };
 
 @group(0) @binding(0) var samp: sampler;
@@ -84,6 +327,45 @@ fn vs_glass(@builtin(vertex_index) vid: u32) -> VsOut {
 fn ignGlass(px: vec2<f32>, frame: f32) -> f32 {
   let p = px + vec2<f32>(frame * 5.588238, frame * 2.138923);
   return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+fn hash11(x: f32) -> f32 {
+  return fract(sin(x * 127.1 + 311.7) * 43758.5453123);
+}
+
+fn brushNoise1D(x: f32) -> f32 {
+  let i = floor(x);
+  let f = fract(x);
+  let uSmooth = f * f * (3.0 - 2.0 * f);
+  return mix(hash11(i), hash11(i + 1.0), uSmooth);
+}
+
+fn applySaturation(col: vec3<f32>, sat: f32) -> vec3<f32> {
+  let luma = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let boosted = max(mix(vec3<f32>(luma), col, sat), vec3<f32>(0.0));
+  // Preserve chroma cleanly without blowing primary channels >1.0 into tone-mapped pastel shifts
+  let peak = max(max(boosted.r, boosted.g), boosted.b);
+  let origPeak = max(max(col.r, col.g), col.b);
+  let cap = max(origPeak, 0.96);
+  return select(boosted, boosted * (cap / max(peak, 1e-4)), peak > cap);
+}
+
+fn chromeHorizonEnv(h: f32) -> vec3<f32> {
+  // 5-band architectural cylindrical chrome horizon in linear RGB:
+  // #F7F7F5 (0%) -> #9C9B97 (36%) -> #E0E0EA (50%) -> #55544F (64%) -> #B4B3CF (100%)
+  let c0 = vec3<f32>(0.930, 0.930, 0.913);
+  let c1 = vec3<f32>(0.332, 0.328, 0.309);
+  let c2 = vec3<f32>(0.745, 0.745, 0.823);
+  let c3 = vec3<f32>(0.091, 0.089, 0.078);
+  let c4 = vec3<f32>(0.456, 0.451, 0.624);
+  if (h < 0.36) {
+    return mix(c0, c1, smoothstep(0.0, 0.36, h));
+  } else if (h < 0.50) {
+    return mix(c1, c2, smoothstep(0.36, 0.50, h));
+  } else if (h < 0.64) {
+    return mix(c2, c3, smoothstep(0.50, 0.64, h));
+  }
+  return mix(c3, c4, smoothstep(0.64, 1.0, h));
 }
 
 /**
@@ -167,6 +449,9 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
   let frameIndex = u.tintRgba.w;
   let accentCol = u.accentRgba.rgb;
   let aspect = max(u.accentRgba.w, 0.5);
+  let saturation = u.optics2.x;
+  let tintStrength = u.optics2.y;
+  let specimenMode = u.optics2.z;
 
   if (nodeOpacity <= 1e-4) {
     discard;
@@ -258,117 +543,334 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
   // Curved 3D bevel perimeter and thick side-wall masks (monotonic smoothstep)
   let bevelMask = 1.0 - smoothstep(0.25, 0.96, abs(nLocal.z));
   let sideWallMask = 1.0 - smoothstep(0.05, 0.35, abs(nLocal.z));
+  let isCurated = matIdx >= 3.5;
+  let isMetal = matIdx >= 11.5;
 
   // Real-time Snell's law screen-space refraction with bevel magnification & RGB prism dispersion
-  let baseShift = vec2<f32>(-N.x, N.y) * (ior - 1.0) * refrStrength * (0.045 + bevelMask * 0.125);
-  let disp = dispersion * (0.35 + bevelMask * 1.25);
+  var refrCol = vec3<f32>(0.0);
   let uvMin = vec2<f32>(0.002);
   let uvMax = vec2<f32>(0.998);
-  let uvR = clamp(inp.uv + baseShift * (1.0 - disp * 0.42), uvMin, uvMax);
-  let uvG = clamp(inp.uv + baseShift, uvMin, uvMax);
-  let uvB = clamp(inp.uv + baseShift * (1.0 + disp * 0.42), uvMin, uvMax);
-
-  // Frosted glass center blur (12-tap Vogel circular disk); thick curved bevels stay crystal-clear
-  let frostBlur = frost * (1.0 - bevelMask * 0.72);
-  var refrCol = vec3<f32>(0.0);
-  if (frostBlur > 0.005) {
-    let n = ignGlass(inp.pos.xy, frameIndex);
-    let baseAngle = n * 6.2831853;
-    let radUv = vec2<f32>(frostBlur * 0.020 / aspect, frostBlur * 0.020);
-    var acc = vec3<f32>(0.0);
-    for (var k: i32 = 0; k < 12; k = k + 1) {
-      let fk = f32(k);
-      let r = sqrt((fk + 0.5) / 12.0);
-      let theta = fk * 2.3999632 + baseAngle;
-      let off = vec2<f32>(cos(theta), sin(theta)) * r * radUv;
-      let sr = textureSampleLevel(refractTex, samp, clamp(uvR + off, uvMin, uvMax), 0.0).r;
-      let sg = textureSampleLevel(refractTex, samp, clamp(uvG + off, uvMin, uvMax), 0.0).g;
-      let sb = textureSampleLevel(refractTex, samp, clamp(uvB + off, uvMin, uvMax), 0.0).b;
-      acc = acc + vec3<f32>(sr, sg, sb);
-    }
-    refrCol = acc / 12.0;
-  } else {
-    let sr = textureSampleLevel(refractTex, samp, uvR, 0.0).r;
-    let sg = textureSampleLevel(refractTex, samp, uvG, 0.0).g;
-    let sb = textureSampleLevel(refractTex, samp, uvB, 0.0).b;
-    refrCol = vec3<f32>(sr, sg, sb);
-  }
-
-  // Beer-Lambert optical glass body tint & material presets
-  let envR = reflect(-V, N);
-  let envCol = studioEnvReflection(envR, accentCol);
-  var bodyCol = mix(refrCol, refrCol * tintCol, 0.22 + bevelMask * 0.35);
-
-  if (matIdx >= 0.5 && matIdx < 1.5) {
-    // frostedCrystal: luminous frosted milky crystal core with crystal-clear beveled edges
-    let scatter = tintCol * (0.10 + frostBlur * 0.22) * (1.0 - bevelMask * 0.65);
-    bodyCol = mix(refrCol, refrCol * tintCol * 0.94 + scatter, 0.32 + (1.0 - bevelMask) * 0.22);
-  } else if (matIdx >= 1.5 && matIdx < 2.5) {
-    // obsidianGlass: deep dark smoked glass with anodized metallic reflection & bright edges
-    let smoked = refrCol * 0.30 * mix(vec3<f32>(1.0), tintCol, 0.45) + tintCol * 0.14;
-    let metalMix = 0.56 * (1.0 - bevelMask * 0.35);
-    bodyCol = mix(smoked, envCol * (tintCol * 0.75 + vec3<f32>(0.18)), metalMix);
-  } else if (matIdx >= 2.5) {
-    // titaniumGlass: brushed silver anodized titanium core + liquid crystal chamfered edges
-    let brush = 0.96 + 0.04 * sin(pLocal.y * 0.75 + pLocal.x * 0.04);
-    let metalBase = (tintCol * 0.46 + envCol * 0.58) * brush;
-    let glassEdge = mix(refrCol * tintCol, envCol * 1.15, 0.45);
-    bodyCol = mix(metalBase, glassEdge, bevelMask * 0.62);
-  }
-
-  // Internal glass wall bounce & caustic rim sheen along thick 3D bevels/sides
-  let internalBounce = smoothstep(0.12, 0.88, bevelMask);
-  let zBand = 1.0 - smoothstep(0.0, 0.75, abs(pLocal.z) / max(halfD, 1.0));
-  let sideCaustic = sideWallMask * (0.26 + 0.34 * zBand);
-  let phase = (1.0 - ndv) * 4.4 + N.x * 0.75 + N.y * 0.55 + u.camPosTime.w * 0.35;
-  let irid = vec3<f32>(
-    0.5 + 0.5 * cos(phase),
-    0.5 + 0.5 * cos(phase + 2.094395),
-    0.5 + 0.5 * cos(phase + 4.18879)
+  let bevelFrostAtten = select(
+    0.72,
+    select(0.32, 0.78, matIdx >= 5.5 && matIdx < 6.5),
+    isCurated
   );
-  let rimTint = mix(vec3<f32>(1.0), irid, clamp(dispersion * 0.45, 0.0, 0.45));
-  bodyCol = bodyCol + (envCol * 0.42 + tintCol * 0.18) * (internalBounce * 0.48 + sideCaustic * 0.55);
+  let frostBlur = frost * (1.0 - bevelMask * bevelFrostAtten);
 
-  // Floating etched front-face artwork suspended slightly recessed inside the liquid glass
-  if (nLocal.z > 0.15) {
-    let pInner = pLocal - rd * 10.0;
-    let lu = pInner.x / (2.0 * halfW) + 0.5;
-    let lv = 0.5 - pInner.y / (2.0 * halfH);
-    if (lu >= 0.0 && lu <= 1.0 && lv >= 0.0 && lv <= 1.0) {
-      let lbl = textureSampleLevel(labelTex, samp, vec2<f32>(lu, lv), 0.0);
-      let frontMask = smoothstep(0.15, 0.55, nLocal.z);
-      let lblA = clamp(lbl.a * frontMask, 0.0, 1.0);
-      bodyCol = bodyCol * (1.0 - lblA * 0.90) + lbl.rgb * frontMask;
+  if (!isMetal) {
+    let baseShift = vec2<f32>(-N.x, N.y) * (ior - 1.0) * refrStrength * (0.045 + bevelMask * 0.125);
+    let disp = dispersion * (0.35 + bevelMask * 1.25);
+    let uvR = clamp(inp.uv + baseShift * (1.0 - disp * 0.42), uvMin, uvMax);
+    let uvG = clamp(inp.uv + baseShift, uvMin, uvMax);
+    let uvB = clamp(inp.uv + baseShift * (1.0 + disp * 0.42), uvMin, uvMax);
+
+    // Smooth 16-tap Vogel circular disk frost blur with IGN angular jitter
+    if (frostBlur > 0.005) {
+      let n = ignGlass(inp.pos.xy, frameIndex);
+      let baseAngle = n * 6.2831853;
+      let maxRad = select(0.020, 0.036, isCurated);
+      let radUv = vec2<f32>(frostBlur * maxRad / aspect, frostBlur * maxRad);
+      var acc = vec3<f32>(0.0);
+      var wSum = 0.0;
+      for (var k: i32 = 0; k < 16; k = k + 1) {
+        let fk = f32(k);
+        let r = sqrt((fk + 0.5) / 16.0);
+        let theta = fk * 2.3999632 + baseAngle;
+        let off = vec2<f32>(cos(theta), sin(theta)) * r * radUv;
+        let w = select(1.0, exp(-r * r * 1.45), isCurated);
+        let sr = textureSampleLevel(refractTex, samp, clamp(uvR + off, uvMin, uvMax), 0.0).r;
+        let sg = textureSampleLevel(refractTex, samp, clamp(uvG + off, uvMin, uvMax), 0.0).g;
+        let sb = textureSampleLevel(refractTex, samp, clamp(uvB + off, uvMin, uvMax), 0.0).b;
+        acc = acc + vec3<f32>(sr, sg, sb) * w;
+        wSum = wSum + w;
+      }
+      refrCol = acc / max(wSum, 1e-4);
+    } else {
+      let sr = textureSampleLevel(refractTex, samp, uvR, 0.0).r;
+      let sg = textureSampleLevel(refractTex, samp, uvG, 0.0).g;
+      let sb = textureSampleLevel(refractTex, samp, uvB, 0.0).b;
+      refrCol = vec3<f32>(sr, sg, sb);
     }
   }
 
-  // Studio 3-point PBR lighting (key overhead-left, cool right rim, accent bottom-left bounce)
-  let L1 = normalize(vec3<f32>(-0.45, 0.72, 0.55));
-  let L2 = normalize(vec3<f32>( 0.75, 0.25, 0.45));
-  let L3 = normalize(vec3<f32>(-0.50, -0.65, 0.40));
-  let H1 = normalize(L1 + V);
-  let H2 = normalize(L2 + V);
-  let H3 = normalize(L3 + V);
+  let envR = reflect(-V, N);
+  var finalCol = vec3<f32>(0.0);
 
-  let specSharp1 = pow(max(dot(N, H1), 0.0), 140.0);
-  let specSharp2 = pow(max(dot(N, H2), 0.0), 110.0);
-  let specSharp3 = pow(max(dot(N, H3), 0.0), 72.0);
-  let specBroad1 = pow(max(dot(N, H1), 0.0), 22.0);
-  let specBroad2 = pow(max(dot(N, H2), 0.0), 20.0);
+  if (!isCurated) {
+    // Legacy material paths (0..3): preserved verbatim for full backwards compatibility
+    let envCol = studioEnvReflection(envR, accentCol);
+    var bodyCol = mix(refrCol, refrCol * tintCol, 0.22 + bevelMask * 0.35);
 
-  let clearCoat =
-    vec3<f32>(1.08, 1.03, 0.96) * (specSharp1 * (0.42 + bevelMask * 1.45) + specBroad1 * (0.035 + bevelMask * 0.22)) +
-    vec3<f32>(0.78, 0.92, 1.14) * (specSharp2 * (0.38 + bevelMask * 1.15) + specBroad2 * (0.025 + bevelMask * 0.18)) +
-    mix(vec3<f32>(1.0), accentCol, 0.65) * (specSharp3 * (0.35 + bevelMask * 0.65) + max(dot(N, L3), 0.0) * bevelMask * 0.30);
+    if (matIdx >= 0.5 && matIdx < 1.5) {
+      // frostedCrystal: luminous frosted milky crystal core with crystal-clear beveled edges
+      let scatter = tintCol * (0.10 + frostBlur * 0.22) * (1.0 - bevelMask * 0.65);
+      bodyCol = mix(refrCol, refrCol * tintCol * 0.94 + scatter, 0.32 + (1.0 - bevelMask) * 0.22);
+    } else if (matIdx >= 1.5 && matIdx < 2.5) {
+      // obsidianGlass: deep dark smoked glass with anodized metallic reflection & bright edges
+      let smoked = refrCol * 0.30 * mix(vec3<f32>(1.0), tintCol, 0.45) + tintCol * 0.14;
+      let metalMix = 0.56 * (1.0 - bevelMask * 0.35);
+      bodyCol = mix(smoked, envCol * (tintCol * 0.75 + vec3<f32>(0.18)), metalMix);
+    } else if (matIdx >= 2.5) {
+      // titaniumGlass: brushed silver anodized titanium core + liquid crystal chamfered edges
+      let brush = 0.96 + 0.04 * sin(pLocal.y * 0.75 + pLocal.x * 0.04);
+      let metalBase = (tintCol * 0.46 + envCol * 0.58) * brush;
+      let glassEdge = mix(refrCol * tintCol, envCol * 1.15, 0.45);
+      bodyCol = mix(metalBase, glassEdge, bevelMask * 0.62);
+    }
 
-  // Physical Schlick Fresnel studio glaze: crystal-clear flat center, blazing luminous 3D glass rims
-  let f0 = select(0.04, 0.16, matIdx >= 1.5);
-  let schlick = f0 + (1.0 - f0) * fresnel;
-  let fresnelGlaze =
-    envCol * (schlick * (0.42 + bevelMask * 0.68)) +
-    rimTint * (0.64 * fresnel + 0.30 * fresnelSoft * bevelMask);
+    // Internal glass wall bounce & caustic rim sheen along thick 3D bevels/sides
+    let internalBounce = smoothstep(0.12, 0.88, bevelMask);
+    let zBand = 1.0 - smoothstep(0.0, 0.75, abs(pLocal.z) / max(halfD, 1.0));
+    let sideCaustic = sideWallMask * (0.26 + 0.34 * zBand);
+    let phase = (1.0 - ndv) * 4.4 + N.x * 0.75 + N.y * 0.55 + u.camPosTime.w * 0.35;
+    let irid = vec3<f32>(
+      0.5 + 0.5 * cos(phase),
+      0.5 + 0.5 * cos(phase + 2.094395),
+      0.5 + 0.5 * cos(phase + 4.18879)
+    );
+    let rimTint = mix(vec3<f32>(1.0), irid, clamp(dispersion * 0.45, 0.0, 0.45));
+    bodyCol = bodyCol + (envCol * 0.42 + tintCol * 0.18) * (internalBounce * 0.48 + sideCaustic * 0.55);
 
-  let finalCol = bodyCol + clearCoat + fresnelGlaze;
+    // Floating etched front-face artwork suspended slightly recessed inside the liquid glass
+    if (nLocal.z > 0.15) {
+      let recess = select(10.0, 2.0, specimenMode > 0.5);
+      let pInner = pLocal - rd * recess;
+      let lu = pInner.x / (2.0 * halfW) + 0.5;
+      let lv = 0.5 - pInner.y / (2.0 * halfH);
+      if (lu >= 0.0 && lu <= 1.0 && lv >= 0.0 && lv <= 1.0) {
+        let lbl = textureSampleLevel(labelTex, samp, vec2<f32>(lu, lv), 0.0);
+        let frontMask = smoothstep(0.15, 0.55, nLocal.z);
+        let lblA = clamp(lbl.a * frontMask, 0.0, 1.0);
+        bodyCol = bodyCol * (1.0 - lblA * 0.90) + lbl.rgb * frontMask;
+      }
+    }
+
+    // Studio 3-point PBR lighting (key overhead-left, cool right rim, accent bottom-left bounce)
+    let L1 = normalize(vec3<f32>(-0.45, 0.72, 0.55));
+    let L2 = normalize(vec3<f32>( 0.75, 0.25, 0.45));
+    let L3 = normalize(vec3<f32>(-0.50, -0.65, 0.40));
+    let H1 = normalize(L1 + V);
+    let H2 = normalize(L2 + V);
+    let H3 = normalize(L3 + V);
+
+    let specSharp1 = pow(max(dot(N, H1), 0.0), 140.0);
+    let specSharp2 = pow(max(dot(N, H2), 0.0), 110.0);
+    let specSharp3 = pow(max(dot(N, H3), 0.0), 72.0);
+    let specBroad1 = pow(max(dot(N, H1), 0.0), 22.0);
+    let specBroad2 = pow(max(dot(N, H2), 0.0), 20.0);
+
+    let clearCoat =
+      vec3<f32>(1.08, 1.03, 0.96) * (specSharp1 * (0.42 + bevelMask * 1.45) + specBroad1 * (0.035 + bevelMask * 0.22)) +
+      vec3<f32>(0.78, 0.92, 1.14) * (specSharp2 * (0.38 + bevelMask * 1.15) + specBroad2 * (0.025 + bevelMask * 0.18)) +
+      mix(vec3<f32>(1.0), accentCol, 0.65) * (specSharp3 * (0.35 + bevelMask * 0.65) + max(dot(N, L3), 0.0) * bevelMask * 0.30);
+
+    // Physical Schlick Fresnel studio glaze: crystal-clear flat center, blazing luminous 3D glass rims
+    let f0 = select(0.04, 0.16, matIdx >= 1.5);
+    let schlick = f0 + (1.0 - f0) * fresnel;
+    let fresnelGlaze =
+      envCol * (schlick * (0.42 + bevelMask * 0.68)) +
+      rimTint * (0.64 * fresnel + 0.30 * fresnelSoft * bevelMask);
+
+    finalCol = bodyCol + clearCoat + fresnelGlaze;
+  } else {
+    // Curated architectural specimen materials (4..13): studio-calibrated for both light & dark backdrops
+    let uNorm = pLocal.xy / max(vec2<f32>(halfW, halfH), vec2<f32>(1.0));
+    let satRefr = applySaturation(refrCol, saturation);
+
+    let L1 = normalize(vec3<f32>(-0.35, 0.78, 0.55));
+    let L2 = normalize(vec3<f32>( 0.68, 0.28, 0.58));
+    let H1 = normalize(L1 + V);
+    let H2 = normalize(L2 + V);
+    let ndl1 = dot(N, L1);
+    let topLightBevel = smoothstep(0.05, 0.85, ndl1) * bevelMask;
+    let shadowBevel = smoothstep(0.05, 0.85, -ndl1) * bevelMask;
+
+    var bodyCol = satRefr;
+    var specOverlay = vec3<f32>(0.0);
+
+    if (matIdx < 4.5) {
+      // 4: clear — ultra-transparent water-clear glass
+      let veil = clamp(tintStrength * 0.45, 0.0, 0.35);
+      bodyCol = mix(satRefr, tintCol, veil);
+      // Physical thick-glass edge absorption & refractive rim contrast over #FAF9F6 and #09090B
+      let edgeDepth = shadowBevel * 0.24 + sideWallMask * 0.16 + bevelMask * 0.06;
+      bodyCol = bodyCol * (1.0 - edgeDepth);
+      let s1 = pow(max(dot(N, H1), 0.0), 150.0);
+      let s2 = pow(max(dot(N, H2), 0.0), 110.0);
+      let topRim = smoothstep(0.65, 0.99, uNorm.y) * bevelMask;
+      specOverlay =
+        vec3<f32>(1.0) * (s1 * (0.14 + bevelMask * 0.56) + s2 * (0.06 + bevelMask * 0.24)) +
+        vec3<f32>(0.98, 0.99, 1.0) * (topLightBevel * 0.28 + topRim * 0.26 + fresnel * 0.22);
+    } else if (matIdx < 5.5) {
+      // 5: frosted — milky frosted acrylic (140% saturated blurred backdrop + 35% luminous white scatter)
+      let milk = clamp(pow(max(tintStrength, 0.0), 1.70), 0.0, 0.85);
+      bodyCol = mix(satRefr, tintCol, milk);
+      bodyCol = bodyCol * (1.0 - shadowBevel * 0.22 - sideWallMask * 0.14 - bevelMask * 0.045);
+      let s1 = pow(max(dot(N, H1), 0.0), 48.0);
+      let s2 = pow(max(dot(N, H2), 0.0), 36.0);
+      specOverlay =
+        vec3<f32>(1.0) * (s1 * (0.05 + bevelMask * 0.28) + s2 * bevelMask * 0.14) +
+        vec3<f32>(1.0) * (topLightBevel * 0.24 + fresnelSoft * bevelMask * 0.16);
+    } else if (matIdx < 6.5) {
+      // 6: liquid — borderless glossy 180% saturated lens with luminous cushion rim & prismatic bevel
+      let veil = clamp(tintStrength * 0.22, 0.0, 0.25);
+      bodyCol = mix(satRefr, tintCol, veil);
+      // Crisp optical refractive edge relief so Liquid stays vivid & dimensional over light backdrops
+      bodyCol = bodyCol * (1.0 - shadowBevel * 0.22 - sideWallMask * 0.15 - bevelMask * 0.04);
+      let topCushion = smoothstep(0.66, 0.99, uNorm.y) * smoothstep(0.08, 0.78, bevelMask);
+      let botCushion = smoothstep(0.66, 0.99, -uNorm.y) * smoothstep(0.08, 0.78, bevelMask);
+      let innerRim = smoothstep(0.22, 0.88, bevelMask) * (0.14 + 0.24 * fresnelSoft);
+      let phase = (1.0 - ndv) * 4.2 + N.x * 0.9 + N.y * 0.7;
+      let prism = vec3<f32>(
+        0.5 + 0.5 * cos(phase),
+        0.5 + 0.5 * cos(phase + 2.094395),
+        0.5 + 0.5 * cos(phase + 4.18879)
+      );
+      let s1 = pow(max(dot(N, H1), 0.0), 170.0);
+      let s2 = pow(max(dot(N, H2), 0.0), 130.0);
+      specOverlay =
+        vec3<f32>(1.0) * (s1 * (0.14 + bevelMask * 0.72) + s2 * (0.06 + bevelMask * 0.34)) +
+        vec3<f32>(1.0) * (topCushion * 0.36 + botCushion * 0.22 + innerRim * 0.24) +
+        mix(vec3<f32>(1.0), prism, clamp(dispersion * 0.75, 0.0, 0.65)) * (fresnel * 0.28 + bevelMask * dispersion * 0.22);
+    } else if (matIdx < 7.5) {
+      // 7: satin — heavy silky warm cream diffusion (40px blur + 55% warm #FAF9F6 veil)
+      let cream = clamp(pow(max(tintStrength, 0.0), 1.65), 0.0, 0.90);
+      bodyCol = mix(satRefr, tintCol, cream);
+      bodyCol = bodyCol * (1.0 - shadowBevel * 0.22 - sideWallMask * 0.14 - bevelMask * 0.045);
+      let matteRoll = pow(max(dot(N, H1), 0.0), 18.0);
+      specOverlay =
+        vec3<f32>(1.0, 0.995, 0.985) * (matteRoll * (0.03 + bevelMask * 0.16) + topLightBevel * 0.18);
+    } else if (matIdx < 8.5) {
+      // 8: smoked — dark architectural tinted glass (#141413 absorption)
+      let darkTrans = pow(max(1.0 - tintStrength, 0.0), 2.10);
+      bodyCol = satRefr * darkTrans + tintCol * (1.0 - darkTrans);
+      bodyCol = bodyCol * (1.0 - sideWallMask * 0.14);
+      let s1 = pow(max(dot(N, H1), 0.0), 96.0);
+      let s2 = pow(max(dot(N, H2), 0.0), 72.0);
+      specOverlay =
+        vec3<f32>(0.96, 0.97, 1.0) * (s1 * (0.09 + bevelMask * 0.34) + s2 * bevelMask * 0.18) +
+        vec3<f32>(0.92, 0.93, 0.95) * (topLightBevel * 0.18 + fresnel * 0.18);
+    } else if (matIdx < 9.5) {
+      // 9: amber — warm vermilion/amber Beer-Lambert tinted glass
+      let beer = mix(vec3<f32>(1.0), tintCol, clamp(tintStrength * 1.45, 0.0, 0.72));
+      let transmitted = satRefr * beer;
+      bodyCol = mix(transmitted, tintCol * 0.92, clamp(tintStrength * 0.50, 0.0, 0.45));
+      bodyCol = bodyCol * (1.0 - shadowBevel * 0.12 - sideWallMask * 0.06);
+      let s1 = pow(max(dot(N, H1), 0.0), 84.0);
+      let s2 = pow(max(dot(N, H2), 0.0), 64.0);
+      let warmRim = mix(vec3<f32>(1.0, 0.96, 0.92), tintCol + vec3<f32>(0.35), 0.35);
+      specOverlay =
+        vec3<f32>(1.0, 0.96, 0.92) * (s1 * (0.11 + bevelMask * 0.42) + s2 * bevelMask * 0.20) +
+        warmRim * (topLightBevel * 0.26 + fresnel * 0.22);
+    } else if (matIdx < 10.5) {
+      // 10: pearl — heavy frosted blur + diagonal 145deg iridescent gradient (#FFFFFF -> #ECEBF4 -> #E0F2FE)
+      let diag = clamp(
+        0.5 + (uNorm.x * 0.574 - uNorm.y * 0.819) * 0.5 + (1.0 - ndv) * 0.25 + N.x * 0.14,
+        0.0,
+        1.0
+      );
+      let pCol0 = vec3<f32>(1.0, 1.0, 1.0);
+      let pCol1 = vec3<f32>(0.839, 0.831, 0.905); // #ECEBF4
+      let pCol2 = vec3<f32>(0.745, 0.888, 0.991); // #E0F2FE
+      let pearlGrad = select(
+        mix(pCol1, pCol2, clamp((diag - 0.5) * 2.0, 0.0, 1.0)),
+        mix(pCol0, pCol1, clamp(diag * 2.0, 0.0, 1.0)),
+        diag < 0.5
+      );
+      let opalescent = mix(pearlGrad, vec3<f32>(0.973, 0.815, 0.910), fresnelSoft * 0.34);
+      let pearlMix = clamp(pow(max(tintStrength, 0.0), 1.55), 0.0, 0.85);
+      bodyCol = mix(satRefr * 0.96, opalescent, pearlMix);
+      bodyCol = bodyCol * (1.0 - shadowBevel * 0.20 - sideWallMask * 0.13 - bevelMask * 0.04);
+      let s1 = pow(max(dot(N, H1), 0.0), 54.0);
+      let pearlescentSheen = mix(pCol2, vec3<f32>(1.0, 0.95, 0.99), clamp(0.5 + N.x * 0.5, 0.0, 1.0));
+      specOverlay =
+        vec3<f32>(1.0) * (s1 * (0.07 + bevelMask * 0.28)) +
+        pearlescentSheen * (topLightBevel * 0.22 + fresnelSoft * bevelMask * 0.20);
+    } else if (matIdx < 11.5) {
+      // 11: obsidian — steep dark glossy glass with 165deg studio reflection sheet
+      let darkTrans = pow(max(1.0 - tintStrength, 0.0), 2.10);
+      bodyCol = satRefr * darkTrans + tintCol * (1.0 - darkTrans);
+      bodyCol = bodyCol * (1.0 - sideWallMask * 0.16);
+      let faceX = select(-uNorm.x, uNorm.x, nLocal.z >= 0.0);
+      let sheetCoord = (uNorm.y * 0.966 - faceX * 0.259) + N.y * 0.34 + N.x * 0.12;
+      let glossSheet =
+        smoothstep(0.18, 0.90, sheetCoord) * (0.09 + 0.11 * smoothstep(0.48, 0.96, sheetCoord));
+      let sharpHorizon =
+        smoothstep(0.22, 0.32, sheetCoord) * (1.0 - smoothstep(0.32, 0.72, sheetCoord)) * 0.04;
+      let topRim = smoothstep(0.55, 0.98, uNorm.y) * bevelMask;
+      let s1 = pow(max(dot(N, H1), 0.0), 150.0);
+      let s2 = pow(max(dot(N, H2), 0.0), 110.0);
+      bodyCol = bodyCol + vec3<f32>(0.94, 0.95, 0.98) * (glossSheet + sharpHorizon);
+      specOverlay =
+        vec3<f32>(1.0) * (s1 * (0.18 + bevelMask * 0.56) + s2 * bevelMask * 0.26) +
+        vec3<f32>(0.96, 0.97, 1.0) * (topRim * 0.40 + topLightBevel * 0.22 + fresnel * 0.24);
+    } else if (matIdx < 12.5) {
+      // 12: chrome — opaque 5-band cylindrical horizon mirror reacting to 3D tilt/rotation
+      let cylCoord = clamp(0.5 - uNorm.y * 0.42 - envR.y * 0.62 - envR.x * 0.12, 0.0, 1.0);
+      bodyCol = chromeHorizonEnv(cylCoord);
+      // Directional bevel contrast so edges read like razor-sharp CNC-polished chrome
+      let edgeTone = mix(0.84, 1.08, clamp(0.5 + ndl1 * 0.5, 0.0, 1.0));
+      bodyCol = bodyCol * mix(1.0, edgeTone, bevelMask * 0.72);
+      let s1 = pow(max(dot(N, H1), 0.0), 180.0);
+      let s2 = pow(max(dot(N, H2), 0.0), 140.0);
+      specOverlay =
+        vec3<f32>(0.98, 0.98, 1.0) * (s1 * (0.12 + bevelMask * 0.46) + s2 * bevelMask * 0.24) +
+        vec3<f32>(0.95, 0.96, 1.0) * (topLightBevel * 0.18);
+    } else {
+      // 13: aluminium — opaque brushed anodized silver with vertical hairline grain
+      let vGrad = clamp(0.5 - uNorm.y * 0.5 - envR.y * 0.14, 0.0, 1.0);
+      let aTop = vec3<f32>(0.694, 0.687, 0.672); // #D9D8D6
+      let aMid = vec3<f32>(0.474, 0.468, 0.445); // #B7B6B2
+      let aBot = vec3<f32>(0.624, 0.597, 0.552); // #CFCBC4
+      let baseAlum = select(
+        mix(aMid, aBot, clamp((vGrad - 0.52) / 0.48, 0.0, 1.0)),
+        mix(aTop, aMid, clamp(vGrad / 0.52, 0.0, 1.0)),
+        vGrad < 0.52
+      );
+      // Multi-octave deterministic vertical brushed hairline striations along pLocal.x
+      let g1 = brushNoise1D(pLocal.x * 0.85 + pLocal.y * 0.004);
+      let g2 = brushNoise1D(pLocal.x * 0.34 - pLocal.y * 0.002 + 19.3);
+      let g3 = brushNoise1D(pLocal.x * 1.95 + 73.1);
+      let grain = (g1 * 0.50 + g2 * 0.35 + g3 * 0.15) - 0.5;
+      bodyCol = baseAlum * (1.0 + grain * 0.13);
+      // View-dependent horizontal anisotropic sheen perpendicular to vertical grain
+      let tWorldRaw = (u.model * vec4<f32>(0.0, 1.0, 0.0, 0.0)).xyz;
+      let T = tWorldRaw / max(length(tWorldRaw), 1e-6);
+      let h1DotT = clamp(dot(H1, T), -1.0, 1.0);
+      let sinTH = sqrt(max(1.0 - h1DotT * h1DotT, 0.0));
+      let aniso = pow(sinTH, 16.0) * max(ndl1, 0.0);
+      bodyCol = bodyCol + vec3<f32>(0.96, 0.95, 0.94) * aniso * (0.11 * (1.0 - bevelMask * 0.5));
+      // Machined anodized chamfer bevel shading
+      bodyCol = bodyCol * (1.0 - shadowBevel * 0.16 - sideWallMask * 0.08);
+      let s1 = pow(max(dot(N, H1), 0.0), 75.0);
+      specOverlay =
+        vec3<f32>(0.98, 0.97, 0.96) * (s1 * (0.04 + bevelMask * 0.34) + topLightBevel * 0.22);
+    }
+
+    // Composite etched front/back artwork (horizontally un-mirrored on back face for 180deg flipTo)
+    if (abs(nLocal.z) > 0.15) {
+      let recess = select(8.0, 2.0, specimenMode > 0.5);
+      let pInner = pLocal - rd * recess;
+      let lu = select(0.5 - pInner.x / (2.0 * halfW), pInner.x / (2.0 * halfW) + 0.5, nLocal.z > 0.0);
+      let lv = 0.5 - pInner.y / (2.0 * halfH);
+      if (lu >= 0.0 && lu <= 1.0 && lv >= 0.0 && lv <= 1.0) {
+        let lbl = textureSampleLevel(labelTex, samp, vec2<f32>(lu, lv), 0.0);
+        let frontMask = smoothstep(0.15, 0.55, abs(nLocal.z));
+        let lblA = clamp(lbl.a * frontMask, 0.0, 1.0);
+        if (specimenMode > 0.5) {
+          // Keep specimen labels razor-crisp on both bright metals and dark glass
+          finalCol = (bodyCol + specOverlay * 0.88) * (1.0 - lblA) + lbl.rgb * frontMask + specOverlay * 0.12;
+        } else {
+          finalCol = bodyCol * (1.0 - lblA * 0.92) + lbl.rgb * frontMask + specOverlay;
+        }
+      } else {
+        finalCol = bodyCol + specOverlay;
+      }
+    } else {
+      finalCol = bodyCol + specOverlay;
+    }
+  }
+
   let finalAlpha = clamp(edgeAA * nodeOpacity, 0.0, 1.0);
   if (finalAlpha <= 1e-4) {
     discard;
@@ -391,8 +893,12 @@ export class LiquidGlass3D extends Node3D {
     cornerRadius;
     bevel;
     refractionStrength;
+    saturation;
+    tintStrength;
     tint;
     accent;
+    layout;
+    indexLabel;
     kicker;
     title;
     subtitle;
@@ -404,8 +910,13 @@ export class LiquidGlass3D extends Node3D {
     frost;
     dispersion;
     faceIndex;
+    materialIndex;
+    extraFaces = [];
+    flipCount = 0;
+    cumulativeFlipRotY = 0;
     constructor(opts = {}) {
         const material = opts.material ?? 'liquidGlass';
+        const defaults = getLiquidGlassMaterialDefaults(material);
         super({
             ...opts,
             width: opts.width ?? 540,
@@ -416,59 +927,134 @@ export class LiquidGlass3D extends Node3D {
         this.material = material;
         this.cornerRadius = Math.max(0, opts.cornerRadius ?? 92);
         this.bevel = Math.max(1, opts.bevel ?? 24);
-        this.refractionStrength = clamp(opts.refractionStrength ?? 1.15, 0, 2);
-        this.tint = opts.tint ?? defaultTintForMaterial(material);
+        this.refractionStrength = clamp(opts.refractionStrength ?? defaults.refractionStrength, 0, 2);
+        this.saturation = clamp(opts.saturation ?? defaults.saturation, 0.2, 2.5);
+        this.tintStrength = clamp(opts.tintStrength ?? defaults.tintStrength, 0, 1);
+        this.tint = opts.tint ?? defaults.tint;
         this.accent = opts.accent ?? '#F97316';
+        this.layout = opts.layout;
+        this.indexLabel = opts.indexLabel;
         this.kicker = opts.kicker;
         this.title = opts.title;
         this.subtitle = opts.subtitle;
         this.pills = opts.pills;
         this.backFace = opts.backFace;
-        this.theme = opts.theme ?? defaultThemeForMaterial(material);
+        this.theme = opts.theme ?? defaults.theme;
         this.depth = new Prop(clamp(opts.depth ?? 88, 4, 400), 'number');
-        this.ior = new Prop(clamp(opts.ior ?? 1.52, 1.05, 2.2), 'number');
-        this.frost = new Prop(clamp(opts.frost ?? 0.22, 0, 1), 'number');
-        this.dispersion = new Prop(clamp(opts.dispersion ?? 0.45, 0, 1), 'number');
+        this.ior = new Prop(clamp(opts.ior ?? defaults.ior, 1.05, 2.2), 'number');
+        this.frost = new Prop(clamp(opts.frost ?? defaults.frost, 0, 1), 'number');
+        this.dispersion = new Prop(clamp(opts.dispersion ?? defaults.dispersion, 0, 1), 'number');
         this.faceIndex = new Prop(0, 'discrete');
+        this.materialIndex = new Prop(LIQUID_GLASS_MATERIAL_INDEX[material] ?? 0, 'discrete');
     }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     getProps() {
-        return [...super.getProps(), this.depth, this.ior, this.frost, this.dispersion, this.faceIndex];
+        return [
+            ...super.getProps(),
+            this.depth,
+            this.ior,
+            this.frost,
+            this.dispersion,
+            this.faceIndex,
+            this.materialIndex,
+        ];
+    }
+    getFaceAt(faceIdx) {
+        if (faceIdx <= 0)
+            return null;
+        if (faceIdx === 1)
+            return this.backFace ?? null;
+        return this.extraFaces[faceIdx - 2] ?? this.backFace ?? null;
+    }
+    /** Returns the active material at time `t` (tracking `materialIndex` swaps from `flipTo()`). */
+    getActiveMaterial(t, useLive = false) {
+        const idx = useLive ? this.materialIndex.value : this.materialIndex.at(t);
+        return getLiquidGlassMaterialByIndex(idx);
+    }
+    /** Returns the active front-face layout at time `t`. */
+    getActiveLayout(t, useLive = false) {
+        const fIdx = Math.round(useLive ? this.faceIndex.value : this.faceIndex.at(t));
+        const face = this.getFaceAt(fIdx);
+        return face?.layout ?? this.layout ?? (this.pills && this.pills.length > 0 ? 'card' : 'die');
+    }
+    /** Returns the active etched ink theme at time `t`. */
+    getActiveTheme(t, useLive = false) {
+        const fIdx = Math.round(useLive ? this.faceIndex.value : this.faceIndex.at(t));
+        const face = this.getFaceAt(fIdx);
+        if (face?.theme)
+            return face.theme;
+        const activeMat = this.getActiveMaterial(t, useLive);
+        if (activeMat !== this.material) {
+            return defaultThemeForMaterial(activeMat);
+        }
+        return this.theme;
     }
     /**
-     * Physically reshapes and spins this exact 3D Liquid Glass monolith into a new silhouette
-     * and etched face (swapping face content invisibly at the edge-on spin midpoint — zero dissolve).
+     * Physically reshapes and spins this exact 3D Liquid Glass monolith into a new silhouette,
+     * material preset, and etched face (swapping face content & material invisibly at the
+     * edge-on spin midpoint — zero dissolve).
      */
     flipTo(target, opts = {}) {
         const duration = Math.max(0.25, opts.duration ?? 1.1);
         const ease = opts.ease ?? 'easeInOutCubic';
         const delay = opts.delay;
-        if (target.title !== undefined ||
+        const hasFaceFields = target.title !== undefined ||
             target.kicker !== undefined ||
             target.subtitle !== undefined ||
-            target.pills !== undefined) {
-            this.backFace = {
+            target.pills !== undefined ||
+            target.layout !== undefined ||
+            target.indexLabel !== undefined ||
+            target.theme !== undefined;
+        let targetFaceIdx = 1;
+        if (hasFaceFields) {
+            const defaultFlipLayout = this.layout === 'specimen' || this.layout === 'none' ? this.layout : 'card';
+            const faceContent = {
                 kicker: target.kicker,
                 title: target.title,
                 subtitle: target.subtitle,
                 pills: target.pills,
                 accent: target.accent ?? this.accent,
-                layout: target.layout ?? 'card',
+                layout: target.layout ?? defaultFlipLayout,
+                indexLabel: target.indexLabel,
+                theme: target.theme ??
+                    (target.material !== undefined ? defaultThemeForMaterial(target.material) : undefined),
             };
+            if (this.flipCount === 0) {
+                this.backFace = faceContent;
+                targetFaceIdx = 1;
+            }
+            else {
+                this.extraFaces.push(faceContent);
+                targetFaceIdx = 1 + this.extraFaces.length;
+            }
         }
         const turns = target.turns ?? 1;
-        const endRotY = (target.rotY ?? 0) + turns * 360;
-        const swapAt = duration * 0.36;
+        const baseRotY = target.rotY ?? this.cumulativeFlipRotY;
+        const endRotY = baseRotY + turns * 360;
+        this.cumulativeFlipRotY = endRotY;
+        this.flipCount += 1;
+        const swapAt = duration * (Math.abs(turns) <= 0.6 ? 0.5 : 0.36);
         const tween = { duration, ease, delay };
+        const swapActions = [];
+        if (hasFaceFields || this.backFace !== undefined) {
+            swapActions.push(this.faceIndex.to(targetFaceIdx, { duration: 0 }));
+        }
+        if (target.material !== undefined) {
+            const nextMatIdx = LIQUID_GLASS_MATERIAL_INDEX[target.material];
+            const nextDefaults = getLiquidGlassMaterialDefaults(target.material);
+            swapActions.push(this.materialIndex.to(nextMatIdx, { duration: 0 }), this.frost.to(nextDefaults.frost, { duration: 0 }), this.ior.to(nextDefaults.ior, { duration: 0 }), this.dispersion.to(nextDefaults.dispersion, { duration: 0 }));
+        }
         const actions = [
             this.rotY.to(endRotY, tween),
             this.rotX.to(target.rotX ?? 0, tween),
-            createChainAction([
+        ];
+        if (swapActions.length > 0) {
+            actions.push(createChainAction([
                 ...(delay && delay > 0 ? [createWaitAction(delay)] : []),
                 createWaitAction(swapAt),
-                this.faceIndex.to(1, { duration: 0 }),
-            ]),
-        ];
+                swapActions.length === 1 ? swapActions[0] : createAllAction(swapActions),
+            ]));
+        }
         if (target.width !== undefined)
             actions.push(this.width.to(target.width, tween));
         if (target.height !== undefined)
@@ -508,18 +1094,23 @@ export class LiquidGlass3D extends Node3D {
         const w = Math.round(this.width.at(t));
         const h = Math.round(this.height.at(t));
         const fIdx = Math.round(this.faceIndex.at(t));
-        const face = fIdx >= 1 && this.backFace ? this.backFace : null;
+        const face = this.getFaceAt(fIdx);
+        const activeMat = this.getActiveMaterial(t);
+        const activeLayout = this.getActiveLayout(t);
+        const activeTheme = this.getActiveTheme(t);
         const sig = [
-            this.material,
-            this.theme,
+            activeMat,
+            activeLayout,
+            activeTheme,
             String(fIdx),
             String(this.cornerRadius),
             String(this.bevel),
             face?.accent ?? this.accent,
-            face?.kicker ?? this.kicker ?? '',
-            face?.title ?? this.title ?? '',
-            face?.subtitle ?? this.subtitle ?? '',
-            (face?.pills ?? this.pills ?? []).join('|'),
+            face ? (face.indexLabel ?? '') : (this.indexLabel ?? ''),
+            face ? (face.kicker ?? '') : (this.kicker ?? ''),
+            face ? (face.title ?? '') : (this.title ?? ''),
+            face ? (face.subtitle ?? '') : (this.subtitle ?? ''),
+            (face ? (face.pills ?? []) : (this.pills ?? [])).join('|'),
         ].join('::');
         return `lglass:${w}x${h}:${fnv1a32(sig)}`;
     }
@@ -530,16 +1121,41 @@ export class LiquidGlass3D extends Node3D {
      */
     renderSurface(ctx, w, h, t) {
         ctx.clearRect(0, 0, w, h);
-        const isLightInk = this.theme === 'light';
         const minDim = Math.min(w, h);
         const fIdx = Math.round(this.faceIndex.at(t));
-        const face = fIdx >= 1 && this.backFace ? this.backFace : null;
-        const layout = face?.layout ?? (this.pills && this.pills.length > 0 ? 'card' : 'die');
+        const face = this.getFaceAt(fIdx);
+        const layout = this.getActiveLayout(t);
+        if (layout === 'none') {
+            return;
+        }
+        const activeTheme = this.getActiveTheme(t);
+        const isLightInk = activeTheme === 'light';
         const accent = face?.accent ?? this.accent;
         const kicker = face ? face.kicker : this.kicker;
         const title = face ? face.title : this.title;
         const subtitle = face ? face.subtitle : this.subtitle;
         const pills = face ? face.pills : this.pills;
+        const indexLabel = face ? face.indexLabel : this.indexLabel;
+        if (layout === 'specimen') {
+            const padX = Math.round(w * 0.095);
+            const baselineY = h - Math.round(h * 0.085);
+            const fs = Math.max(16, Math.round(minDim * 0.072));
+            const rightLabel = indexLabel ?? kicker;
+            ctx.save();
+            ctx.font = `600 ${fs}px ${MONO_FONT_STACK}`;
+            ctx.fillStyle = isLightInk ? 'rgba(255, 255, 255, 0.88)' : 'rgba(26, 26, 25, 0.84)';
+            ctx.textBaseline = 'alphabetic';
+            if (title) {
+                ctx.textAlign = 'left';
+                ctx.fillText(title, padX, baselineY);
+            }
+            if (rightLabel) {
+                ctx.textAlign = 'right';
+                ctx.fillText(rightLabel, w - padX, baselineY);
+            }
+            ctx.restore();
+            return;
+        }
         const effCornerR = Math.min(this.cornerRadius, minDim * 0.17);
         const inset = Math.round(Math.max(this.bevel * 1.15, minDim * 0.068));
         const innerR = Math.max(12, effCornerR - inset * 0.55);
@@ -740,7 +1356,7 @@ export class LiquidGlass3D extends Node3D {
     }
 }
 /**
- * Packs `LiquidGlass3D` uniforms into a 288-byte (`72`-float) 16-byte-aligned `Float32Array`
+ * Packs `LiquidGlass3D` uniforms into a 304-byte (`76`-float) 16-byte-aligned `Float32Array`
  * matching `LIQUID_GLASS_3D_WGSL`'s `LiquidGlassUniforms` struct.
  */
 export function packLiquidGlassUniforms(params) {
@@ -756,14 +1372,28 @@ export function packLiquidGlassUniforms(params) {
     const bevel = clamp(node.bevel, 1, Math.min(halfW * 0.45, halfH * 0.45, halfD * 0.92));
     const effCornerR = Math.min(node.cornerRadius, Math.min(w, h) * 0.17);
     const cornerRadius = clamp(effCornerR, bevel + 1, Math.max(bevel + 1, Math.min(halfW, halfH) - 1));
-    const ior = clamp(evalNum(node.ior), 1.05, 2.2);
-    const dispersion = clamp(evalNum(node.dispersion), 0, 1);
-    const frost = clamp(evalNum(node.frost), 0, 1);
-    const refractionStrength = clamp(node.refractionStrength, 0, 2);
+    const baseMatIdx = LIQUID_GLASS_MATERIAL_INDEX[node.material] ?? 0;
+    const matIdx = Math.round(clamp(evalNum(node.materialIndex), 0, MATERIAL_BY_INDEX.length - 1));
+    const swapped = matIdx !== baseMatIdx;
+    const activeMat = getLiquidGlassMaterialByIndex(matIdx);
+    const activeDefaults = getLiquidGlassMaterialDefaults(activeMat);
+    const rawIor = evalNum(node.ior);
+    const rawDispersion = evalNum(node.dispersion);
+    const rawFrost = evalNum(node.frost);
+    const ior = clamp(swapped && Math.abs(rawIor - node.ior.initial) < 1e-6 ? activeDefaults.ior : rawIor, 1.05, 2.2);
+    const dispersion = clamp(swapped && Math.abs(rawDispersion - node.dispersion.initial) < 1e-6
+        ? activeDefaults.dispersion
+        : rawDispersion, 0, 1);
+    const frost = clamp(swapped && Math.abs(rawFrost - node.frost.initial) < 1e-6 ? activeDefaults.frost : rawFrost, 0, 1);
+    const refractionStrength = clamp(swapped ? activeDefaults.refractionStrength : node.refractionStrength, 0, 2);
+    const saturation = clamp(swapped ? activeDefaults.saturation : node.saturation, 0.2, 2.5);
+    const tintStrength = clamp(swapped ? activeDefaults.tintStrength : node.tintStrength, 0, 1);
+    const activeTint = swapped ? activeDefaults.tint : node.tint;
+    const activeLayout = node.getActiveLayout(time, useLive);
+    const specimenMode = activeLayout === 'specimen' || activeLayout === 'none' ? 1 : 0;
     const opacity = clamp(params.opacity ?? evalNum(node.opacity), 0, 1);
     const emissiveGain = Math.max(0.1, params.emissiveGain ?? 1 + Math.max(0, evalNum(node.emissive)) + Math.max(0, evalNum(node.bloomBoost)) * 0.85);
-    const matIdx = LIQUID_GLASS_MATERIAL_INDEX[node.material] ?? 0;
-    const [tr, tg, tb] = parseHexRgb01(node.tint);
+    const [tr, tg, tb] = parseHexRgb01(activeTint);
     const [ar, ag, ab] = parseHexRgb01(node.accent);
     const out = new Float32Array(LIQUID_GLASS_UNIFORM_FLOATS);
     out.set(invVP, 0);
@@ -799,6 +1429,11 @@ export function packLiquidGlassUniforms(params) {
     out[69] = srgbChannelToLinear(ag);
     out[70] = srgbChannelToLinear(ab);
     out[71] = Math.max(0.1, Number.isFinite(params.viewportAspect ?? 16 / 9) ? (params.viewportAspect ?? 16 / 9) : 16 / 9);
+    // optics2
+    out[72] = saturation;
+    out[73] = tintStrength;
+    out[74] = specimenMode;
+    out[75] = 0;
     return out;
 }
 //# sourceMappingURL=liquidGlass3d.js.map

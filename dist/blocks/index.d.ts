@@ -6,4 +6,6 @@ export * from './specScrollWall.js';
 export * from './commandPalette3d.js';
 export * from './metricCounter.js';
 export * from './liquidGlass3d.js';
+export * from './ditherWaveCard.js';
+export * from './lightRibbon3d.js';
 //# sourceMappingURL=index.d.ts.map

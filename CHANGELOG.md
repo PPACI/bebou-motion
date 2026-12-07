@@ -5,6 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), using s
 
 ## [Unreleased]
 
+### Added
+- **10 Curated Raymarched 3D Glass & Metal Materials (`LiquidGlass3D` in `src/blocks/liquidGlass3d.ts`, `src/gpuStage3d.ts`)**:
+  - Expanded `LiquidGlass3D` with 10 studio-calibrated raymarched WebGPU material presets (`clear`, `frosted`, `liquid`, `satin`, `smoked`, `amber`, `pearl`, `obsidian`, `chrome`, `aluminium`) exported via `LIQUID_GLASS_MATERIAL_PRESETS` alongside the 4 backwards-compatible legacy presets (`liquidGlass`, `frostedCrystal`, `obsidianGlass`, `titaniumGlass`).
+  - Upgraded `LIQUID_GLASS_3D_WGSL` (`304` B uniforms with `optics2`) to a 16-tap IGN-jittered Vogel frost blur, highlight-safe linear-space backdrop `saturation`, `tintStrength`, warm honey-amber Beer-Lambert transmission, diagonal `145°` opalescent `pearl`, steep `165°` glossy `obsidian`, 100% opaque view-dependent 5-band cylindrical horizon `chrome`, and anisotropic vertical hairline brushed `aluminium`.
+  - Added clean `'specimen'` (bottom-edge monospace label + index) and `'none'` face layouts, double-sided un-mirrored front/back label projection for seamless `180°` half-turn `flipTo({ material, layout, indexLabel, theme })` swaps, reactive `materialIndex: Prop<number>`, Canvas 2D fallback parity, and `examples/showcase-glass-materials.ts` (`19.355s` / `124 BPM`, 1080p60 rendered at `86.9 fps` WebGPU).
+- **WebGPU `DitherWaveCard` & `LightRibbon3D` Motion Blocks (`src/blocks/ditherWaveCard.ts`, `src/blocks/lightRibbon3d.ts`, `src/gpuStage3d.ts`)**:
+  - `DitherWaveCard`: 3D-transformable dual-face HiDPI HTML/CSS card (`beforeHtml`/`afterHtml`, async `prepare()` pre-rasterization with bounded LRU caches) running `DITHER_WAVE_CARD_WGSL` directly in `GpuStage3D` with exact SDF rounded-rect clipping, modulo-2 ping-pong sweep (`0 -> 1` and `1 -> 2`), arched directional/radial wave fronts, spatial ripple + RGB chromatic fringe separation, 4×4 Bayer circular iridescent Linear HDR dot-matrix halftones, border-hugging trailing rim sparkle, `wave()`/`waveTo()` helpers, and Canvas 2D fallback.
+  - `LightRibbon3D`: 100% analytical, IGN-dithered (`±0.5/255`) banding-free `LIGHT_RIBBON_3D_WGSL` volumetric backdrop (`silk`, `flare`, `aurora`) with reactive `phase`, `intensity`, `twist`, and `spread` props, continuous `speed` auto-drift, and Canvas 2D gradient fallback.
+
 ### Fixed
 - **CLI & WebGPU Media Polish (`src/nodes/videoPlate.ts`, `src/nodes/audioOrb3d.ts`, `src/stageExporter.ts`, `src/blocks/edgeGlowFrame.ts`, `cli/bebou-motion.mjs`)**:
   - `VideoPlate.prepare(t)` now waits for initial `loadeddata`/`canplay` readiness before seeking and confirms `readyState >= 2` after seek, paired with HTTP `Range` (`206 Partial Content`) serving in `cli/bebou-motion.mjs` `/assets/` for zero-black-frame deterministic `.mp4` embedding.

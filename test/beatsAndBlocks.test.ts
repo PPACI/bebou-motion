@@ -10,6 +10,8 @@ import {
   kineticSequence,
   LetterPortal,
   LIQUID_GLASS_3D_WGSL,
+  LIQUID_GLASS_MATERIAL_INDEX,
+  LIQUID_GLASS_MATERIAL_PRESETS,
   LIQUID_GLASS_UNIFORM_BYTES,
   LiquidGlass3D,
   mat4FromTRS,
@@ -641,7 +643,7 @@ describe('mat4Invert & LiquidGlass3D', () => {
     });
 
     expect(packed.byteLength).toBe(LIQUID_GLASS_UNIFORM_BYTES);
-    expect(LIQUID_GLASS_UNIFORM_BYTES).toBe(288);
+    expect(LIQUID_GLASS_UNIFORM_BYTES).toBe(304);
     for (let i = 0; i < packed.length; i++) {
       expect(Number.isFinite(packed[i])).toBe(true);
     }
@@ -650,11 +652,17 @@ describe('mat4Invert & LiquidGlass3D', () => {
     expect(packed[54]).toBeCloseTo(52, 3); // halfD at t=0.3 (depth=104)
     expect(packed[57]).toBeCloseTo(slab.ior.at(0.3), 4);
     expect(packed[63]).toBe(0); // liquidGlass materialIndex
+    expect(packed[72]).toBeCloseTo(1.0, 4); // saturation
+    expect(packed[73]).toBeCloseTo(0.22, 4); // tintStrength
+    expect(packed[74]).toBe(0); // specimenMode off for default die layout
 
     // WGSL shader presence & strict uniformity / no bare textureSample
     expect(LIQUID_GLASS_3D_WGSL).toContain('fn vs_glass');
     expect(LIQUID_GLASS_3D_WGSL).toContain('fn fs_glass');
     expect(LIQUID_GLASS_3D_WGSL).toContain('fn sdLiquidSlab');
+    expect(LIQUID_GLASS_3D_WGSL).toContain('optics2: vec4<f32>');
+    expect(LIQUID_GLASS_3D_WGSL).toContain('fn chromeHorizonEnv');
+    expect(LIQUID_GLASS_3D_WGSL).toContain('fn applySaturation');
     expect(LIQUID_GLASS_3D_WGSL).toContain('textureSampleLevel');
     expect(LIQUID_GLASS_3D_WGSL).not.toMatch(/\btextureSample\s*\(/);
 
@@ -666,5 +674,182 @@ describe('mat4Invert & LiquidGlass3D', () => {
     expect(ctx.fillRect).not.toHaveBeenCalled();
     expect(ctx.stroke).toHaveBeenCalled();
     expect(ctx.fillText).toHaveBeenCalled();
+  });
+
+  it('exposes 10 curated glass & metal presets with accurate defaults, optics2 uniforms, specimen/none layouts, and flipTo material swaps', () => {
+    expect(LIQUID_GLASS_MATERIAL_PRESETS).toHaveLength(10);
+    expect(LIQUID_GLASS_MATERIAL_PRESETS.map((p) => p.id)).toEqual([
+      'clear',
+      'frosted',
+      'liquid',
+      'satin',
+      'smoked',
+      'amber',
+      'pearl',
+      'obsidian',
+      'chrome',
+      'aluminium',
+    ]);
+    expect(LIQUID_GLASS_MATERIAL_PRESETS.map((p) => p.indexLabel)).toEqual([
+      '01',
+      '02',
+      '03',
+      '04',
+      '05',
+      '06',
+      '07',
+      '08',
+      '09',
+      '10',
+    ]);
+    expect(LIQUID_GLASS_MATERIAL_PRESETS.filter((p) => p.category === 'glass')).toHaveLength(8);
+    expect(LIQUID_GLASS_MATERIAL_PRESETS.filter((p) => p.category === 'metal')).toHaveLength(2);
+
+    const stage = new Stage({ width: 1920, height: 1080, fps: 60 });
+    const VP = stage.camera.getViewProjectionMatrix(16 / 9, 0);
+    const invVP = mat4Invert(VP);
+
+    for (const preset of LIQUID_GLASS_MATERIAL_PRESETS) {
+      expect(LIQUID_GLASS_MATERIAL_INDEX[preset.id]).toBe(preset.index);
+      expect(preset.specSummary.length).toBeGreaterThan(4);
+      expect(preset.cssSnippet.length).toBeGreaterThan(8);
+
+      const slab = new LiquidGlass3D({
+        material: preset.id,
+        layout: 'specimen',
+        title: preset.name,
+        indexLabel: preset.indexLabel,
+      });
+      expect(slab.frost.initial).toBeCloseTo(preset.frost, 4);
+      expect(slab.tint).toBe(preset.tint);
+      expect(slab.tintStrength).toBeCloseTo(preset.tintStrength, 4);
+      expect(slab.saturation).toBeCloseTo(preset.saturation, 4);
+      expect(slab.ior.initial).toBeCloseTo(preset.ior, 4);
+      expect(slab.dispersion.initial).toBeCloseTo(preset.dispersion, 4);
+      expect(slab.refractionStrength).toBeCloseTo(preset.refractionStrength, 4);
+      expect(slab.theme).toBe(preset.theme);
+      expect(slab.materialIndex.initial).toBe(preset.index);
+      expect(slab.getProps()).toContain(slab.materialIndex);
+
+      const model = slab.getWorldMatrix(0);
+      const packed = packLiquidGlassUniforms({
+        node: slab,
+        invVP,
+        invModel: mat4Invert(model),
+        model,
+        cameraPos: stage.camera.position.at(0),
+        time: 0,
+      });
+      expect(packed.byteLength).toBe(304);
+      expect(packed[57]).toBeCloseTo(preset.ior, 4);
+      expect(packed[58]).toBeCloseTo(preset.dispersion, 4);
+      expect(packed[59]).toBeCloseTo(preset.frost, 4);
+      expect(packed[60]).toBeCloseTo(preset.refractionStrength, 4);
+      expect(packed[63]).toBe(preset.index);
+      expect(packed[72]).toBeCloseTo(preset.saturation, 4);
+      expect(packed[73]).toBeCloseTo(preset.tintStrength, 4);
+      expect(packed[74]).toBe(1); // specimenMode active
+
+      // Specimen layout: clean monospace bottom-left + bottom-right labels, zero frame/emblem strokes
+      const ctx = createMockCtx();
+      slab.renderSurface(ctx, 360, 420, 0);
+      expect(ctx.clearRect).toHaveBeenCalledWith(0, 0, 360, 420);
+      expect(ctx.stroke).not.toHaveBeenCalled();
+      expect(ctx.fill).not.toHaveBeenCalled();
+      expect(ctx.fillText).toHaveBeenCalledTimes(2);
+      expect(ctx.fillStyle).toBe(
+        preset.theme === 'light' ? 'rgba(255, 255, 255, 0.88)' : 'rgba(26, 26, 25, 0.84)'
+      );
+    }
+
+    // Custom saturation & tintStrength overrides + layout: 'none'
+    const pureSlab = new LiquidGlass3D({
+      material: 'liquid',
+      layout: 'none',
+      saturation: 2.1,
+      tintStrength: 0.12,
+      title: 'Hidden',
+    });
+    const pureCtx = createMockCtx();
+    pureSlab.renderSurface(pureCtx, 400, 400, 0);
+    expect(pureCtx.clearRect).toHaveBeenCalledWith(0, 0, 400, 400);
+    expect(pureCtx.fillText).not.toHaveBeenCalled();
+    expect(pureCtx.stroke).not.toHaveBeenCalled();
+    expect(pureCtx.fill).not.toHaveBeenCalled();
+
+    const purePacked = packLiquidGlassUniforms({
+      node: pureSlab,
+      invVP,
+      invModel: mat4Identity(),
+      model: mat4Identity(),
+      cameraPos: [0, 0, 1000],
+      time: 0,
+    });
+    expect(purePacked[72]).toBeCloseTo(2.1, 4);
+    expect(purePacked[73]).toBeCloseTo(0.12, 4);
+    expect(purePacked[74]).toBe(1);
+
+    // flipTo({ material }) swaps materialIndex, optics, tint, theme, and specimen face cleanly at midpoint
+    const morphSlab = new LiquidGlass3D({
+      material: 'clear',
+      layout: 'specimen',
+      title: 'Clear',
+      indexLabel: '01',
+    });
+    stage.add(morphSlab);
+    stage.act(({ chain }) => {
+      chain(
+        morphSlab.flipTo(
+          { material: 'obsidian', title: 'Obsidian', indexLabel: '08' },
+          { duration: 1.0 }
+        ),
+        morphSlab.flipTo(
+          { material: 'chrome', title: 'Chrome', indexLabel: '09' },
+          { duration: 1.0 }
+        )
+      );
+    });
+
+    // Before first midpoint (t = 0.2): still 'clear'
+    expect(morphSlab.materialIndex.at(0.2)).toBe(LIQUID_GLASS_MATERIAL_INDEX.clear);
+    expect(morphSlab.getActiveMaterial(0.2)).toBe('clear');
+    expect(morphSlab.getActiveTheme(0.2)).toBe('dark');
+
+    // After first midpoint (t = 0.5): swapped to 'obsidian'
+    expect(morphSlab.materialIndex.at(0.5)).toBe(LIQUID_GLASS_MATERIAL_INDEX.obsidian);
+    expect(morphSlab.getActiveMaterial(0.5)).toBe('obsidian');
+    expect(morphSlab.getActiveTheme(0.5)).toBe('light');
+    expect(morphSlab.getDirtyHash(0.2)).not.toBe(morphSlab.getDirtyHash(0.5));
+
+    const obsPacked = packLiquidGlassUniforms({
+      node: morphSlab,
+      invVP,
+      invModel: mat4Identity(),
+      model: mat4Identity(),
+      cameraPos: [0, 0, 1000],
+      time: 0.5,
+    });
+    expect(obsPacked[63]).toBe(LIQUID_GLASS_MATERIAL_INDEX.obsidian);
+    expect(obsPacked[59]).toBeCloseTo(0.46, 4); // obsidian frost
+    expect(obsPacked[72]).toBeCloseTo(1.05, 4); // obsidian saturation
+    expect(obsPacked[73]).toBeCloseTo(0.68, 4); // obsidian tintStrength
+    expect(obsPacked[64]).toBeLessThan(0.01); // dark #0A0A0A linear R
+
+    // After second midpoint (t = 1.5): swapped to opaque 'chrome'
+    expect(morphSlab.materialIndex.at(1.5)).toBe(LIQUID_GLASS_MATERIAL_INDEX.chrome);
+    expect(morphSlab.getActiveMaterial(1.5)).toBe('chrome');
+    expect(morphSlab.getActiveTheme(1.5)).toBe('dark');
+    const chromePacked = packLiquidGlassUniforms({
+      node: morphSlab,
+      invVP,
+      invModel: mat4Identity(),
+      model: mat4Identity(),
+      cameraPos: [0, 0, 1000],
+      time: 1.5,
+    });
+    expect(chromePacked[63]).toBe(LIQUID_GLASS_MATERIAL_INDEX.chrome);
+    expect(chromePacked[59]).toBeCloseTo(0.0, 4); // chrome frost
+    expect(chromePacked[60]).toBeCloseTo(0.0, 4); // chrome refractionStrength
+    expect(chromePacked[73]).toBeCloseTo(1.0, 4); // chrome tintStrength
   });
 });

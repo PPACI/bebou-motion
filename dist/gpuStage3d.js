@@ -11,7 +11,9 @@
  *  - Linear `rgba16float` HDR stage with midtone-preserving AgX / ACES tone-mapping + IGN dither
  *  - Automatic Canvas 2D fallback when WebGPU is unavailable.
  */
-import { LIQUID_GLASS_3D_WGSL, LIQUID_GLASS_UNIFORM_BYTES, LiquidGlass3D, packLiquidGlassUniforms, } from './blocks/liquidGlass3d.js';
+import { DITHER_WAVE_CARD_WGSL, DITHER_WAVE_UNIFORM_BYTES, DitherWaveCard, packDitherWaveUniforms, } from './blocks/ditherWaveCard.js';
+import { LIGHT_RIBBON_3D_WGSL, LIGHT_RIBBON_UNIFORM_BYTES, LightRibbon3D, packLightRibbonUniforms, } from './blocks/lightRibbon3d.js';
+import { getLiquidGlassMaterialDefaults, LIQUID_GLASS_3D_WGSL, LIQUID_GLASS_UNIFORM_BYTES, LiquidGlass3D, packLiquidGlassUniforms, } from './blocks/liquidGlass3d.js';
 import { traceRoundedRect } from './blocks/utils.js';
 import { ASCII_POST_WGSL, AsciiLook, DITHER_POST_WGSL, DitherLook, HALFTONE_POST_WGSL, HalftoneLook, PIXEL_POST_WGSL, PixelLook, SPATIAL_GLASS_POST_WGSL, SpatialGlassLook, evalLookProp, packAsciiUniforms, packDitherUniforms, packHalftoneUniforms, packPixelUniforms, packSpatialGlassUniforms, } from './looks/index.js';
 import { clamp } from './math.js';
@@ -395,6 +397,10 @@ export class GpuStage3D {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     liquidGlassPipeline = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ditherWavePipeline = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    lightRibbonPipeline = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     convertPipeline = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     downPipeline = null;
@@ -412,6 +418,8 @@ export class GpuStage3D {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     lookBindGroups = {};
     gpuCache = new Map();
+    ditherWaveCache = new Map();
+    lightRibbonCache = new Map();
     scratchCanvas = null;
     scratchCtx = null;
     // Canvas 2D fallback
@@ -567,6 +575,44 @@ export class GpuStage3D {
             },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
         });
+        const ditherWaveMod = dev.createShaderModule({ code: DITHER_WAVE_CARD_WGSL });
+        this.ditherWavePipeline = dev.createRenderPipeline({
+            layout: 'auto',
+            vertex: { module: ditherWaveMod, entryPoint: 'vs_dither_wave' },
+            fragment: {
+                module: ditherWaveMod,
+                entryPoint: 'fs_dither_wave',
+                targets: [
+                    {
+                        format: this.stageFormat,
+                        blend: {
+                            color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+                            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+                        },
+                    },
+                ],
+            },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+        });
+        const ribbonMod = dev.createShaderModule({ code: LIGHT_RIBBON_3D_WGSL });
+        this.lightRibbonPipeline = dev.createRenderPipeline({
+            layout: 'auto',
+            vertex: { module: ribbonMod, entryPoint: 'vs_light_ribbon' },
+            fragment: {
+                module: ribbonMod,
+                entryPoint: 'fs_light_ribbon',
+                targets: [
+                    {
+                        format: this.stageFormat,
+                        blend: {
+                            color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+                            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+                        },
+                    },
+                ],
+            },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+        });
         const toneMod = dev.createShaderModule({ code: TONEMAP_WGSL });
         this.tonePipeline = dev.createRenderPipeline({
             layout: 'auto',
@@ -697,7 +743,10 @@ export class GpuStage3D {
             const op = parentOpacity * (useLive ? node.opacity.value : node.opacity.at(t));
             if (op <= 1e-4)
                 return;
-            const isRenderable = Boolean(node.renderSurface || node.getTextureSource);
+            const isRenderable = Boolean(node.renderSurface ||
+                node.getTextureSource ||
+                node instanceof DitherWaveCard ||
+                node instanceof LightRibbon3D);
             if (isRenderable) {
                 const w = useLive ? node.width.value : node.width.at(t);
                 const h = useLive ? node.height.value : node.height.at(t);
@@ -802,6 +851,14 @@ export class GpuStage3D {
         // 1. Upload/update dirty textures and build linear mipmap pyramids
         const mipJobs = [];
         for (const item of items) {
+            if (item.node instanceof LightRibbon3D) {
+                this.ensureLightRibbonCache(item.node);
+                continue;
+            }
+            if (item.node instanceof DitherWaveCard) {
+                this.ensureDitherWaveGpuTextures(item.node, t);
+                continue;
+            }
             const entry = this.ensureNodeGpuTexture(item, t);
             if (entry.needsMip) {
                 mipJobs.push(entry.cache);
@@ -837,6 +894,54 @@ export class GpuStage3D {
         let invVP = null;
         let camPos = null;
         for (const item of stageItems) {
+            if (item.node instanceof LightRibbon3D && this.lightRibbonPipeline) {
+                const rCache = this.lightRibbonCache.get(item.node.id);
+                if (!rCache)
+                    continue;
+                const currMVP = mat4Multiply(VP, item.worldMatrix);
+                const emissiveGain = 1 + item.emissive + item.bloomBoost * 0.85;
+                const rData = packLightRibbonUniforms({
+                    node: item.node,
+                    currMVP,
+                    time: t,
+                    width: item.width,
+                    height: item.height,
+                    opacity: item.worldOpacity,
+                    emissiveGain,
+                    frameIndex,
+                    useLive,
+                });
+                dev.queue.writeBuffer(rCache.uniformBuf, 0, rData);
+                stagePass.setPipeline(this.lightRibbonPipeline);
+                stagePass.setBindGroup(0, rCache.bindGroup);
+                stagePass.draw(6);
+                quadPipelineBound = false;
+                continue;
+            }
+            if (item.node instanceof DitherWaveCard && this.ditherWavePipeline) {
+                const dwCache = this.ditherWaveCache.get(item.node.id);
+                if (!dwCache)
+                    continue;
+                const currMVP = mat4Multiply(VP, item.worldMatrix);
+                const emissiveGain = 1 + item.emissive + item.bloomBoost * 0.85;
+                const dwData = packDitherWaveUniforms({
+                    node: item.node,
+                    currMVP,
+                    time: t,
+                    width: item.width,
+                    height: item.height,
+                    opacity: item.worldOpacity,
+                    emissiveGain,
+                    frameIndex,
+                    useLive,
+                });
+                dev.queue.writeBuffer(dwCache.uniformBuf, 0, dwData);
+                stagePass.setPipeline(this.ditherWavePipeline);
+                stagePass.setBindGroup(0, dwCache.bindGroup);
+                stagePass.draw(6);
+                quadPipelineBound = false;
+                continue;
+            }
             const cache = this.gpuCache.get(item.node.id);
             if (!cache)
                 continue;
@@ -1115,6 +1220,123 @@ export class GpuStage3D {
         dev.queue.copyExternalImageToTexture({ source: src }, { texture: cache.rgbaTex }, [texW, texH]);
         return { cache, needsMip: true };
     }
+    getAssetDimensions(src) {
+        if (!src)
+            return [2, 2];
+        const rawW = 'videoWidth' in src ? src.videoWidth : 'naturalWidth' in src ? src.naturalWidth : src.width;
+        const rawH = 'videoHeight' in src
+            ? src.videoHeight
+            : 'naturalHeight' in src
+                ? src.naturalHeight
+                : src.height;
+        if (rawW <= 0 || rawH <= 0)
+            return [2, 2];
+        return [clamp(Math.round(rawW), 2, this.maxTextureDim), clamp(Math.round(rawH), 2, this.maxTextureDim)];
+    }
+    ensureLightRibbonCache(node) {
+        const existing = this.lightRibbonCache.get(node.id);
+        if (existing)
+            return existing;
+        const dev = this.device;
+        const uniformBuf = dev.createBuffer({
+            size: LIGHT_RIBBON_UNIFORM_BYTES,
+            usage: BUF_UNIFORM | BUF_COPY_DST,
+        });
+        const bindGroup = dev.createBindGroup({
+            layout: this.lightRibbonPipeline.getBindGroupLayout(0),
+            entries: [{ binding: 0, resource: { buffer: uniformBuf } }],
+        });
+        const entry = { uniformBuf, bindGroup };
+        this.lightRibbonCache.set(node.id, entry);
+        return entry;
+    }
+    ensureDitherWaveGpuTextures(node, t) {
+        const dev = this.device;
+        const beforeSrc = node.getBeforeTextureSource(t);
+        const afterSrc = node.getAfterTextureSource(t);
+        const beforeHash = node.getBeforeDirtyHash(t);
+        const afterHash = node.getAfterDirtyHash(t);
+        const [bw, bh] = this.getAssetDimensions(beforeSrc);
+        const [aw, ah] = this.getAssetDimensions(afterSrc);
+        let cache = this.ditherWaveCache.get(node.id);
+        let recreateBindGroup = false;
+        if (!cache) {
+            const beforeTex = dev.createTexture({
+                size: [bw, bh, 1],
+                format: 'rgba8unorm',
+                usage: TEX_TEXTURE_BINDING | TEX_COPY_DST | TEX_RENDER_ATTACHMENT,
+            });
+            const afterTex = dev.createTexture({
+                size: [aw, ah, 1],
+                format: 'rgba8unorm',
+                usage: TEX_TEXTURE_BINDING | TEX_COPY_DST | TEX_RENDER_ATTACHMENT,
+            });
+            const uniformBuf = dev.createBuffer({
+                size: DITHER_WAVE_UNIFORM_BYTES,
+                usage: BUF_UNIFORM | BUF_COPY_DST,
+            });
+            cache = {
+                beforeHash: null,
+                afterHash: null,
+                beforeW: bw,
+                beforeH: bh,
+                afterW: aw,
+                afterH: ah,
+                beforeTex,
+                afterTex,
+                uniformBuf,
+                bindGroup: null,
+            };
+            this.ditherWaveCache.set(node.id, cache);
+            recreateBindGroup = true;
+        }
+        else {
+            if (cache.beforeW !== bw || cache.beforeH !== bh) {
+                cache.beforeTex?.destroy?.();
+                cache.beforeTex = dev.createTexture({
+                    size: [bw, bh, 1],
+                    format: 'rgba8unorm',
+                    usage: TEX_TEXTURE_BINDING | TEX_COPY_DST | TEX_RENDER_ATTACHMENT,
+                });
+                cache.beforeW = bw;
+                cache.beforeH = bh;
+                cache.beforeHash = null;
+                recreateBindGroup = true;
+            }
+            if (cache.afterW !== aw || cache.afterH !== ah) {
+                cache.afterTex?.destroy?.();
+                cache.afterTex = dev.createTexture({
+                    size: [aw, ah, 1],
+                    format: 'rgba8unorm',
+                    usage: TEX_TEXTURE_BINDING | TEX_COPY_DST | TEX_RENDER_ATTACHMENT,
+                });
+                cache.afterW = aw;
+                cache.afterH = ah;
+                cache.afterHash = null;
+                recreateBindGroup = true;
+            }
+        }
+        if (recreateBindGroup || !cache.bindGroup) {
+            cache.bindGroup = dev.createBindGroup({
+                layout: this.ditherWavePipeline.getBindGroupLayout(0),
+                entries: [
+                    { binding: 0, resource: this.sampler },
+                    { binding: 1, resource: cache.beforeTex.createView() },
+                    { binding: 2, resource: cache.afterTex.createView() },
+                    { binding: 3, resource: { buffer: cache.uniformBuf } },
+                ],
+            });
+        }
+        if (beforeSrc && cache.beforeHash !== beforeHash) {
+            dev.queue.copyExternalImageToTexture({ source: beforeSrc }, { texture: cache.beforeTex }, [bw, bh]);
+            cache.beforeHash = beforeHash;
+        }
+        if (afterSrc && cache.afterHash !== afterHash) {
+            dev.queue.copyExternalImageToTexture({ source: afterSrc }, { texture: cache.afterTex }, [aw, ah]);
+            cache.afterHash = afterHash;
+        }
+        return cache;
+    }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     encodeMipChain(encoder, cache) {
         const dev = this.device;
@@ -1237,6 +1459,22 @@ export class GpuStage3D {
             const upPt = stage.camera.projectPoint([m[12] + m[4] * item.height * 0.5, m[13] + m[5] * item.height * 0.5, m[14] + m[6] * item.height * 0.5], cw, ch, evalT);
             const drawW = Math.max(2, Math.hypot(rightPt.x - center.x, rightPt.y - center.y) * 2);
             const drawH = Math.max(2, Math.hypot(upPt.x - center.x, upPt.y - center.y) * 2);
+            if (item.node instanceof LightRibbon3D) {
+                ctx.save();
+                ctx.globalAlpha = item.worldOpacity;
+                ctx.translate(center.x - drawW * 0.5, center.y - drawH * 0.5);
+                item.node.renderFallback2D(ctx, drawW, drawH, t, evalT === undefined);
+                ctx.restore();
+                continue;
+            }
+            if (item.node instanceof DitherWaveCard) {
+                ctx.save();
+                ctx.globalAlpha = item.worldOpacity;
+                ctx.translate(center.x - drawW * 0.5, center.y - drawH * 0.5);
+                item.node.renderFallback2D(ctx, drawW, drawH, t, evalT === undefined);
+                ctx.restore();
+                continue;
+            }
             const hash = item.node.getDirtyHash ? item.node.getDirtyHash(t) : null;
             const directSrc = item.node.getTextureSource ? item.node.getTextureSource(t) : null;
             let drawSource = directSrc;
@@ -1284,30 +1522,81 @@ export class GpuStage3D {
                 const top = center.y - drawH * 0.5;
                 const scaleRatio = drawW / Math.max(1, item.width);
                 const cr = clamp(item.node.cornerRadius * scaleRatio, 4, Math.min(drawW, drawH) * 0.5);
-                const [tr, tg, tb] = parseHexRgb01(item.node.tint);
+                const activeMat = item.node.getActiveMaterial(t, evalT === undefined);
+                const swapped = activeMat !== item.node.material;
+                const activeTint = swapped ? getLiquidGlassMaterialDefaults(activeMat).tint : item.node.tint;
+                const [tr, tg, tb] = parseHexRgb01(activeTint);
                 const r255 = Math.round(tr * 255);
                 const g255 = Math.round(tg * 255);
                 const b255 = Math.round(tb * 255);
-                const baseAlpha = item.node.material === 'obsidianGlass'
-                    ? 0.72
-                    : item.node.material === 'titaniumGlass'
-                        ? 0.82
-                        : item.node.material === 'frostedCrystal'
-                            ? 0.34
-                            : 0.22;
                 ctx.save();
                 ctx.globalAlpha = item.worldOpacity;
                 traceRoundedRect(ctx, left, top, drawW, drawH, cr);
-                const grad = ctx.createLinearGradient(left, top, left + drawW, top + drawH);
-                grad.addColorStop(0, `rgba(${r255}, ${g255}, ${b255}, ${(baseAlpha + 0.14).toFixed(3)})`);
-                grad.addColorStop(0.5, `rgba(${r255}, ${g255}, ${b255}, ${baseAlpha.toFixed(3)})`);
-                grad.addColorStop(1, `rgba(${r255}, ${g255}, ${b255}, ${(baseAlpha + 0.08).toFixed(3)})`);
-                ctx.fillStyle = grad;
-                ctx.fill();
-                ctx.strokeStyle =
-                    item.node.material === 'titaniumGlass'
-                        ? 'rgba(255, 255, 255, 0.72)'
-                        : 'rgba(255, 255, 255, 0.42)';
+                if (activeMat === 'chrome') {
+                    const grad = ctx.createLinearGradient(left, top, left, top + drawH);
+                    grad.addColorStop(0, '#F7F7F5');
+                    grad.addColorStop(0.36, '#9C9B97');
+                    grad.addColorStop(0.5, '#E0E0EA');
+                    grad.addColorStop(0.64, '#55544F');
+                    grad.addColorStop(1, '#B4B3CF');
+                    ctx.fillStyle = grad;
+                    ctx.fill();
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+                }
+                else if (activeMat === 'aluminium') {
+                    const grad = ctx.createLinearGradient(left, top, left, top + drawH);
+                    grad.addColorStop(0, '#D9D8D6');
+                    grad.addColorStop(0.52, '#B7B6B2');
+                    grad.addColorStop(1, '#CFCBC4');
+                    ctx.fillStyle = grad;
+                    ctx.fill();
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.62)';
+                }
+                else if (activeMat === 'pearl') {
+                    const grad = ctx.createLinearGradient(left, top, left + drawW, top + drawH);
+                    grad.addColorStop(0, 'rgba(255, 255, 255, 0.62)');
+                    grad.addColorStop(0.5, 'rgba(236, 235, 244, 0.54)');
+                    grad.addColorStop(1, 'rgba(224, 242, 254, 0.50)');
+                    ctx.fillStyle = grad;
+                    ctx.fill();
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+                }
+                else if (activeMat === 'obsidian') {
+                    const grad = ctx.createLinearGradient(left, top, left + drawW * 0.25, top + drawH);
+                    grad.addColorStop(0, 'rgba(56, 56, 60, 0.76)');
+                    grad.addColorStop(0.42, 'rgba(10, 10, 10, 0.74)');
+                    grad.addColorStop(1, 'rgba(10, 10, 10, 0.70)');
+                    ctx.fillStyle = grad;
+                    ctx.fill();
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.48)';
+                }
+                else {
+                    const alphaMap = {
+                        clear: 0.08,
+                        frosted: 0.42,
+                        liquid: 0.14,
+                        satin: 0.64,
+                        smoked: 0.54,
+                        amber: 0.28,
+                        obsidianGlass: 0.72,
+                        titaniumGlass: 0.82,
+                        frostedCrystal: 0.34,
+                        liquidGlass: 0.22,
+                    };
+                    const baseAlpha = alphaMap[activeMat] ?? 0.22;
+                    const grad = ctx.createLinearGradient(left, top, left + drawW, top + drawH);
+                    grad.addColorStop(0, `rgba(${r255}, ${g255}, ${b255}, ${clamp(baseAlpha + 0.12, 0, 1).toFixed(3)})`);
+                    grad.addColorStop(0.5, `rgba(${r255}, ${g255}, ${b255}, ${baseAlpha.toFixed(3)})`);
+                    grad.addColorStop(1, `rgba(${r255}, ${g255}, ${b255}, ${clamp(baseAlpha + 0.06, 0, 1).toFixed(3)})`);
+                    ctx.fillStyle = grad;
+                    ctx.fill();
+                    ctx.strokeStyle =
+                        activeMat === 'titaniumGlass' || activeMat === 'liquid'
+                            ? 'rgba(255, 255, 255, 0.72)'
+                            : activeMat === 'clear' || activeMat === 'satin' || activeMat === 'frosted'
+                                ? 'rgba(26, 26, 25, 0.14)'
+                                : 'rgba(255, 255, 255, 0.42)';
+                }
                 ctx.lineWidth = Math.max(1.5, 2.2 * scaleRatio);
                 ctx.stroke();
                 ctx.restore();
@@ -1342,6 +1631,16 @@ export class GpuStage3D {
             c.glassUniformBuf?.destroy?.();
         }
         this.gpuCache.clear();
+        for (const dw of this.ditherWaveCache.values()) {
+            dw.beforeTex?.destroy?.();
+            dw.afterTex?.destroy?.();
+            dw.uniformBuf?.destroy?.();
+        }
+        this.ditherWaveCache.clear();
+        for (const lr of this.lightRibbonCache.values()) {
+            lr.uniformBuf?.destroy?.();
+        }
+        this.lightRibbonCache.clear();
         this.cache2d.clear();
     }
 }
