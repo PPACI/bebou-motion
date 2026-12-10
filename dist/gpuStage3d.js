@@ -974,6 +974,7 @@ export class GpuStage3D {
                 const glassData = packLiquidGlassUniforms({
                     node: item.node,
                     invVP,
+                    VP,
                     invModel,
                     model: item.worldMatrix,
                     cameraPos: camPos,

@@ -6296,6 +6296,11 @@ function packLightRibbonUniforms(params) {
 }
 
 // dist/blocks/liquidGlass3d.js
+var LIQUID_GLASS_OPTICS_MODE_INDEX = {
+  fast: 0,
+  raytrace: 1,
+  pathtrace: 2
+};
 var LIQUID_GLASS_MATERIAL_INDEX = {
   liquidGlass: 0,
   frostedCrystal: 1,
@@ -6344,6 +6349,7 @@ var LIQUID_GLASS_MATERIAL_PRESETS = [
     ior: 1.46,
     dispersion: 0.14,
     refractionStrength: 0.65,
+    cushion: 0.52,
     theme: "dark"
   },
   {
@@ -6361,6 +6367,7 @@ var LIQUID_GLASS_MATERIAL_PRESETS = [
     ior: 1.48,
     dispersion: 0.12,
     refractionStrength: 0.55,
+    cushion: 0.34,
     theme: "dark"
   },
   {
@@ -6378,6 +6385,7 @@ var LIQUID_GLASS_MATERIAL_PRESETS = [
     ior: 1.58,
     dispersion: 0.42,
     refractionStrength: 1.25,
+    cushion: 0.78,
     theme: "dark"
   },
   {
@@ -6395,6 +6403,7 @@ var LIQUID_GLASS_MATERIAL_PRESETS = [
     ior: 1.45,
     dispersion: 0.06,
     refractionStrength: 0.4,
+    cushion: 0.34,
     theme: "dark"
   },
   {
@@ -6412,6 +6421,7 @@ var LIQUID_GLASS_MATERIAL_PRESETS = [
     ior: 1.5,
     dispersion: 0.12,
     refractionStrength: 0.6,
+    cushion: 0.34,
     theme: "light"
   },
   {
@@ -6429,6 +6439,7 @@ var LIQUID_GLASS_MATERIAL_PRESETS = [
     ior: 1.5,
     dispersion: 0.18,
     refractionStrength: 0.68,
+    cushion: 0.34,
     theme: "dark"
   },
   {
@@ -6446,6 +6457,7 @@ var LIQUID_GLASS_MATERIAL_PRESETS = [
     ior: 1.52,
     dispersion: 0.3,
     refractionStrength: 0.55,
+    cushion: 0.34,
     theme: "dark"
   },
   {
@@ -6463,6 +6475,7 @@ var LIQUID_GLASS_MATERIAL_PRESETS = [
     ior: 1.54,
     dispersion: 0.15,
     refractionStrength: 0.65,
+    cushion: 0.34,
     theme: "light"
   },
   {
@@ -6480,6 +6493,7 @@ var LIQUID_GLASS_MATERIAL_PRESETS = [
     ior: 1.8,
     dispersion: 0.05,
     refractionStrength: 0,
+    cushion: 0.25,
     theme: "dark"
   },
   {
@@ -6497,6 +6511,7 @@ var LIQUID_GLASS_MATERIAL_PRESETS = [
     ior: 1.6,
     dispersion: 0.02,
     refractionStrength: 0,
+    cushion: 0.25,
     theme: "dark"
   }
 ];
@@ -6510,6 +6525,7 @@ var LEGACY_MATERIAL_DEFAULTS = {
     ior: 1.52,
     dispersion: 0.45,
     refractionStrength: 1.15,
+    cushion: 0.25,
     theme: "light"
   },
   frostedCrystal: {
@@ -6520,6 +6536,7 @@ var LEGACY_MATERIAL_DEFAULTS = {
     ior: 1.52,
     dispersion: 0.45,
     refractionStrength: 1.15,
+    cushion: 0.25,
     theme: "light"
   },
   obsidianGlass: {
@@ -6530,6 +6547,7 @@ var LEGACY_MATERIAL_DEFAULTS = {
     ior: 1.52,
     dispersion: 0.45,
     refractionStrength: 1.15,
+    cushion: 0.25,
     theme: "light"
   },
   titaniumGlass: {
@@ -6540,6 +6558,7 @@ var LEGACY_MATERIAL_DEFAULTS = {
     ior: 1.52,
     dispersion: 0.45,
     refractionStrength: 1.15,
+    cushion: 0.25,
     theme: "dark"
   }
 };
@@ -6553,7 +6572,7 @@ function getLiquidGlassMaterialByIndex(index) {
   const clamped = Math.round(clamp(index, 0, MATERIAL_BY_INDEX.length - 1));
   return MATERIAL_BY_INDEX[clamped] ?? "liquidGlass";
 }
-var LIQUID_GLASS_UNIFORM_FLOATS = 76;
+var LIQUID_GLASS_UNIFORM_FLOATS = 96;
 var LIQUID_GLASS_UNIFORM_BYTES = LIQUID_GLASS_UNIFORM_FLOATS * 4;
 function defaultThemeForMaterial(material) {
   return getLiquidGlassMaterialDefaults(material).theme;
@@ -6581,8 +6600,11 @@ struct LiquidGlassUniforms {
   tintRgba: vec4<f32>,
   // (accentLinR, accentLinG, accentLinB, viewportAspect)
   accentRgba: vec4<f32>,
-  // (saturation, tintStrength, specimenMode, 0.0)
+  // (saturation, tintStrength, specimenMode, cushion)
   optics2: vec4<f32>,
+  // (opticsModeIdx, pathSamples, rayBounces, refractDistance)
+  optics3: vec4<f32>,
+  VP: mat4x4<f32>,
 };
 
 @group(0) @binding(0) var samp: sampler;
@@ -6607,6 +6629,10 @@ fn vs_glass(@builtin(vertex_index) vid: u32) -> VsOut {
   out.pos = vec4<f32>(p, 0.0, 1.0);
   out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
   return out;
+}
+
+fn safeNormalize(v: vec3<f32>) -> vec3<f32> {
+  return v / max(length(v), 1e-6);
 }
 
 fn ignGlass(px: vec2<f32>, frame: f32) -> f32 {
@@ -6653,9 +6679,20 @@ fn chromeHorizonEnv(h: f32) -> vec3<f32> {
   return mix(c3, c4, smoothstep(0.64, 1.0, h));
 }
 
+fn slabDomeHeight(halfW: f32, halfH: f32, halfD: f32, cushion: f32) -> f32 {
+  let c = clamp(cushion, 0.0, 1.0);
+  let baseDome = min(4.2, halfD * 0.14);
+  let maxDome = min(halfD * 0.48, min(halfW, halfH) * 0.11);
+  return select(
+    mix(baseDome, maxDome, clamp((c - 0.25) / 0.75, 0.0, 1.0)),
+    baseDome * (c / 0.25),
+    c < 0.25
+  );
+}
+
 /**
  * Exact C1-continuous 3D sculpted rounded hardware slab SDF with 3D Euclidean fillet
- * and subtle convex Liquid Glass cushion dome across front/back faces.
+ * and convex Liquid Glass cushion dome across front/back faces.
  */
 fn sdLiquidSlab(
   p: vec3<f32>,
@@ -6663,7 +6700,8 @@ fn sdLiquidSlab(
   halfH: f32,
   halfD: f32,
   cornerR: f32,
-  bevel: f32
+  bevel: f32,
+  cushion: f32
 ) -> f32 {
   let bev = clamp(bevel, 1.0, min(min(halfW, halfH) * 0.45, halfD * 0.92));
   let rInner = clamp(cornerR - bev, 1.0, max(1.0, min(halfW, halfH) - bev - 1.0));
@@ -6671,10 +6709,9 @@ fn sdLiquidSlab(
   let q2 = abs(p.xy) - innerXY;
   let d2 = length(max(q2, vec2<f32>(0.0))) + min(max(q2.x, q2.y), 0.0) - rInner;
 
-  // Subtle organic convex cushion (~4 world units) so reflections curve like sculpted glass
   let uNorm = p.xy / max(vec2<f32>(halfW, halfH), vec2<f32>(1.0));
   let rSq = clamp(dot(uNorm, uNorm), 0.0, 1.5);
-  let dome = (1.0 - smoothstep(0.0, 1.15, rSq)) * min(4.2, halfD * 0.14);
+  let dome = (1.0 - smoothstep(0.0, 1.15, rSq)) * slabDomeHeight(halfW, halfH, halfD, cushion);
 
   let dz = abs(p.z) - max(1.0, halfD - bev + dome);
   let w2 = vec2<f32>(d2, dz);
@@ -6687,7 +6724,8 @@ fn calcSlabNormal(
   halfH: f32,
   halfD: f32,
   cornerR: f32,
-  bevel: f32
+  bevel: f32,
+  cushion: f32
 ) -> vec3<f32> {
   let e = 0.6;
   let k0 = vec3<f32>( 1.0, -1.0, -1.0);
@@ -6695,10 +6733,10 @@ fn calcSlabNormal(
   let k2 = vec3<f32>(-1.0,  1.0, -1.0);
   let k3 = vec3<f32>( 1.0,  1.0,  1.0);
   let g =
-    k0 * sdLiquidSlab(p + k0 * e, halfW, halfH, halfD, cornerR, bevel) +
-    k1 * sdLiquidSlab(p + k1 * e, halfW, halfH, halfD, cornerR, bevel) +
-    k2 * sdLiquidSlab(p + k2 * e, halfW, halfH, halfD, cornerR, bevel) +
-    k3 * sdLiquidSlab(p + k3 * e, halfW, halfH, halfD, cornerR, bevel);
+    k0 * sdLiquidSlab(p + k0 * e, halfW, halfH, halfD, cornerR, bevel, cushion) +
+    k1 * sdLiquidSlab(p + k1 * e, halfW, halfH, halfD, cornerR, bevel, cushion) +
+    k2 * sdLiquidSlab(p + k2 * e, halfW, halfH, halfD, cornerR, bevel, cushion) +
+    k3 * sdLiquidSlab(p + k3 * e, halfW, halfH, halfD, cornerR, bevel, cushion);
   return g / max(length(g), 1e-6);
 }
 
@@ -6714,6 +6752,227 @@ fn studioEnvReflection(R: vec3<f32>, accent: vec3<f32>) -> vec3<f32> {
     + vec3<f32>(1.15, 1.12, 1.08) * topStrip * 0.72
     + vec3<f32>(0.78, 0.92, 1.14) * sideStrip * 0.52
     + mix(vec3<f32>(0.22, 0.24, 0.28), accent, 0.42) * floorBounce * 0.28;
+}
+
+/**
+ * Analytical architectural studio environment reflection for physical 3D glass grazing/TIR rays.
+ * Adapts smoothly to both light (#FAF9F6) and dark (#09090B) studio backdrops with crisp softbox glints.
+ */
+fn studioGlassEnv(R: vec3<f32>, ambientRef: vec3<f32>, accent: vec3<f32>) -> vec3<f32> {
+  let ambLuma = dot(ambientRef, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let lightStudio = smoothstep(0.18, 0.62, ambLuma);
+  let topSoftbox = smoothstep(0.36, 0.88, R.y) * (1.0 - smoothstep(0.42, 0.94, abs(R.x)));
+  let sideStrip = smoothstep(0.52, 0.92, abs(R.x)) * (1.0 - smoothstep(0.48, 0.92, abs(R.y)));
+  let horizonDark = (1.0 - smoothstep(0.0, 0.26, abs(R.y + 0.06))) * 0.38;
+  let yT = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
+  let darkBase = mix(vec3<f32>(0.045, 0.052, 0.072), vec3<f32>(0.22, 0.25, 0.31), yT);
+  let lightBase = mix(vec3<f32>(0.36, 0.37, 0.40), vec3<f32>(0.88, 0.89, 0.91), yT);
+  let baseGrad = mix(darkBase, lightBase, lightStudio) * (1.0 - horizonDark);
+  let ambMix = mix(baseGrad, ambientRef * (0.72 + 0.28 * yT), 0.34);
+  let softboxGain = mix(0.80, 0.46, lightStudio);
+  let rimGain = mix(0.50, 0.32, lightStudio);
+  let floorBounce = smoothstep(-0.85, -0.20, R.y) * (1.0 - smoothstep(0.0, 0.35, R.y));
+  return ambMix
+    + vec3<f32>(1.08, 1.06, 1.04) * topSoftbox * softboxGain
+    + vec3<f32>(0.88, 0.94, 1.04) * sideStrip * rimGain
+    + mix(vec3<f32>(0.16, 0.17, 0.20), accent, 0.22) * floorBounce * 0.14;
+}
+
+fn buildOrthonormalBasis(N: vec3<f32>) -> mat3x3<f32> {
+  let up = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(N.y) < 0.99);
+  let T = safeNormalize(cross(up, N));
+  let B = cross(N, T);
+  return mat3x3<f32>(T, B, N);
+}
+
+/** Importance-sampled Trowbridge-Reitz GGX microfacet normal in tangent space. */
+fn sampleGGXNormal(N: vec3<f32>, rough: f32, u1: f32, u2: f32) -> vec3<f32> {
+  let a = clamp(rough * rough, 0.0004, 0.45);
+  let a2 = a * a;
+  let phi = 6.2831853 * u1;
+  let cosTheta = sqrt(clamp((1.0 - u2) / max(1.0 + (a2 - 1.0) * u2, 1e-5), 0.0, 1.0));
+  let sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
+  let hLocal = vec3<f32>(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
+  let basis = buildOrthonormalBasis(N);
+  return safeNormalize(basis * hLocal);
+}
+
+struct SlabExit {
+  pExit: vec3<f32>,
+  nExit: vec3<f32>,
+  dist: f32,
+  hit: bool,
+};
+
+/**
+ * Marches inside the beveled 3D slab SDF (sdLiquidSlab <= 0) up to 24 steps
+ * with 3-step binary refinement to find the exact 3D back/side exit point & outward normal.
+ */
+fn traceInsideSlab(
+  pStart: vec3<f32>,
+  dir: vec3<f32>,
+  halfW: f32,
+  halfH: f32,
+  halfD: f32,
+  cornerR: f32,
+  bevel: f32,
+  cushion: f32
+) -> SlabExit {
+  let maxTravel = length(vec3<f32>(halfW, halfH, halfD)) * 2.5 + 40.0;
+  let d0 = sdLiquidSlab(pStart, halfW, halfH, halfD, cornerR, bevel, cushion);
+  if (d0 >= 0.0) {
+    let n0 = calcSlabNormal(pStart, halfW, halfH, halfD, cornerR, bevel, cushion);
+    return SlabExit(pStart, n0, 0.5, false);
+  }
+  var tPrev = 0.0;
+  var t = max(-d0 * 0.88, 0.45);
+  var exited = false;
+  for (var i: i32 = 0; i < 24; i = i + 1) {
+    let p = pStart + dir * t;
+    let d = sdLiquidSlab(p, halfW, halfH, halfD, cornerR, bevel, cushion);
+    if (d >= 0.0) {
+      exited = true;
+      break;
+    }
+    tPrev = t;
+    t = t + max(-d * 0.88, 0.45);
+    if (t > maxTravel) {
+      break;
+    }
+  }
+  if (exited) {
+    var lo = tPrev;
+    var hi = t;
+    for (var j: i32 = 0; j < 3; j = j + 1) {
+      let mid = 0.5 * (lo + hi);
+      let dm = sdLiquidSlab(pStart + dir * mid, halfW, halfH, halfD, cornerR, bevel, cushion);
+      if (dm < 0.0) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    let tFinal = 0.5 * (lo + hi);
+    let pExit = pStart + dir * tFinal;
+    let nExit = calcSlabNormal(pExit, halfW, halfH, halfD, cornerR, bevel, cushion);
+    return SlabExit(pExit, nExit, max(tFinal, 0.5), true);
+  }
+  let tClamped = min(t, maxTravel);
+  let pFallback = pStart + dir * tClamped;
+  let nFallback = calcSlabNormal(pFallback, halfW, halfH, halfD, cornerR, bevel, cushion);
+  return SlabExit(pFallback, nFallback, max(tClamped, 0.5), true);
+}
+
+struct RayTraceResult {
+  projUv: vec2<f32>,
+  bgVisibility: f32,
+  envCol: vec3<f32>,
+  pathLen: f32,
+  tirEnergy: f32,
+  exitFresnel: f32,
+};
+
+/**
+ * Full 2-surface + multi-bounce Total Internal Reflection (TIR) 3D Snell tracer
+ * through the sculpted slab volume, reprojecting escaped rays onto refractTex via u.VP.
+ */
+fn traceSlabRay(
+  pFront: vec3<f32>,
+  rdLocal: vec3<f32>,
+  nFront: vec3<f32>,
+  iorLambda: f32,
+  halfW: f32,
+  halfH: f32,
+  halfD: f32,
+  cornerR: f32,
+  bevel: f32,
+  cushion: f32,
+  maxBounces: i32,
+  hitDist: f32,
+  camForward: vec3<f32>,
+  bgCenterCol: vec3<f32>,
+  accentCol: vec3<f32>
+) -> RayTraceResult {
+  let etaIn = 1.0 / max(iorLambda, 1.02);
+  let rdInRaw = refract(rdLocal, nFront, etaIn);
+  let rdInLen = length(rdInRaw);
+  if (rdInLen < 1e-4) {
+    let reflWorld = safeNormalize((u.model * vec4<f32>(reflect(rdLocal, nFront), 0.0)).xyz);
+    let envCol = studioGlassEnv(reflWorld, bgCenterCol, accentCol);
+    return RayTraceResult(vec2<f32>(0.5, 0.5), 0.0, envCol, halfD * 2.0, 0.45, 1.0);
+  }
+
+  var dirIn = rdInRaw / rdInLen;
+  let dFront = max(sdLiquidSlab(pFront, halfW, halfH, halfD, cornerR, bevel, cushion), 0.0);
+  let epsEnter = max(0.75, min(bevel * 0.09, halfD * 0.06));
+  var pCur = pFront - nFront * (dFront + 0.65) + dirIn * epsEnter;
+
+  var totalPath = epsEnter;
+  var tirEnergy = 0.0;
+  var exitFresnel = 0.0;
+  var escaped = false;
+  var pExitFinal = pCur;
+  var rdExitFinal = dirIn;
+
+  for (var b: i32 = 0; b < 4; b = b + 1) {
+    if (b >= maxBounces) {
+      break;
+    }
+    let seg = traceInsideSlab(pCur, dirIn, halfW, halfH, halfD, cornerR, bevel, cushion);
+    totalPath = totalPath + seg.dist;
+    if (!seg.hit && b == 0) {
+      // Grazing silhouette anti-alias pixel outside solid volume: blend cleanly into studio rim
+      let reflWorld = safeNormalize((u.model * vec4<f32>(reflect(rdLocal, nFront), 0.0)).xyz);
+      let envCol = studioGlassEnv(reflWorld, bgCenterCol, accentCol);
+      return RayTraceResult(vec2<f32>(0.5, 0.5), 0.0, envCol, max(totalPath, halfD), 0.22, 0.72);
+    }
+
+    let nInward = select(-seg.nExit, seg.nExit, dot(dirIn, seg.nExit) < 0.0);
+    let cosIn = clamp(dot(-dirIn, nInward), 0.0, 1.0);
+    let r0 = (iorLambda - 1.0) / (iorLambda + 1.0);
+    let f0 = r0 * r0;
+    let fExit = f0 + (1.0 - f0) * pow(max(1.0 - cosIn, 0.0), 5.0);
+
+    let rdOut = refract(dirIn, nInward, iorLambda);
+    let rdOutLen = length(rdOut);
+    if (rdOutLen < 1e-4) {
+      // Total Internal Reflection inside beveled slab: reflect internally & accumulate caustic glow
+      dirIn = safeNormalize(reflect(dirIn, nInward));
+      tirEnergy = tirEnergy + 0.34 * pow(0.72, f32(b));
+      exitFresnel = max(exitFresnel, 0.88);
+      pCur = seg.pExit + dirIn * 0.85 + nInward * 0.45;
+      pExitFinal = seg.pExit;
+      rdExitFinal = dirIn;
+    } else {
+      escaped = true;
+      exitFresnel = fExit;
+      pExitFinal = seg.pExit;
+      rdExitFinal = rdOut / rdOutLen;
+      break;
+    }
+  }
+
+  let pExitWorld = (u.model * vec4<f32>(pExitFinal, 1.0)).xyz;
+  let rdExitWorld = safeNormalize((u.model * vec4<f32>(rdExitFinal, 0.0)).xyz);
+  let envCol = studioGlassEnv(rdExitWorld, bgCenterCol, accentCol);
+
+  if (!escaped) {
+    return RayTraceResult(vec2<f32>(0.5, 0.5), 0.0, envCol * 1.12, totalPath, min(tirEnergy + 0.32, 1.35), 1.0);
+  }
+
+  let pBgWorld = pExitWorld + rdExitWorld * hitDist;
+  let clip = u.VP * vec4<f32>(pBgWorld, 1.0);
+  let fwdDot = dot(rdExitWorld, camForward);
+  let validW = clip.w > 1.0;
+  let ndcP = clip.xy / max(abs(clip.w), 1e-4);
+  let projUv = vec2<f32>(ndcP.x * 0.5 + 0.5, 0.5 - ndcP.y * 0.5);
+
+  let fwdMask = smoothstep(0.08, 0.34, fwdDot) * select(0.0, 1.0, validW);
+  let edgeDist = min(min(projUv.x, 1.0 - projUv.x), min(projUv.y, 1.0 - projUv.y));
+  let boundsMask = smoothstep(-0.08, 0.05, edgeDist);
+  let bgVis = clamp(fwdMask * boundsMask, 0.0, 1.0);
+
+  return RayTraceResult(projUv, bgVis, envCol, totalPath, tirEnergy, exitFresnel);
 }
 
 @fragment
@@ -6737,6 +6996,11 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
   let saturation = u.optics2.x;
   let tintStrength = u.optics2.y;
   let specimenMode = u.optics2.z;
+  let cushion = clamp(u.optics2.w, 0.0, 1.0);
+  let opticsModeIdx = u.optics3.x;
+  let pathSamplesF = u.optics3.y;
+  let rayBouncesF = u.optics3.z;
+  let refractDistance = clamp(u.optics3.w, 20.0, 1200.0);
 
   if (nodeOpacity <= 1e-4) {
     discard;
@@ -6759,8 +7023,9 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
   let rdRaw = (u.invModel * vec4<f32>(rdWorld, 0.0)).xyz;
   let rd = rdRaw / max(length(rdRaw), 1e-6);
 
-  // Fast exact ray-AABB rejection against padded slab bounds
-  let aabbHalf = vec3<f32>(halfW + 6.0, halfH + 6.0, halfD + 10.0);
+  // Fast exact ray-AABB rejection against padded slab bounds (including convex cushion dome)
+  let domeMaxPad = slabDomeHeight(halfW, halfH, halfD, cushion) + 10.0;
+  let aabbHalf = vec3<f32>(halfW + 6.0, halfH + 6.0, halfD + domeMaxPad);
   let rdSafe = vec3<f32>(
     select(rd.x, 1e-6, abs(rd.x) < 1e-6),
     select(rd.y, 1e-6, abs(rd.y) < 1e-6),
@@ -6789,7 +7054,7 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
       break;
     }
     let p = ro + rd * t;
-    let d = sdLiquidSlab(p, halfW, halfH, halfD, cornerR, bevel);
+    let d = sdLiquidSlab(p, halfW, halfH, halfD, cornerR, bevel, cushion);
     if (d < minDist) {
       minDist = d;
       tClosest = t;
@@ -6798,7 +7063,7 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
       hit = true;
       break;
     }
-    t = t + d * 0.92;
+    t = t + d * 0.88;
   }
 
   if (!hit && minDist > 1.35) {
@@ -6811,7 +7076,7 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
   }
 
   let pLocal = ro + rd * select(tClosest, t, hit);
-  let nLocal = calcSlabNormal(pLocal, halfW, halfH, halfD, cornerR, bevel);
+  let nLocal = calcSlabNormal(pLocal, halfW, halfH, halfD, cornerR, bevel, cushion);
 
   // Transform local normal to world space via inverse-transpose of model matrix
   let nWorldRaw = vec3<f32>(
@@ -6830,9 +7095,16 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
   let sideWallMask = 1.0 - smoothstep(0.05, 0.35, abs(nLocal.z));
   let isCurated = matIdx >= 3.5;
   let isMetal = matIdx >= 11.5;
+  let isRaytrace = opticsModeIdx >= 0.5 && opticsModeIdx < 1.5;
+  let isPathtrace = opticsModeIdx >= 1.5;
+  let isPhysicalOptics = opticsModeIdx >= 0.5;
 
-  // Real-time Snell's law screen-space refraction with bevel magnification & RGB prism dispersion
+  // Optical refraction, spectral dispersion, path length, and TIR internal caustic energy
   var refrCol = vec3<f32>(0.0);
+  var ptReflCol = vec3<f32>(0.0);
+  var avgPathRatio = 1.0;
+  var tirCaustic = vec3<f32>(0.0);
+
   let uvMin = vec2<f32>(0.002);
   let uvMax = vec2<f32>(0.998);
   let bevelFrostAtten = select(
@@ -6843,38 +7115,266 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
   let frostBlur = frost * (1.0 - bevelMask * bevelFrostAtten);
 
   if (!isMetal) {
-    let baseShift = vec2<f32>(-N.x, N.y) * (ior - 1.0) * refrStrength * (0.045 + bevelMask * 0.125);
-    let disp = dispersion * (0.35 + bevelMask * 1.25);
-    let uvR = clamp(inp.uv + baseShift * (1.0 - disp * 0.42), uvMin, uvMax);
-    let uvG = clamp(inp.uv + baseShift, uvMin, uvMax);
-    let uvB = clamp(inp.uv + baseShift * (1.0 + disp * 0.42), uvMin, uvMax);
+    if (!isPhysicalOptics) {
+      // Mode 0 ('fast'): legacy 2D normal-offset refraction + 16-tap Vogel frost blur
+      let baseShift = vec2<f32>(-N.x, N.y) * (ior - 1.0) * refrStrength * (0.045 + bevelMask * 0.125);
+      let disp = dispersion * (0.35 + bevelMask * 1.25);
+      let uvR = clamp(inp.uv + baseShift * (1.0 - disp * 0.42), uvMin, uvMax);
+      let uvG = clamp(inp.uv + baseShift, uvMin, uvMax);
+      let uvB = clamp(inp.uv + baseShift * (1.0 + disp * 0.42), uvMin, uvMax);
 
-    // Smooth 16-tap Vogel circular disk frost blur with IGN angular jitter
-    if (frostBlur > 0.005) {
-      let n = ignGlass(inp.pos.xy, frameIndex);
-      let baseAngle = n * 6.2831853;
-      let maxRad = select(0.020, 0.036, isCurated);
-      let radUv = vec2<f32>(frostBlur * maxRad / aspect, frostBlur * maxRad);
-      var acc = vec3<f32>(0.0);
-      var wSum = 0.0;
-      for (var k: i32 = 0; k < 16; k = k + 1) {
-        let fk = f32(k);
-        let r = sqrt((fk + 0.5) / 16.0);
-        let theta = fk * 2.3999632 + baseAngle;
-        let off = vec2<f32>(cos(theta), sin(theta)) * r * radUv;
-        let w = select(1.0, exp(-r * r * 1.45), isCurated);
-        let sr = textureSampleLevel(refractTex, samp, clamp(uvR + off, uvMin, uvMax), 0.0).r;
-        let sg = textureSampleLevel(refractTex, samp, clamp(uvG + off, uvMin, uvMax), 0.0).g;
-        let sb = textureSampleLevel(refractTex, samp, clamp(uvB + off, uvMin, uvMax), 0.0).b;
-        acc = acc + vec3<f32>(sr, sg, sb) * w;
-        wSum = wSum + w;
+      if (frostBlur > 0.005) {
+        let n = ignGlass(inp.pos.xy, frameIndex);
+        let baseAngle = n * 6.2831853;
+        let maxRad = select(0.020, 0.036, isCurated);
+        let radUv = vec2<f32>(frostBlur * maxRad / aspect, frostBlur * maxRad);
+        var acc = vec3<f32>(0.0);
+        var wSum = 0.0;
+        for (var k: i32 = 0; k < 16; k = k + 1) {
+          let fk = f32(k);
+          let r = sqrt((fk + 0.5) / 16.0);
+          let theta = fk * 2.3999632 + baseAngle;
+          let off = vec2<f32>(cos(theta), sin(theta)) * r * radUv;
+          let w = select(1.0, exp(-r * r * 1.45), isCurated);
+          let sr = textureSampleLevel(refractTex, samp, clamp(uvR + off, uvMin, uvMax), 0.0).r;
+          let sg = textureSampleLevel(refractTex, samp, clamp(uvG + off, uvMin, uvMax), 0.0).g;
+          let sb = textureSampleLevel(refractTex, samp, clamp(uvB + off, uvMin, uvMax), 0.0).b;
+          acc = acc + vec3<f32>(sr, sg, sb) * w;
+          wSum = wSum + w;
+        }
+        refrCol = acc / max(wSum, 1e-4);
+      } else {
+        let sr = textureSampleLevel(refractTex, samp, uvR, 0.0).r;
+        let sg = textureSampleLevel(refractTex, samp, uvG, 0.0).g;
+        let sb = textureSampleLevel(refractTex, samp, uvB, 0.0).b;
+        refrCol = vec3<f32>(sr, sg, sb);
       }
-      refrCol = acc / max(wSum, 1e-4);
     } else {
-      let sr = textureSampleLevel(refractTex, samp, uvR, 0.0).r;
-      let sg = textureSampleLevel(refractTex, samp, uvG, 0.0).g;
-      let sb = textureSampleLevel(refractTex, samp, uvB, 0.0).b;
-      refrCol = vec3<f32>(sr, sg, sb);
+      // Modes 1 ('raytrace') & 2 ('pathtrace'): true 2-surface + TIR 3D Snell + 5-band Cauchy dispersion
+      let cNearW = u.invVP * vec4<f32>(0.0, 0.0, 0.0, 1.0);
+      let cFarW = u.invVP * vec4<f32>(0.0, 0.0, 1.0, 1.0);
+      let cNear = cNearW.xyz / (max(abs(cNearW.w), 1e-6) * select(1.0, -1.0, cNearW.w < 0.0));
+      let cFar = cFarW.xyz / (max(abs(cFarW.w), 1e-6) * select(1.0, -1.0, cFarW.w < 0.0));
+      let camForward = safeNormalize(cFar - cNear);
+      let bgCenterCol = textureSampleLevel(refractTex, samp, clamp(inp.uv, uvMin, uvMax), 0.0).rgb;
+      let nFront = select(nLocal, -nLocal, dot(rd, nLocal) > 0.0);
+      let maxBounces = i32(clamp(round(rayBouncesF), 1.0, 4.0));
+      let hitDist = refractDistance * clamp(refrStrength, 0.05, 2.0);
+
+      // 5-band Cauchy spectral dispersion offsets & exact white-preserving CIE RGB weights (sum = 1,1,1)
+      var bandOffsets = array<f32, 5>(-1.0, -0.5, 0.0, 0.5, 1.0);
+      var bandWeights = array<vec3<f32>, 5>(
+        vec3<f32>(0.42, 0.02, 0.00),
+        vec3<f32>(0.43, 0.28, 0.00),
+        vec3<f32>(0.15, 0.50, 0.12),
+        vec3<f32>(0.00, 0.20, 0.43),
+        vec3<f32>(0.00, 0.00, 0.45)
+      );
+
+      if (isRaytrace) {
+        if (dispersion <= 0.002) {
+          let tr = traceSlabRay(
+            pLocal, rd, nFront, ior,
+            halfW, halfH, halfD, cornerR, bevel, cushion,
+            maxBounces, hitDist, camForward, bgCenterCol, accentCol
+          );
+          avgPathRatio = clamp(tr.pathLen / max(2.0 * halfD, 1.0), 0.25, 4.5);
+          tirCaustic = tr.envCol * (tr.tirEnergy * 0.48 + tr.exitFresnel * bevelMask * 0.14);
+          var bgCol = tr.envCol;
+          if (tr.bgVisibility > 1e-3) {
+            if (frostBlur > 0.005) {
+              let nJit = ignGlass(inp.pos.xy, frameIndex);
+              let baseAngle = nJit * 6.2831853;
+              let maxRad = select(0.020, 0.036, isCurated);
+              let radUv = vec2<f32>(frostBlur * maxRad / aspect, frostBlur * maxRad);
+              var acc = vec3<f32>(0.0);
+              var wSum = 0.0;
+              for (var k: i32 = 0; k < 16; k = k + 1) {
+                let fk = f32(k);
+                let r = sqrt((fk + 0.5) / 16.0);
+                let theta = fk * 2.3999632 + baseAngle;
+                let off = vec2<f32>(cos(theta), sin(theta)) * r * radUv;
+                let w = exp(-r * r * 1.45);
+                let sCol = textureSampleLevel(refractTex, samp, clamp(tr.projUv + off, uvMin, uvMax), 0.0).rgb;
+                acc = acc + sCol * w;
+                wSum = wSum + w;
+              }
+              bgCol = acc / max(wSum, 1e-4);
+            } else {
+              bgCol = textureSampleLevel(refractTex, samp, clamp(tr.projUv, uvMin, uvMax), 0.0).rgb;
+            }
+          }
+          refrCol = mix(tr.envCol, bgCol, tr.bgVisibility);
+        } else {
+          var bandUv: array<vec2<f32>, 5>;
+          var bandVis: array<f32, 5>;
+          var bandEnv: array<vec3<f32>, 5>;
+          var pathAcc = 0.0;
+          var tirAcc = vec3<f32>(0.0);
+
+          for (var b: i32 = 0; b < 5; b = b + 1) {
+            let iorLambda = max(1.02, ior + bandOffsets[b] * dispersion * 0.18);
+            let tr = traceSlabRay(
+              pLocal, rd, nFront, iorLambda,
+              halfW, halfH, halfD, cornerR, bevel, cushion,
+              maxBounces, hitDist, camForward, bgCenterCol, accentCol
+            );
+            bandUv[b] = tr.projUv;
+            bandVis[b] = tr.bgVisibility;
+            bandEnv[b] = tr.envCol;
+            pathAcc = pathAcc + tr.pathLen * 0.2;
+            tirAcc = tirAcc + tr.envCol * bandWeights[b] * (tr.tirEnergy * 0.52 + tr.exitFresnel * bevelMask * 0.16);
+          }
+
+          avgPathRatio = clamp(pathAcc / max(2.0 * halfD, 1.0), 0.25, 4.5);
+          tirCaustic = tirAcc;
+
+          if (frostBlur > 0.005) {
+            let nJit = ignGlass(inp.pos.xy, frameIndex);
+            let baseAngle = nJit * 6.2831853;
+            let maxRad = select(0.020, 0.036, isCurated);
+            let radUv = vec2<f32>(frostBlur * maxRad / aspect, frostBlur * maxRad);
+            var acc = vec3<f32>(0.0);
+            var wSum = 0.0;
+            for (var k: i32 = 0; k < 16; k = k + 1) {
+              let fk = f32(k);
+              let r = sqrt((fk + 0.5) / 16.0);
+              let theta = fk * 2.3999632 + baseAngle;
+              let off = vec2<f32>(cos(theta), sin(theta)) * r * radUv;
+              let w = exp(-r * r * 1.45);
+              var tapSpec = vec3<f32>(0.0);
+              for (var b: i32 = 0; b < 5; b = b + 1) {
+                let sCol = textureSampleLevel(refractTex, samp, clamp(bandUv[b] + off, uvMin, uvMax), 0.0).rgb;
+                tapSpec = tapSpec + mix(bandEnv[b], sCol, bandVis[b]) * bandWeights[b];
+              }
+              acc = acc + tapSpec * w;
+              wSum = wSum + w;
+            }
+            refrCol = acc / max(wSum, 1e-4);
+          } else {
+            var specCol = vec3<f32>(0.0);
+            for (var b: i32 = 0; b < 5; b = b + 1) {
+              let sCol = textureSampleLevel(refractTex, samp, clamp(bandUv[b], uvMin, uvMax), 0.0).rgb;
+              specCol = specCol + mix(bandEnv[b], sCol, bandVis[b]) * bandWeights[b];
+            }
+            refrCol = specCol;
+          }
+        }
+      } else {
+        // Mode 2 ('pathtrace'): stochastic R2 + static IGN GGX microfacet path tracing
+        let sampleCount = i32(clamp(round(pathSamplesF), 1.0, 12.0));
+        let invSamples = 1.0 / f32(sampleCount);
+        let seed0 = ignGlass(inp.pos.xy, 0.0);
+        let seed1 = ignGlass(inp.pos.xy + vec2<f32>(37.17, 19.43), 0.0);
+        let ggxRough = clamp(0.012 + frostBlur * 0.25, 0.012, 0.28);
+        let r0Enter = (ior - 1.0) / (ior + 1.0);
+        let f0Enter = r0Enter * r0Enter;
+        let microFilterRad = frostBlur * 0.036 * sqrt(invSamples);
+        let doMicroFilter = frostBlur > 0.06;
+
+        var ptRefrAcc = vec3<f32>(0.0);
+        var ptReflAcc = vec3<f32>(0.0);
+        var ptPathAcc = 0.0;
+        var ptTirAcc = vec3<f32>(0.0);
+
+        for (var s: i32 = 0; s < 12; s = s + 1) {
+          if (s >= sampleCount) {
+            break;
+          }
+          let fs = f32(s) + 0.5;
+          // Deterministic plastic-constant R2 + IGN 2D quasi-Monte-Carlo sequence (zero static flicker)
+          let u1 = fract(seed0 + fs * 0.7548776662) * 0.88;
+          let u2 = fract(seed1 + fs * 0.5698402910);
+
+          var nMicro = sampleGGXNormal(nFront, ggxRough, u1, u2);
+          if (dot(rd, nMicro) > -0.02) {
+            nMicro = safeNormalize(mix(nMicro, nFront, 0.65));
+          }
+          let nMicroWorldRaw = vec3<f32>(
+            dot(u.invModel[0].xyz, nMicro),
+            dot(u.invModel[1].xyz, nMicro),
+            dot(u.invModel[2].xyz, nMicro)
+          );
+          let nMicroWorld = safeNormalize(nMicroWorldRaw);
+
+          let cosIn = clamp(dot(-rd, nMicro), 0.0, 1.0);
+          let fEnter = f0Enter + (1.0 - f0Enter) * pow(max(1.0 - cosIn, 0.0), 5.0);
+
+          // Glossy GGX 3D studio environment reflection lobe
+          let reflDirWorld = reflect(rdWorld, nMicroWorld);
+          let reflSample = studioGlassEnv(reflDirWorld, bgCenterCol, accentCol);
+          ptReflAcc = ptReflAcc + reflSample * fEnter;
+
+          // Multi-bounce TIR + 5-band Cauchy spectral 3D Snell refraction through the slab volume
+          var sampleTrans = vec3<f32>(0.0);
+          var samplePath = 0.0;
+          var sampleTir = vec3<f32>(0.0);
+
+          if (dispersion <= 0.002) {
+            let tr = traceSlabRay(
+              pLocal, rd, nMicro, ior,
+              halfW, halfH, halfD, cornerR, bevel, cushion,
+              maxBounces, hitDist, camForward, bgCenterCol, accentCol
+            );
+            var bgCol = tr.envCol;
+            if (tr.bgVisibility > 1e-3) {
+              if (doMicroFilter) {
+                let radUv = vec2<f32>(microFilterRad / aspect, microFilterRad);
+                let baseAng = u1 * 6.2831853;
+                var mAcc = vec3<f32>(0.0);
+                for (var mk: i32 = 0; mk < 4; mk = mk + 1) {
+                  let ang = baseAng + f32(mk) * 1.5707963;
+                  let mOff = vec2<f32>(cos(ang), sin(ang)) * radUv;
+                  mAcc = mAcc + textureSampleLevel(refractTex, samp, clamp(tr.projUv + mOff, uvMin, uvMax), 0.0).rgb;
+                }
+                bgCol = mAcc * 0.25;
+              } else {
+                bgCol = textureSampleLevel(refractTex, samp, clamp(tr.projUv, uvMin, uvMax), 0.0).rgb;
+              }
+            }
+            sampleTrans = mix(tr.envCol, bgCol, tr.bgVisibility);
+            samplePath = tr.pathLen;
+            sampleTir = tr.envCol * (tr.tirEnergy * 0.50 + tr.exitFresnel * bevelMask * 0.15);
+          } else {
+            let radUv = vec2<f32>(microFilterRad / aspect, microFilterRad);
+            let baseAng = u1 * 6.2831853;
+            for (var b: i32 = 0; b < 5; b = b + 1) {
+              let iorLambda = max(1.02, ior + bandOffsets[b] * dispersion * 0.18);
+              let tr = traceSlabRay(
+                pLocal, rd, nMicro, iorLambda,
+                halfW, halfH, halfD, cornerR, bevel, cushion,
+                maxBounces, hitDist, camForward, bgCenterCol, accentCol
+              );
+              var bgCol = tr.envCol;
+              if (tr.bgVisibility > 1e-3) {
+                if (doMicroFilter) {
+                  var mAcc = vec3<f32>(0.0);
+                  for (var mk: i32 = 0; mk < 4; mk = mk + 1) {
+                    let ang = baseAng + f32(mk) * 1.5707963;
+                    let mOff = vec2<f32>(cos(ang), sin(ang)) * radUv;
+                    mAcc = mAcc + textureSampleLevel(refractTex, samp, clamp(tr.projUv + mOff, uvMin, uvMax), 0.0).rgb;
+                  }
+                  bgCol = mAcc * 0.25;
+                } else {
+                  bgCol = textureSampleLevel(refractTex, samp, clamp(tr.projUv, uvMin, uvMax), 0.0).rgb;
+                }
+              }
+              sampleTrans = sampleTrans + mix(tr.envCol, bgCol, tr.bgVisibility) * bandWeights[b];
+              samplePath = samplePath + tr.pathLen * 0.2;
+              sampleTir = sampleTir + tr.envCol * bandWeights[b] * (tr.tirEnergy * 0.54 + tr.exitFresnel * bevelMask * 0.16);
+            }
+          }
+
+          ptRefrAcc = ptRefrAcc + sampleTrans * (1.0 - fEnter * 0.35);
+          ptPathAcc = ptPathAcc + samplePath;
+          ptTirAcc = ptTirAcc + sampleTir;
+        }
+
+        refrCol = ptRefrAcc * invSamples;
+        ptReflCol = ptReflAcc * invSamples;
+        avgPathRatio = clamp((ptPathAcc * invSamples) / max(2.0 * halfD, 1.0), 0.25, 4.5);
+        tirCaustic = ptTirAcc * invSamples;
+      }
     }
   }
 
@@ -6882,7 +7382,7 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
   var finalCol = vec3<f32>(0.0);
 
   if (!isCurated) {
-    // Legacy material paths (0..3): preserved verbatim for full backwards compatibility
+    // Legacy material paths (0..3): preserved verbatim when opticsMode == 'fast'
     let envCol = studioEnvReflection(envR, accentCol);
     var bodyCol = mix(refrCol, refrCol * tintCol, 0.22 + bevelMask * 0.35);
 
@@ -6901,6 +7401,10 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
       let metalBase = (tintCol * 0.46 + envCol * 0.58) * brush;
       let glassEdge = mix(refrCol * tintCol, envCol * 1.15, 0.45);
       bodyCol = mix(metalBase, glassEdge, bevelMask * 0.62);
+    }
+
+    if (isPhysicalOptics) {
+      bodyCol = bodyCol + tirCaustic * 0.35 + ptReflCol * 0.45;
     }
 
     // Internal glass wall bounce & caustic rim sheen along thick 3D bevels/sides
@@ -6961,6 +7465,9 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
     // Curated architectural specimen materials (4..13): studio-calibrated for both light & dark backdrops
     let uNorm = pLocal.xy / max(vec2<f32>(halfW, halfH), vec2<f32>(1.0));
     let satRefr = applySaturation(refrCol, saturation);
+    let extraPath = max(avgPathRatio - 1.0, 0.0);
+    let physWeight = select(0.0, 1.0, isPhysicalOptics);
+    let ptCoatGain = select(0.0, 1.0, isPathtrace);
 
     let L1 = normalize(vec3<f32>(-0.35, 0.78, 0.55));
     let L2 = normalize(vec3<f32>( 0.68, 0.28, 0.58));
@@ -6974,79 +7481,98 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
     var specOverlay = vec3<f32>(0.0);
 
     if (matIdx < 4.5) {
-      // 4: clear \u2014 ultra-transparent water-clear glass
+      // 4: clear \u2014 ultra-transparent water-clear glass with real thick-crystal Beer-Lambert rim
+      let beerClear = exp(-vec3<f32>(0.085, 0.048, 0.058) * extraPath * physWeight);
       let veil = clamp(tintStrength * 0.45, 0.0, 0.35);
-      bodyCol = mix(satRefr, tintCol, veil);
-      // Physical thick-glass edge absorption & refractive rim contrast over #FAF9F6 and #09090B
-      let edgeDepth = shadowBevel * 0.24 + sideWallMask * 0.16 + bevelMask * 0.06;
+      bodyCol = mix(satRefr * beerClear, tintCol, veil);
+      let edgeDepth = shadowBevel * 0.20 + sideWallMask * 0.14 + bevelMask * 0.05;
       bodyCol = bodyCol * (1.0 - edgeDepth);
       let s1 = pow(max(dot(N, H1), 0.0), 150.0);
       let s2 = pow(max(dot(N, H2), 0.0), 110.0);
       let topRim = smoothstep(0.65, 0.99, uNorm.y) * bevelMask;
       specOverlay =
         vec3<f32>(1.0) * (s1 * (0.14 + bevelMask * 0.56) + s2 * (0.06 + bevelMask * 0.24)) +
-        vec3<f32>(0.98, 0.99, 1.0) * (topLightBevel * 0.28 + topRim * 0.26 + fresnel * 0.22);
+        vec3<f32>(0.98, 0.99, 1.0) * (topLightBevel * 0.26 + topRim * 0.24 + fresnel * 0.20) +
+        tirCaustic * (0.38 * physWeight) +
+        ptReflCol * (0.62 * ptCoatGain);
     } else if (matIdx < 5.5) {
       // 5: frosted \u2014 milky frosted acrylic (140% saturated blurred backdrop + 35% luminous white scatter)
+      let beerFrost = exp(-vec3<f32>(0.08, 0.075, 0.07) * extraPath * physWeight);
       let milk = clamp(pow(max(tintStrength, 0.0), 1.70), 0.0, 0.85);
-      bodyCol = mix(satRefr, tintCol, milk);
-      bodyCol = bodyCol * (1.0 - shadowBevel * 0.22 - sideWallMask * 0.14 - bevelMask * 0.045);
+      bodyCol = mix(satRefr * beerFrost, tintCol, milk);
+      bodyCol = bodyCol * (1.0 - shadowBevel * 0.20 - sideWallMask * 0.13 - bevelMask * 0.04);
       let s1 = pow(max(dot(N, H1), 0.0), 48.0);
       let s2 = pow(max(dot(N, H2), 0.0), 36.0);
       specOverlay =
         vec3<f32>(1.0) * (s1 * (0.05 + bevelMask * 0.28) + s2 * bevelMask * 0.14) +
-        vec3<f32>(1.0) * (topLightBevel * 0.24 + fresnelSoft * bevelMask * 0.16);
+        vec3<f32>(1.0) * (topLightBevel * 0.22 + fresnelSoft * bevelMask * 0.16) +
+        tirCaustic * (0.24 * physWeight) +
+        ptReflCol * (0.42 * ptCoatGain);
     } else if (matIdx < 6.5) {
-      // 6: liquid \u2014 borderless glossy 180% saturated lens with luminous cushion rim & prismatic bevel
+      // 6: liquid \u2014 borderless glossy Apple Liquid Glass lens with 5-band Cauchy rim & TIR crystal sheen
+      let beerLiquid = exp(-vec3<f32>(0.065, 0.036, 0.042) * extraPath * physWeight);
       let veil = clamp(tintStrength * 0.22, 0.0, 0.25);
-      bodyCol = mix(satRefr, tintCol, veil);
-      // Crisp optical refractive edge relief so Liquid stays vivid & dimensional over light backdrops
-      bodyCol = bodyCol * (1.0 - shadowBevel * 0.22 - sideWallMask * 0.15 - bevelMask * 0.04);
+      bodyCol = mix(satRefr * beerLiquid, tintCol, veil);
+      bodyCol = bodyCol * (1.0 - shadowBevel * 0.18 - sideWallMask * 0.12 - bevelMask * 0.035);
       let topCushion = smoothstep(0.66, 0.99, uNorm.y) * smoothstep(0.08, 0.78, bevelMask);
       let botCushion = smoothstep(0.66, 0.99, -uNorm.y) * smoothstep(0.08, 0.78, bevelMask);
-      let innerRim = smoothstep(0.22, 0.88, bevelMask) * (0.14 + 0.24 * fresnelSoft);
+      let innerRim = smoothstep(0.22, 0.88, bevelMask) * (0.14 + 0.22 * fresnelSoft);
       let phase = (1.0 - ndv) * 4.2 + N.x * 0.9 + N.y * 0.7;
       let prism = vec3<f32>(
         0.5 + 0.5 * cos(phase),
         0.5 + 0.5 * cos(phase + 2.094395),
         0.5 + 0.5 * cos(phase + 4.18879)
       );
+      let synthPrismScale = mix(1.0, 0.28, physWeight);
       let s1 = pow(max(dot(N, H1), 0.0), 170.0);
       let s2 = pow(max(dot(N, H2), 0.0), 130.0);
       specOverlay =
         vec3<f32>(1.0) * (s1 * (0.14 + bevelMask * 0.72) + s2 * (0.06 + bevelMask * 0.34)) +
-        vec3<f32>(1.0) * (topCushion * 0.36 + botCushion * 0.22 + innerRim * 0.24) +
-        mix(vec3<f32>(1.0), prism, clamp(dispersion * 0.75, 0.0, 0.65)) * (fresnel * 0.28 + bevelMask * dispersion * 0.22);
+        vec3<f32>(1.0) * (topCushion * 0.34 + botCushion * 0.20 + innerRim * 0.22) +
+        mix(vec3<f32>(1.0), prism, clamp(dispersion * 0.75 * synthPrismScale, 0.0, 0.65)) *
+          (fresnel * 0.24 + bevelMask * dispersion * 0.18 * synthPrismScale) +
+        tirCaustic * (0.46 * physWeight) +
+        ptReflCol * (0.68 * ptCoatGain);
     } else if (matIdx < 7.5) {
       // 7: satin \u2014 heavy silky warm cream diffusion (40px blur + 55% warm #FAF9F6 veil)
+      let beerSatin = exp(-vec3<f32>(0.06, 0.065, 0.08) * extraPath * physWeight);
       let cream = clamp(pow(max(tintStrength, 0.0), 1.65), 0.0, 0.90);
-      bodyCol = mix(satRefr, tintCol, cream);
-      bodyCol = bodyCol * (1.0 - shadowBevel * 0.22 - sideWallMask * 0.14 - bevelMask * 0.045);
+      bodyCol = mix(satRefr * beerSatin, tintCol, cream);
+      bodyCol = bodyCol * (1.0 - shadowBevel * 0.20 - sideWallMask * 0.13 - bevelMask * 0.04);
       let matteRoll = pow(max(dot(N, H1), 0.0), 18.0);
       specOverlay =
-        vec3<f32>(1.0, 0.995, 0.985) * (matteRoll * (0.03 + bevelMask * 0.16) + topLightBevel * 0.18);
+        vec3<f32>(1.0, 0.995, 0.985) * (matteRoll * (0.03 + bevelMask * 0.16) + topLightBevel * 0.18) +
+        tirCaustic * (0.16 * physWeight) +
+        ptReflCol * (0.28 * ptCoatGain);
     } else if (matIdx < 8.5) {
-      // 8: smoked \u2014 dark architectural tinted glass (#141413 absorption)
+      // 8: smoked \u2014 dark architectural tinted glass with physical Beer-Lambert path absorption
+      let beerSmoke = exp(-vec3<f32>(0.44, 0.44, 0.42) * extraPath * (0.45 + tintStrength) * physWeight);
       let darkTrans = pow(max(1.0 - tintStrength, 0.0), 2.10);
-      bodyCol = satRefr * darkTrans + tintCol * (1.0 - darkTrans);
-      bodyCol = bodyCol * (1.0 - sideWallMask * 0.14);
+      bodyCol = satRefr * darkTrans * beerSmoke + tintCol * (1.0 - darkTrans);
+      bodyCol = bodyCol * (1.0 - sideWallMask * 0.12);
       let s1 = pow(max(dot(N, H1), 0.0), 96.0);
       let s2 = pow(max(dot(N, H2), 0.0), 72.0);
       specOverlay =
         vec3<f32>(0.96, 0.97, 1.0) * (s1 * (0.09 + bevelMask * 0.34) + s2 * bevelMask * 0.18) +
-        vec3<f32>(0.92, 0.93, 0.95) * (topLightBevel * 0.18 + fresnel * 0.18);
+        vec3<f32>(0.92, 0.93, 0.95) * (topLightBevel * 0.18 + fresnel * 0.18) +
+        tirCaustic * (0.28 * physWeight) +
+        ptReflCol * (0.58 * ptCoatGain);
     } else if (matIdx < 9.5) {
-      // 9: amber \u2014 warm vermilion/amber Beer-Lambert tinted glass
-      let beer = mix(vec3<f32>(1.0), tintCol, clamp(tintStrength * 1.45, 0.0, 0.72));
-      let transmitted = satRefr * beer;
-      bodyCol = mix(transmitted, tintCol * 0.92, clamp(tintStrength * 0.50, 0.0, 0.45));
-      bodyCol = bodyCol * (1.0 - shadowBevel * 0.12 - sideWallMask * 0.06);
+      // 9: amber \u2014 warm honey-amber Beer-Lambert optical path tinted glass
+      let beerBase = mix(vec3<f32>(1.0), tintCol, clamp(tintStrength * 1.45, 0.0, 0.72));
+      let sigmaAmber = (vec3<f32>(1.0) - clamp(tintCol, vec3<f32>(0.02), vec3<f32>(0.98))) * (0.55 + tintStrength * 1.35);
+      let beerDepth = exp(-sigmaAmber * extraPath * physWeight);
+      let transmitted = satRefr * beerBase * beerDepth;
+      bodyCol = mix(transmitted, tintCol * 0.92, clamp(tintStrength * 0.48, 0.0, 0.45));
+      bodyCol = bodyCol * (1.0 - shadowBevel * 0.10 - sideWallMask * 0.05);
       let s1 = pow(max(dot(N, H1), 0.0), 84.0);
       let s2 = pow(max(dot(N, H2), 0.0), 64.0);
       let warmRim = mix(vec3<f32>(1.0, 0.96, 0.92), tintCol + vec3<f32>(0.35), 0.35);
       specOverlay =
         vec3<f32>(1.0, 0.96, 0.92) * (s1 * (0.11 + bevelMask * 0.42) + s2 * bevelMask * 0.20) +
-        warmRim * (topLightBevel * 0.26 + fresnel * 0.22);
+        warmRim * (topLightBevel * 0.24 + fresnel * 0.20) +
+        tirCaustic * warmRim * (0.42 * physWeight) +
+        ptReflCol * (0.56 * ptCoatGain);
     } else if (matIdx < 10.5) {
       // 10: pearl \u2014 heavy frosted blur + diagonal 145deg iridescent gradient (#FFFFFF -> #ECEBF4 -> #E0F2FE)
       let diag = clamp(
@@ -7064,18 +7590,22 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
       );
       let opalescent = mix(pearlGrad, vec3<f32>(0.973, 0.815, 0.910), fresnelSoft * 0.34);
       let pearlMix = clamp(pow(max(tintStrength, 0.0), 1.55), 0.0, 0.85);
-      bodyCol = mix(satRefr * 0.96, opalescent, pearlMix);
-      bodyCol = bodyCol * (1.0 - shadowBevel * 0.20 - sideWallMask * 0.13 - bevelMask * 0.04);
+      let beerPearl = exp(-vec3<f32>(0.07, 0.06, 0.04) * extraPath * physWeight);
+      bodyCol = mix(satRefr * 0.96 * beerPearl, opalescent, pearlMix);
+      bodyCol = bodyCol * (1.0 - shadowBevel * 0.18 - sideWallMask * 0.12 - bevelMask * 0.04);
       let s1 = pow(max(dot(N, H1), 0.0), 54.0);
       let pearlescentSheen = mix(pCol2, vec3<f32>(1.0, 0.95, 0.99), clamp(0.5 + N.x * 0.5, 0.0, 1.0));
       specOverlay =
         vec3<f32>(1.0) * (s1 * (0.07 + bevelMask * 0.28)) +
-        pearlescentSheen * (topLightBevel * 0.22 + fresnelSoft * bevelMask * 0.20);
+        pearlescentSheen * (topLightBevel * 0.22 + fresnelSoft * bevelMask * 0.20) +
+        tirCaustic * pearlescentSheen * (0.28 * physWeight) +
+        ptReflCol * (0.42 * ptCoatGain);
     } else if (matIdx < 11.5) {
-      // 11: obsidian \u2014 steep dark glossy glass with 165deg studio reflection sheet
+      // 11: obsidian \u2014 steep dark glossy glass with Beer-Lambert path absorption & 165deg studio sheet
+      let beerObs = exp(-vec3<f32>(0.68, 0.68, 0.72) * extraPath * (0.50 + tintStrength) * physWeight);
       let darkTrans = pow(max(1.0 - tintStrength, 0.0), 2.10);
-      bodyCol = satRefr * darkTrans + tintCol * (1.0 - darkTrans);
-      bodyCol = bodyCol * (1.0 - sideWallMask * 0.16);
+      bodyCol = satRefr * darkTrans * beerObs + tintCol * (1.0 - darkTrans);
+      bodyCol = bodyCol * (1.0 - sideWallMask * 0.14);
       let faceX = select(-uNorm.x, uNorm.x, nLocal.z >= 0.0);
       let sheetCoord = (uNorm.y * 0.966 - faceX * 0.259) + N.y * 0.34 + N.x * 0.12;
       let glossSheet =
@@ -7088,7 +7618,9 @@ fn fs_glass(inp: VsOut) -> @location(0) vec4<f32> {
       bodyCol = bodyCol + vec3<f32>(0.94, 0.95, 0.98) * (glossSheet + sharpHorizon);
       specOverlay =
         vec3<f32>(1.0) * (s1 * (0.18 + bevelMask * 0.56) + s2 * bevelMask * 0.26) +
-        vec3<f32>(0.96, 0.97, 1.0) * (topRim * 0.40 + topLightBevel * 0.22 + fresnel * 0.24);
+        vec3<f32>(0.96, 0.97, 1.0) * (topRim * 0.38 + topLightBevel * 0.22 + fresnel * 0.22) +
+        tirCaustic * (0.30 * physWeight) +
+        ptReflCol * (0.64 * ptCoatGain);
     } else if (matIdx < 12.5) {
       // 12: chrome \u2014 opaque 5-band cylindrical horizon mirror reacting to 3D tilt/rotation
       let cylCoord = clamp(0.5 - uNorm.y * 0.42 - envR.y * 0.62 - envR.x * 0.12, 0.0, 1.0);
@@ -7183,6 +7715,11 @@ var LiquidGlass3D = class extends Node3D {
   pills;
   backFace;
   theme;
+  opticsMode;
+  pathSamples;
+  rayBounces;
+  refractDistance;
+  cushion;
   depth;
   ior;
   frost;
@@ -7195,6 +7732,8 @@ var LiquidGlass3D = class extends Node3D {
   constructor(opts = {}) {
     const material = opts.material ?? "liquidGlass";
     const defaults = getLiquidGlassMaterialDefaults(material);
+    const matIdx = LIQUID_GLASS_MATERIAL_INDEX[material] ?? 0;
+    const defaultOpticsMode = matIdx >= 4 ? "raytrace" : "fast";
     super({
       ...opts,
       width: opts.width ?? 540,
@@ -7218,12 +7757,17 @@ var LiquidGlass3D = class extends Node3D {
     this.pills = opts.pills;
     this.backFace = opts.backFace;
     this.theme = opts.theme ?? defaults.theme;
+    this.opticsMode = opts.opticsMode ?? defaultOpticsMode;
+    this.pathSamples = Math.round(clamp(opts.pathSamples ?? (this.opticsMode === "pathtrace" ? 6 : 1), 1, 12));
+    this.rayBounces = Math.round(clamp(opts.rayBounces ?? (this.opticsMode === "pathtrace" ? 3 : 2), 1, 4));
+    this.refractDistance = clamp(opts.refractDistance ?? 240, 20, 1200);
+    this.cushion = clamp(opts.cushion ?? defaults.cushion, 0, 1);
     this.depth = new Prop(clamp(opts.depth ?? 88, 4, 400), "number");
     this.ior = new Prop(clamp(opts.ior ?? defaults.ior, 1.05, 2.2), "number");
     this.frost = new Prop(clamp(opts.frost ?? defaults.frost, 0, 1), "number");
     this.dispersion = new Prop(clamp(opts.dispersion ?? defaults.dispersion, 0, 1), "number");
     this.faceIndex = new Prop(0, "discrete");
-    this.materialIndex = new Prop(LIQUID_GLASS_MATERIAL_INDEX[material] ?? 0, "discrete");
+    this.materialIndex = new Prop(matIdx, "discrete");
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getProps() {
@@ -7611,6 +8155,7 @@ var LiquidGlass3D = class extends Node3D {
 };
 function packLiquidGlassUniforms(params) {
   const { node, invVP, invModel, model, cameraPos, time } = params;
+  const VP = params.VP ?? mat4Invert(invVP);
   const useLive = params.useLive === true;
   const evalNum = (p) => useLive ? p.value : p.at(time);
   const w = Math.max(2, params.width ?? evalNum(node.width));
@@ -7623,6 +8168,7 @@ function packLiquidGlassUniforms(params) {
   const effCornerR = Math.min(node.cornerRadius, Math.min(w, h) * 0.17);
   const cornerRadius = clamp(effCornerR, bevel + 1, Math.max(bevel + 1, Math.min(halfW, halfH) - 1));
   const baseMatIdx = LIQUID_GLASS_MATERIAL_INDEX[node.material] ?? 0;
+  const baseDefaults = getLiquidGlassMaterialDefaults(node.material);
   const matIdx = Math.round(clamp(evalNum(node.materialIndex), 0, MATERIAL_BY_INDEX.length - 1));
   const swapped = matIdx !== baseMatIdx;
   const activeMat = getLiquidGlassMaterialByIndex(matIdx);
@@ -7639,6 +8185,13 @@ function packLiquidGlassUniforms(params) {
   const activeTint = swapped ? activeDefaults.tint : node.tint;
   const activeLayout = node.getActiveLayout(time, useLive);
   const specimenMode = activeLayout === "specimen" || activeLayout === "none" ? 1 : 0;
+  const cushion = clamp(swapped && Math.abs(node.cushion - baseDefaults.cushion) < 1e-6 ? activeDefaults.cushion : node.cushion, 0, 1);
+  const baseDefaultOpticsMode = baseMatIdx >= 4 ? "raytrace" : "fast";
+  const activeOpticsMode = swapped && node.opticsMode === baseDefaultOpticsMode ? matIdx >= 4 ? "raytrace" : "fast" : node.opticsMode;
+  const opticsModeIdx = LIQUID_GLASS_OPTICS_MODE_INDEX[activeOpticsMode] ?? 0;
+  const pathSamples = Math.round(clamp(node.pathSamples, 1, 12));
+  const rayBounces = Math.round(clamp(node.rayBounces, 1, 4));
+  const refractDistance = clamp(node.refractDistance, 20, 1200);
   const opacity = clamp(params.opacity ?? evalNum(node.opacity), 0, 1);
   const emissiveGain = Math.max(0.1, params.emissiveGain ?? 1 + Math.max(0, evalNum(node.emissive)) + Math.max(0, evalNum(node.bloomBoost)) * 0.85);
   const [tr, tg, tb] = parseHexRgb01(activeTint);
@@ -7674,7 +8227,12 @@ function packLiquidGlassUniforms(params) {
   out[72] = saturation;
   out[73] = tintStrength;
   out[74] = specimenMode;
-  out[75] = 0;
+  out[75] = cushion;
+  out[76] = opticsModeIdx;
+  out[77] = pathSamples;
+  out[78] = rayBounces;
+  out[79] = refractDistance;
+  out.set(VP, 80);
   return out;
 }
 
@@ -9891,6 +10449,7 @@ var GpuStage3D = class _GpuStage3D {
         const glassData = packLiquidGlassUniforms({
           node: item.node,
           invVP,
+          VP,
           invModel,
           model: item.worldMatrix,
           cameraPos: camPos,
@@ -12122,6 +12681,7 @@ __export(blocks_exports, {
   LIQUID_GLASS_3D_WGSL: () => LIQUID_GLASS_3D_WGSL,
   LIQUID_GLASS_MATERIAL_INDEX: () => LIQUID_GLASS_MATERIAL_INDEX,
   LIQUID_GLASS_MATERIAL_PRESETS: () => LIQUID_GLASS_MATERIAL_PRESETS,
+  LIQUID_GLASS_OPTICS_MODE_INDEX: () => LIQUID_GLASS_OPTICS_MODE_INDEX,
   LIQUID_GLASS_UNIFORM_BYTES: () => LIQUID_GLASS_UNIFORM_BYTES,
   LIQUID_GLASS_UNIFORM_FLOATS: () => LIQUID_GLASS_UNIFORM_FLOATS,
   LetterPortal: () => LetterPortal,
@@ -56172,6 +56732,7 @@ export {
   LIQUID_GLASS_3D_WGSL,
   LIQUID_GLASS_MATERIAL_INDEX,
   LIQUID_GLASS_MATERIAL_PRESETS,
+  LIQUID_GLASS_OPTICS_MODE_INDEX,
   LIQUID_GLASS_UNIFORM_BYTES,
   LIQUID_GLASS_UNIFORM_FLOATS,
   LetterPortal,

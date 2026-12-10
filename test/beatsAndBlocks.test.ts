@@ -12,6 +12,7 @@ import {
   LIQUID_GLASS_3D_WGSL,
   LIQUID_GLASS_MATERIAL_INDEX,
   LIQUID_GLASS_MATERIAL_PRESETS,
+  LIQUID_GLASS_OPTICS_MODE_INDEX,
   LIQUID_GLASS_UNIFORM_BYTES,
   LiquidGlass3D,
   mat4FromTRS,
@@ -643,7 +644,7 @@ describe('mat4Invert & LiquidGlass3D', () => {
     });
 
     expect(packed.byteLength).toBe(LIQUID_GLASS_UNIFORM_BYTES);
-    expect(LIQUID_GLASS_UNIFORM_BYTES).toBe(304);
+    expect(LIQUID_GLASS_UNIFORM_BYTES).toBe(384);
     for (let i = 0; i < packed.length; i++) {
       expect(Number.isFinite(packed[i])).toBe(true);
     }
@@ -655,12 +656,29 @@ describe('mat4Invert & LiquidGlass3D', () => {
     expect(packed[72]).toBeCloseTo(1.0, 4); // saturation
     expect(packed[73]).toBeCloseTo(0.22, 4); // tintStrength
     expect(packed[74]).toBe(0); // specimenMode off for default die layout
+    expect(packed[75]).toBeCloseTo(0.25, 4); // legacy cushion default
+    expect(packed[76]).toBe(0); // legacy opticsMode defaults to 'fast' (0)
+    expect(packed[77]).toBe(1); // pathSamples default in fast mode
+    expect(packed[78]).toBe(2); // rayBounces default
+    expect(packed[79]).toBeCloseTo(240, 4); // refractDistance default
+    // Omitted VP falls back to mat4Invert(invVP) matching VP within f32 round-trip precision
+    for (let i = 0; i < 16; i++) {
+      expect(packed[80 + i]).toBeCloseTo(VP[i], 2);
+    }
 
     // WGSL shader presence & strict uniformity / no bare textureSample
     expect(LIQUID_GLASS_3D_WGSL).toContain('fn vs_glass');
     expect(LIQUID_GLASS_3D_WGSL).toContain('fn fs_glass');
     expect(LIQUID_GLASS_3D_WGSL).toContain('fn sdLiquidSlab');
+    expect(LIQUID_GLASS_3D_WGSL).toContain('fn traceInsideSlab');
+    expect(LIQUID_GLASS_3D_WGSL).toContain('fn traceSlabRay');
+    expect(LIQUID_GLASS_3D_WGSL).toContain('fn sampleGGXNormal');
+    expect(LIQUID_GLASS_3D_WGSL).toContain('fn studioGlassEnv');
     expect(LIQUID_GLASS_3D_WGSL).toContain('optics2: vec4<f32>');
+    expect(LIQUID_GLASS_3D_WGSL).toContain('optics3: vec4<f32>');
+    expect(LIQUID_GLASS_3D_WGSL).toContain('VP: mat4x4<f32>');
+    expect(LIQUID_GLASS_3D_WGSL).toContain('refract(');
+    expect(LIQUID_GLASS_3D_WGSL).toContain('bandWeights');
     expect(LIQUID_GLASS_3D_WGSL).toContain('fn chromeHorizonEnv');
     expect(LIQUID_GLASS_3D_WGSL).toContain('fn applySaturation');
     expect(LIQUID_GLASS_3D_WGSL).toContain('textureSampleLevel');
@@ -735,12 +753,13 @@ describe('mat4Invert & LiquidGlass3D', () => {
       const packed = packLiquidGlassUniforms({
         node: slab,
         invVP,
+        VP,
         invModel: mat4Invert(model),
         model,
         cameraPos: stage.camera.position.at(0),
         time: 0,
       });
-      expect(packed.byteLength).toBe(304);
+      expect(packed.byteLength).toBe(384);
       expect(packed[57]).toBeCloseTo(preset.ior, 4);
       expect(packed[58]).toBeCloseTo(preset.dispersion, 4);
       expect(packed[59]).toBeCloseTo(preset.frost, 4);
@@ -749,6 +768,14 @@ describe('mat4Invert & LiquidGlass3D', () => {
       expect(packed[72]).toBeCloseTo(preset.saturation, 4);
       expect(packed[73]).toBeCloseTo(preset.tintStrength, 4);
       expect(packed[74]).toBe(1); // specimenMode active
+      expect(packed[75]).toBeCloseTo(preset.cushion, 4);
+      expect(packed[76]).toBe(LIQUID_GLASS_OPTICS_MODE_INDEX.raytrace);
+      expect(packed[77]).toBe(1);
+      expect(packed[78]).toBe(2);
+      expect(packed[79]).toBeCloseTo(240, 4);
+      for (let i = 0; i < 16; i++) {
+        expect(packed[80 + i]).toBeCloseTo(VP[i], 5);
+      }
 
       // Specimen layout: clean monospace bottom-left + bottom-right labels, zero frame/emblem strokes
       const ctx = createMockCtx();
@@ -851,5 +878,98 @@ describe('mat4Invert & LiquidGlass3D', () => {
     expect(chromePacked[59]).toBeCloseTo(0.0, 4); // chrome frost
     expect(chromePacked[60]).toBeCloseTo(0.0, 4); // chrome refractionStrength
     expect(chromePacked[73]).toBeCloseTo(1.0, 4); // chrome tintStrength
+    expect(chromePacked[75]).toBeCloseTo(0.25, 4); // chrome cushion
+  });
+
+  it('supports physical opticsMode (fast/raytrace/pathtrace), pathSamples, rayBounces, refractDistance, cushion, and VP packing', () => {
+    const stage = new Stage({ width: 1920, height: 1080, fps: 60 });
+    const VP = stage.camera.getViewProjectionMatrix(16 / 9, 0);
+    const invVP = mat4Invert(VP);
+
+    // Preset defaults for cushion & opticsMode
+    const liquid = new LiquidGlass3D({ material: 'liquid' });
+    const clear = new LiquidGlass3D({ material: 'clear' });
+    const amber = new LiquidGlass3D({ material: 'amber' });
+    const legacy = new LiquidGlass3D({ material: 'liquidGlass' });
+
+    expect(liquid.opticsMode).toBe('raytrace');
+    expect(liquid.cushion).toBeCloseTo(0.78, 4);
+    expect(liquid.pathSamples).toBe(1);
+    expect(liquid.rayBounces).toBe(2);
+    expect(liquid.refractDistance).toBe(240);
+
+    expect(clear.opticsMode).toBe('raytrace');
+    expect(clear.cushion).toBeCloseTo(0.52, 4);
+
+    expect(amber.opticsMode).toBe('raytrace');
+    expect(amber.cushion).toBeCloseTo(0.34, 4);
+
+    expect(legacy.opticsMode).toBe('fast');
+    expect(legacy.cushion).toBeCloseTo(0.25, 4);
+
+    // Path-traced mode defaults (pathSamples = 6, rayBounces = 3)
+    const ptDefault = new LiquidGlass3D({
+      material: 'liquid',
+      opticsMode: 'pathtrace',
+    });
+    expect(ptDefault.opticsMode).toBe('pathtrace');
+    expect(ptDefault.pathSamples).toBe(6);
+    expect(ptDefault.rayBounces).toBe(3);
+
+    const ptPacked = packLiquidGlassUniforms({
+      node: ptDefault,
+      invVP,
+      VP,
+      invModel: mat4Identity(),
+      model: mat4Identity(),
+      cameraPos: [0, 0, 1000],
+      time: 0,
+    });
+    expect(ptPacked.byteLength).toBe(384);
+    expect(ptPacked[75]).toBeCloseTo(0.78, 4);
+    expect(ptPacked[76]).toBe(LIQUID_GLASS_OPTICS_MODE_INDEX.pathtrace);
+    expect(ptPacked[77]).toBe(6);
+    expect(ptPacked[78]).toBe(3);
+    expect(ptPacked[79]).toBeCloseTo(240, 4);
+    for (let i = 0; i < 16; i++) {
+      expect(ptPacked[80 + i]).toBeCloseTo(VP[i], 5);
+    }
+
+    // Explicit clamping of optics parameters & explicit 'fast' override on curated glass
+    const clamped = new LiquidGlass3D({
+      material: 'clear',
+      opticsMode: 'fast',
+      pathSamples: 99,
+      rayBounces: 9,
+      refractDistance: 5000,
+      cushion: 2.5,
+    });
+    expect(clamped.opticsMode).toBe('fast');
+    expect(clamped.pathSamples).toBe(12);
+    expect(clamped.rayBounces).toBe(4);
+    expect(clamped.refractDistance).toBe(1200);
+    expect(clamped.cushion).toBe(1);
+
+    const lowClamped = new LiquidGlass3D({
+      material: 'liquidGlass',
+      opticsMode: 'pathtrace',
+      pathSamples: 0,
+      rayBounces: 0,
+      refractDistance: 2,
+      cushion: -0.5,
+    });
+    const lowPacked = packLiquidGlassUniforms({
+      node: lowClamped,
+      invVP,
+      invModel: mat4Identity(),
+      model: mat4Identity(),
+      cameraPos: [0, 0, 1000],
+      time: 0,
+    });
+    expect(lowPacked[75]).toBe(0);
+    expect(lowPacked[76]).toBe(2);
+    expect(lowPacked[77]).toBe(1);
+    expect(lowPacked[78]).toBe(1);
+    expect(lowPacked[79]).toBe(20);
   });
 });
